@@ -332,22 +332,12 @@ namespace MrtcadeHost
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
 
-            BootChoice choice = BootChoice.None;
+            BootChoice choice = BootChoice.DesktopApp;
             for (int i = 0; i < args.Length; i++)
             {
                 string a = (args[i] ?? "").ToLowerInvariant();
                 if (a == "--app" || a == "-a") choice = BootChoice.DesktopApp;
                 else if (a == "--browser" || a == "-b" || a == "--html") choice = BootChoice.BrowserHtml;
-            }
-
-            // Show native Boot Selector dialog if no CLI flag was passed
-            if (choice == BootChoice.None)
-            {
-                using (BootSelectorForm form = new BootSelectorForm())
-                {
-                    Application.Run(form);
-                    choice = form.SelectedChoice;
-                }
             }
 
             if (choice == BootChoice.None)
@@ -427,17 +417,8 @@ namespace MrtcadeHost
 
         private static byte[] LoadHtmlPayload()
         {
-            try
-            {
-                string exeDir = AppDomain.CurrentDomain.BaseDirectory;
-                string externalHtml = Path.Combine(exeDir, "mrtcade.html");
-                if (File.Exists(externalHtml))
-                {
-                    return File.ReadAllBytes(externalHtml);
-                }
-            }
-            catch { }
-
+            // Always prefer the embedded mrtcade.html resource inside mrtcade.exe so a stale
+            // external mrtcade.html sitting in the same folder never overrides a newer build!
             try
             {
                 Assembly asm = Assembly.GetExecutingAssembly();
@@ -451,6 +432,17 @@ namespace MrtcadeHost
                             return ms.ToArray();
                         }
                     }
+                }
+            }
+            catch { }
+
+            try
+            {
+                string exeDir = AppDomain.CurrentDomain.BaseDirectory;
+                string externalHtml = Path.Combine(exeDir, "mrtcade.html");
+                if (File.Exists(externalHtml))
+                {
+                    return File.ReadAllBytes(externalHtml);
                 }
             }
             catch { }

@@ -208,10 +208,17 @@ export class NanoidRoomSignaler {
                     onlineCount: Number(msg.onlineCount || 1),
                     roomCount: Number(msg.roomCount || 1),
                   };
+                } else if (msg.type === 'ROOM_HOSTED') {
+                  onStatus?.(
+                    `Oda canlı lobide yayında (${cleanCode})${this.sessionInfo?.fakeIp ? ` · Sanal IP: ${this.sessionInfo.fakeIp}` : ''}. Arkadaşın bekleniyor…`
+                  );
                 } else if (msg.type === 'GUEST_ANSWER' && msg.answer?.type === 'answer') {
                   finish(msg.answer as SignalingPayload);
                 }
               } catch {}
+            };
+            sws.onerror = () => {
+              onStatus?.(`Canlı lobi sunucusuna bağlanılamadı (${wsUrl}) — yedek P2P aktif.`);
             };
             sws.onclose = () => {
               if (this.serverPingTimer !== null) {
