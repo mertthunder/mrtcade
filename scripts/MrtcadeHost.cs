@@ -8,7 +8,9 @@ using System.Net;
 using System.Net.Sockets;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
@@ -324,6 +326,20 @@ namespace MrtcadeHost
         private static DateTime _closeRequestTime = DateTime.MinValue;
         private static volatile bool _running = true;
 
+        // Auto-updater state (SHA-256 verified)
+        private static readonly object _updateLock = new object();
+        private static string _localSha256 = "";
+        private static string _updateState = "idle"; // idle | checking | downloading | ready | up-to-date | error
+        private static string _remoteSha256 = "";
+        private static string _remoteVersion = "";
+        private static long _remoteSize = 0;
+        private static long _remoteEpoch = 0;
+        private static string _updateError = "";
+        private static string _stagedUpdatePath = "";
+        private static volatile bool _applyOnExit = false;
+        private static volatile bool _relaunchOnApply = false;
+        private static volatile bool _noAutoUpdate = false;
+
         [STAThread]
         private static void Main(string[] args)
         {
@@ -331,6 +347,38 @@ namespace MrtcadeHost
             try { SHChangeNotify(0x08000000, 0x0000, IntPtr.Zero, IntPtr.Zero); } catch { }
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
+
+            // Stage 2: Running from staged mrtcade.update.exe to atomically replace target EXE
+            for (int i = 0; i < args.Length; i++)
+            {
+                if (string.Equals(args[i], "--apply-update", StringComparison.OrdinalIgnoreCase) && i + 2 < args.Length)
+                {
+                    int oldPid = 0;
+                    int.TryParse(args[i + 1], out oldPid);
+                    string targetPath = args[i + 2];
+                    bool relaunch = true;
+                    for (int j = 0; j < args.Length; j++)
+                    {
+                        if (string.Equals(args[j], "--silent-exit", StringComparison.OrdinalIgnoreCase))
+                        {
+                            relaunch = false;
+                        }
+                    }
+                    ExecuteStagedUpdateSwap(oldPid, targetPath, relaunch);
+                    return;
+                }
+                if (string.Equals(args[i], "--cleanup-update", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                {
+                    string staleTemp = args[i + 1];
+                    Thread cleanThread = new Thread(() => CleanupStaleUpdaterFile(staleTemp));
+                    cleanThread.IsBackground = true;
+                    cleanThread.Start();
+                }
+                if (string.Equals(args[i], "--no-auto-update", StringComparison.OrdinalIgnoreCase))
+                {
+                    _noAutoUpdate = true;
+                }
+            }
 
             BootChoice choice = BootChoice.DesktopApp;
             for (int i = 0; i < args.Length; i++)
@@ -352,6 +400,13 @@ namespace MrtcadeHost
                 return;
             }
 
+            // Compute our own SHA-256 once so updater can detect any newer release accurately
+            _localSha256 = ComputeFileSha256(Application.ExecutablePath);
+            _stagedUpdatePath = Path.Combine(
+                Path.GetDirectoryName(GetPrefsPath()),
+                "mrtcade.update.exe"
+            );
+
             // Option 1: Boot as Desktop Application Window (fixed preferred port so localStorage & IndexedDB persist!)
             TcpListener listener = BindPreferredLoopbackListener();
             _port = ((IPEndPoint)listener.LocalEndpoint).Port;
@@ -359,6 +414,17 @@ namespace MrtcadeHost
             Thread serverThread = new Thread(() => AcceptLoop(listener));
             serverThread.IsBackground = true;
             serverThread.Start();
+
+            if (!_noAutoUpdate && ReadPrefsAutoUpdateEnabled())
+            {
+                Thread updThread = new Thread(() =>
+                {
+                    Thread.Sleep(2000);
+                    if (_running) RunUpdateCheckAndStage();
+                });
+                updThread.IsBackground = true;
+                updThread.Start();
+            }
 
             Process appProc = LaunchDesktopAppWindow();
             if (appProc == null)
@@ -384,6 +450,31 @@ namespace MrtcadeHost
             }
 
             try { listener.Stop(); } catch { }
+
+            // Apply staged update either immediately (with relaunch) or silently on normal app exit
+            bool shouldSwap = false;
+            bool relaunchAfter = false;
+            lock (_updateLock)
+            {
+                if (_updateState == "ready" && File.Exists(_stagedUpdatePath) && !string.IsNullOrEmpty(_remoteSha256))
+                {
+                    if (_applyOnExit)
+                    {
+                        shouldSwap = true;
+                        relaunchAfter = _relaunchOnApply;
+                    }
+                    else if (!_noAutoUpdate && ReadPrefsAutoUpdateEnabled())
+                    {
+                        shouldSwap = true;
+                        relaunchAfter = false;
+                    }
+                }
+            }
+
+            if (shouldSwap)
+            {
+                SpawnStagedUpdater(relaunchAfter);
+            }
         }
 
         private static void BootStandaloneHtmlInBrowser()
@@ -659,6 +750,42 @@ namespace MrtcadeHost
                             _closeRequested = false;
                             HandleHomebrewHubFileProxy(stream, query);
                         }
+                        else if (path == "/api/update/status")
+                        {
+                            _closeRequested = false;
+                            WriteResponse(stream, "200 OK", "application/json; charset=utf-8", Encoding.UTF8.GetBytes(BuildUpdateStatusJson()));
+                        }
+                        else if (path == "/api/update/check" && method == "POST")
+                        {
+                            _closeRequested = false;
+                            Thread t = new Thread(() => RunUpdateCheckAndStage());
+                            t.IsBackground = true;
+                            t.Start();
+                            WriteResponse(stream, "200 OK", "application/json", Encoding.UTF8.GetBytes("{\"started\":true}"));
+                        }
+                        else if (path == "/api/update/apply" && method == "POST")
+                        {
+                            _closeRequested = false;
+                            bool ok = false;
+                            lock (_updateLock)
+                            {
+                                if (_updateState == "ready" && File.Exists(_stagedUpdatePath) && !string.IsNullOrEmpty(_remoteSha256))
+                                {
+                                    _applyOnExit = true;
+                                    _relaunchOnApply = true;
+                                    ok = true;
+                                }
+                            }
+                            if (ok)
+                            {
+                                WriteResponse(stream, "200 OK", "application/json", Encoding.UTF8.GetBytes("{\"applying\":true}"));
+                                _running = false;
+                            }
+                            else
+                            {
+                                WriteResponse(stream, "409 Conflict", "application/json", Encoding.UTF8.GetBytes("{\"applying\":false}"));
+                            }
+                        }
                         else if (path == "/api/ping")
                         {
                             _closeRequested = false;
@@ -795,6 +922,298 @@ namespace MrtcadeHost
             {
                 WriteResponse(stream, "502 Bad Gateway", "text/plain; charset=utf-8", Encoding.UTF8.GetBytes(ex.Message));
             }
+        }
+
+        private sealed class TimeoutWebClient : WebClient
+        {
+            private readonly int _timeoutMs;
+            public TimeoutWebClient(int timeoutMs) { _timeoutMs = timeoutMs; }
+            protected override WebRequest GetWebRequest(Uri address)
+            {
+                WebRequest req = base.GetWebRequest(address);
+                if (req != null) req.Timeout = _timeoutMs;
+                return req;
+            }
+        }
+
+        private static string ComputeFileSha256(string path)
+        {
+            try
+            {
+                if (!File.Exists(path)) return "";
+                using (FileStream fs = File.OpenRead(path))
+                using (SHA256 sha = SHA256.Create())
+                {
+                    byte[] hash = sha.ComputeHash(fs);
+                    return BitConverter.ToString(hash).Replace("-", "").ToUpperInvariant();
+                }
+            }
+            catch { return ""; }
+        }
+
+        private static string ComputeBytesSha256(byte[] data)
+        {
+            using (SHA256 sha = SHA256.Create())
+            {
+                byte[] hash = sha.ComputeHash(data);
+                return BitConverter.ToString(hash).Replace("-", "").ToUpperInvariant();
+            }
+        }
+
+        private static string ReadPrefsRaw()
+        {
+            try
+            {
+                string p = GetPrefsPath();
+                return File.Exists(p) ? File.ReadAllText(p, Encoding.UTF8) : "";
+            }
+            catch { return ""; }
+        }
+
+        private static bool ReadPrefsAutoUpdateEnabled()
+        {
+            string raw = ReadPrefsRaw();
+            if (string.IsNullOrEmpty(raw)) return true;
+            return !Regex.IsMatch(raw, "\"autoUpdate\"\\s*:\\s*false", RegexOptions.IgnoreCase);
+        }
+
+        private static string ResolveUpdateServerBaseUrl()
+        {
+            string raw = ReadPrefsRaw();
+            if (!string.IsNullOrEmpty(raw))
+            {
+                Match m = Regex.Match(raw, "\"serverUrl\"\\s*:\\s*\"([^\"]+)\"");
+                if (m.Success)
+                {
+                    string u = m.Groups[1].Value.Trim().TrimEnd('/');
+                    if (u.StartsWith("https://", StringComparison.OrdinalIgnoreCase) || u.StartsWith("http://", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return u;
+                    }
+                }
+            }
+            return "https://mrtcade.online";
+        }
+
+        private static string JsonEsc(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return "";
+            return s.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\r", "").Replace("\n", " ");
+        }
+
+        private static string BuildUpdateStatusJson()
+        {
+            lock (_updateLock)
+            {
+                bool autoUpd = ReadPrefsAutoUpdateEnabled();
+                bool canApply = _updateState == "ready" && File.Exists(_stagedUpdatePath);
+                return string.Format(
+                    "{{\"state\":\"{0}\",\"localSha\":\"{1}\",\"localEpoch\":{2},\"remoteSha\":\"{3}\",\"remoteVersion\":\"{4}\",\"remoteSize\":{5},\"remoteEpoch\":{6},\"error\":\"{7}\",\"autoUpdate\":{8},\"canApply\":{9}}}",
+                    JsonEsc(_updateState),
+                    JsonEsc(_localSha256),
+                    BuildInfo.BuildEpoch,
+                    JsonEsc(_remoteSha256),
+                    JsonEsc(_remoteVersion),
+                    _remoteSize,
+                    _remoteEpoch,
+                    JsonEsc(_updateError),
+                    autoUpd ? "true" : "false",
+                    canApply ? "true" : "false"
+                );
+            }
+        }
+
+        private static void RunUpdateCheckAndStage()
+        {
+            lock (_updateLock)
+            {
+                if (_updateState == "checking" || _updateState == "downloading") return;
+                _updateState = "checking";
+                _updateError = "";
+            }
+
+            try
+            {
+                ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072 | SecurityProtocolType.Tls12;
+                string baseUrl = ResolveUpdateServerBaseUrl();
+                string json;
+                using (TimeoutWebClient wc = new TimeoutWebClient(10000))
+                {
+                    wc.Headers.Add("User-Agent", "mrtcade-updater/2.2");
+                    wc.Headers.Add("Cache-Control", "no-cache");
+                    json = wc.DownloadString(baseUrl + "/api/version");
+                }
+
+                Match mVer = Regex.Match(json, "\"version\"\\s*:\\s*\"([^\"]+)\"");
+                Match mUrl = Regex.Match(json, "\"url\"\\s*:\\s*\"([^\"]+mrtcade\\.exe[^\"]*)\"");
+                Match mSha = Regex.Match(json, "\"sha256\"\\s*:\\s*\"([A-Fa-f0-9]{64})\"");
+                Match mSize = Regex.Match(json, "\"size\"\\s*:\\s*(\\d+)");
+                Match mEpoch = Regex.Match(json, "\"buildEpoch\"\\s*:\\s*(\\d+)");
+
+                if (!mUrl.Success || !mSha.Success)
+                {
+                    lock (_updateLock) { _updateState = "up-to-date"; }
+                    return;
+                }
+
+                string remoteVer = mVer.Success ? mVer.Groups[1].Value : "";
+                string remoteUrl = mUrl.Groups[1].Value;
+                string remoteSha = mSha.Groups[1].Value.ToUpperInvariant();
+                long remoteSize = 0;
+                long remoteEpoch = 0;
+                if (mSize.Success) long.TryParse(mSize.Groups[1].Value, out remoteSize);
+                if (mEpoch.Success) long.TryParse(mEpoch.Groups[1].Value, out remoteEpoch);
+
+                // Never downgrade a newer local build, and never loop if SHA already matches
+                bool isNewer = !string.Equals(remoteSha, _localSha256, StringComparison.OrdinalIgnoreCase)
+                    && (remoteEpoch == 0 || remoteEpoch > BuildInfo.BuildEpoch);
+
+                lock (_updateLock)
+                {
+                    _remoteVersion = remoteVer;
+                    _remoteSha256 = remoteSha;
+                    _remoteSize = remoteSize;
+                    _remoteEpoch = remoteEpoch;
+                    if (!isNewer)
+                    {
+                        _updateState = "up-to-date";
+                        return;
+                    }
+                    // Already downloaded & verified on disk?
+                    if (File.Exists(_stagedUpdatePath) && string.Equals(ComputeFileSha256(_stagedUpdatePath), remoteSha, StringComparison.OrdinalIgnoreCase))
+                    {
+                        _updateState = "ready";
+                        return;
+                    }
+                    _updateState = "downloading";
+                }
+
+                string fullDlUrl = remoteUrl.StartsWith("http", StringComparison.OrdinalIgnoreCase)
+                    ? remoteUrl
+                    : baseUrl + (remoteUrl.StartsWith("/") ? remoteUrl : "/" + remoteUrl);
+
+                byte[] exeBytes;
+                using (TimeoutWebClient wc = new TimeoutWebClient(30000))
+                {
+                    wc.Headers.Add("User-Agent", "mrtcade-updater/2.2");
+                    wc.Headers.Add("Cache-Control", "no-cache");
+                    exeBytes = wc.DownloadData(fullDlUrl);
+                }
+
+                if (exeBytes == null || exeBytes.Length < 65536 || exeBytes[0] != 0x4D || exeBytes[1] != 0x5A)
+                {
+                    throw new Exception("Geçersiz güncelleme dosyası (PE başlığı doğrulanamadı).");
+                }
+
+                string actualSha = ComputeBytesSha256(exeBytes);
+                if (!string.Equals(actualSha, remoteSha, StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new Exception("SHA-256 doğrulaması eşleşmedi.");
+                }
+
+                string tmpPart = _stagedUpdatePath + ".part";
+                File.WriteAllBytes(tmpPart, exeBytes);
+                if (File.Exists(_stagedUpdatePath)) File.Delete(_stagedUpdatePath);
+                File.Move(tmpPart, _stagedUpdatePath);
+
+                lock (_updateLock)
+                {
+                    _updateState = "ready";
+                    _updateError = "";
+                }
+            }
+            catch (Exception ex)
+            {
+                lock (_updateLock)
+                {
+                    _updateState = "error";
+                    _updateError = ex.Message ?? "Update check failed";
+                }
+            }
+        }
+
+        private static void SpawnStagedUpdater(bool relaunch)
+        {
+            try
+            {
+                if (!File.Exists(_stagedUpdatePath)) return;
+                if (!string.Equals(ComputeFileSha256(_stagedUpdatePath), _remoteSha256, StringComparison.OrdinalIgnoreCase)) return;
+
+                string selfPath = Application.ExecutablePath;
+                int pid = Process.GetCurrentProcess().Id;
+                string modeFlag = relaunch ? "--relaunch" : "--silent-exit";
+                ProcessStartInfo psi = new ProcessStartInfo
+                {
+                    FileName = _stagedUpdatePath,
+                    Arguments = string.Format("--apply-update {0} \"{1}\" {2}", pid, selfPath, modeFlag),
+                    UseShellExecute = false
+                };
+                Process.Start(psi);
+            }
+            catch { }
+        }
+
+        private static void ExecuteStagedUpdateSwap(int oldPid, string targetPath, bool relaunch)
+        {
+            try
+            {
+                if (oldPid > 0)
+                {
+                    try
+                    {
+                        Process oldProc = Process.GetProcessById(oldPid);
+                        if (!oldProc.HasExited) oldProc.WaitForExit(8000);
+                    }
+                    catch { }
+                }
+
+                string selfPath = Application.ExecutablePath;
+                bool copied = false;
+                for (int attempt = 0; attempt < 25; attempt++)
+                {
+                    try
+                    {
+                        File.Copy(selfPath, targetPath, true);
+                        copied = true;
+                        break;
+                    }
+                    catch
+                    {
+                        Thread.Sleep(250);
+                    }
+                }
+
+                if (copied && relaunch && File.Exists(targetPath))
+                {
+                    ProcessStartInfo psi = new ProcessStartInfo
+                    {
+                        FileName = targetPath,
+                        Arguments = string.Format("--cleanup-update \"{0}\"", selfPath),
+                        UseShellExecute = false
+                    };
+                    Process.Start(psi);
+                }
+            }
+            catch { }
+        }
+
+        private static void CleanupStaleUpdaterFile(string staleTemp)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(staleTemp)) return;
+                for (int i = 0; i < 12; i++)
+                {
+                    Thread.Sleep(500);
+                    try
+                    {
+                        if (File.Exists(staleTemp)) File.Delete(staleTemp);
+                        if (!File.Exists(staleTemp)) break;
+                    }
+                    catch { }
+                }
+            }
+            catch { }
         }
 
         private static void WriteResponse(NetworkStream stream, string status, string contentType, byte[] body)

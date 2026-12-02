@@ -249,7 +249,7 @@
 
         <div class="ob-field">
           <label for="ob-nick" data-i18n="obNickLbl">Kullanıcı Adın</label>
-          <input id="ob-nick" class="text-input ob-input" type="text" maxlength="20" autocomplete="off" data-i18n-ph="obNickPh" placeholder="Örn: Mert, Kaan, RetroKing…" required />
+          <input id="ob-nick" class="text-input ob-input" type="text" maxlength="20" autocomplete="off" placeholder="" required />
           <div class="ob-preview">
             <span data-i18n="obPreviewLbl">Canlı Lobide Görünümün:</span>
             <strong id="ob-preview-chip">👤 Oyuncu · 10.64.x.y</strong>
@@ -549,6 +549,19 @@
               </select>
               <span class="hint" data-i18n="hintLang">Arayüz dili anında değişir ve kaydedilir.</span>
             </div>
+            <div class="field">
+              <label for="s-autoupdate" data-i18n="updAutoLbl">Otomatik güncelleme (EXE)</label>
+              <input id="s-autoupdate" class="switch" type="checkbox" data-setting="autoUpdate" />
+              <span class="hint" data-i18n="updAutoHint">Yeni sürüm yayınlandığında mrtcade.exe arka planda SHA-256 doğrulamasıyla otomatik güncellenir.</span>
+            </div>
+            <div class="field">
+              <span class="lbl" data-i18n="updCheckLbl">Uygulama güncellemeleri</span>
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <button id="btn-check-update" class="btn" type="button" data-i18n="updCheckBtn">Güncellemeleri denetle</button>
+                <span id="update-settings-status" class="hint" style="margin:0;">—</span>
+              </div>
+              <span id="update-build-hash" class="hint"></span>
+            </div>
           </section>
         </div>
       </div>
@@ -589,6 +602,19 @@
         </div>
       </div>
     </dialog>
+
+    <!-- Otomatik Güncelleme Bildirimi (EXE) -->
+    <div id="update-toast" class="update-toast hidden" role="status" aria-live="polite">
+      <div class="update-toast-head">
+        <span class="update-dot"></span>
+        <strong id="update-toast-title" data-i18n="updTitle">Yeni güncelleme hazır</strong>
+      </div>
+      <p id="update-toast-desc" class="update-toast-desc"></p>
+      <div class="update-toast-actions">
+        <button id="btn-update-now" class="btn btn-accent btn-sm" type="button" data-i18n="updBtnNow">Şimdi güncelle</button>
+        <button id="btn-update-later" class="btn btn-ghost btn-sm" type="button" data-i18n="updBtnLater">Sonra</button>
+      </div>
+    </div>
 
     <script type="module" src="/src/main.ts"></script>
   </body>

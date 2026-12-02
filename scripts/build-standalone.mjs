@@ -20,15 +20,17 @@ const result = await build({
 
 const jsBundle = result.outputFiles[0].text.replace(/<\/script/gi, '<\\/script');
 
-const standaloneHtml = htmlTemplate
-  .replace(
-    '<link rel="stylesheet" href="/src/style.css" />',
-    () => `<style>\n${cssContent}\n</style>`
-  )
-  .replace(
-    '<script type="module" src="/src/main.ts"></script>',
-    () => `<script>\n${jsBundle}\n</script>`
-  );
+const buildEpoch = Math.floor(Date.now() / 1000);
+const standaloneHtml =
+  htmlTemplate
+    .replace(
+      '<link rel="stylesheet" href="/src/style.css" />',
+      () => `<style>\n${cssContent}\n</style>`
+    )
+    .replace(
+      '<script type="module" src="/src/main.ts"></script>',
+      () => `<script>\n${jsBundle}\n</script>`
+    ) + `\n<!-- MRTCADE_BUILD_EPOCH=${buildEpoch} -->\n`;
 
 const htmlOutPath = path.join(rootDir, 'mrtcade.html');
 fs.writeFileSync(htmlOutPath, standaloneHtml, 'utf8');
@@ -265,6 +267,12 @@ const csSourcePath = path.join(rootDir, 'scripts', 'MrtcadeHost.cs');
 const exeOutPath = path.join(rootDir, 'mrtcade.exe');
 
 if (fs.existsSync(cscPath)) {
+  const buildInfoPath = path.join(rootDir, 'scripts', 'BuildInfo.g.cs');
+  fs.writeFileSync(
+    buildInfoPath,
+    `namespace MrtcadeHost { internal static class BuildInfo { public const long BuildEpoch = ${buildEpoch}L; } }\n`,
+    'utf8'
+  );
   const oldTmp = path.join(rootDir, 'scripts', '.mrtcade.old.exe');
   try {
     if (fs.existsSync(oldTmp)) fs.unlinkSync(oldTmp);
@@ -272,22 +280,29 @@ if (fs.existsSync(cscPath)) {
   try {
     if (fs.existsSync(exeOutPath)) fs.renameSync(exeOutPath, oldTmp);
   } catch {}
-  execFileSync(
-    cscPath,
-    [
-      '/nologo',
-      '/target:winexe',
-      '/optimize+',
-      '/r:System.Windows.Forms.dll',
-      '/r:System.Drawing.dll',
-      `/out:${exeOutPath}`,
-      `/win32icon:${icoPath}`,
-      `/resource:${htmlOutPath},mrtcade.html`,
-      `/resource:${icoPath},mrtcade.ico`,
-      csSourcePath,
-    ],
-    { stdio: 'inherit' }
-  );
+  try {
+    execFileSync(
+      cscPath,
+      [
+        '/nologo',
+        '/target:winexe',
+        '/optimize+',
+        '/r:System.Windows.Forms.dll',
+        '/r:System.Drawing.dll',
+        `/out:${exeOutPath}`,
+        `/win32icon:${icoPath}`,
+        `/resource:${htmlOutPath},mrtcade.html`,
+        `/resource:${icoPath},mrtcade.ico`,
+        csSourcePath,
+        buildInfoPath,
+      ],
+      { stdio: 'inherit' }
+    );
+  } finally {
+    try {
+      if (fs.existsSync(buildInfoPath)) fs.unlinkSync(buildInfoPath);
+    } catch {}
+  }
   try {
     if (fs.existsSync(oldTmp)) fs.unlinkSync(oldTmp);
   } catch {}

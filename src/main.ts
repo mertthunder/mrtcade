@@ -195,6 +195,12 @@ class Mrtcade {
   private guestVideoLatchedButtons = 0;
   private guestVideoMouseBound = false;
 
+  // EXE Auto-Updater UI state
+  private updatePollTimer: number | null = null;
+  private updateCountdownTimer: number | null = null;
+  private updateDismissed = false;
+  private updateApplying = false;
+
   constructor() {
     this.transport = new WebRtcP2PTransport({
       onConnected: () => void this.onPeerConnected(),
@@ -242,6 +248,7 @@ class Mrtcade {
     this.bindLanguageSwitch();
     this.bindOnboarding();
     this.bindKeyboardEnhancements();
+    this.bindAutoUpdater();
 
     this.populateThemeSelect();
     this.applyLanguage();
@@ -2537,6 +2544,163 @@ class Mrtcade {
     osc.start();
     osc.stop(ctx.currentTime + 0.22);
     osc.onended = () => void ctx.close();
+  }
+
+  // =====================================================================
+  // EXE Otomatik Güncelleyici (SHA-256 Doğrulamalı)
+  // =====================================================================
+
+  private isExeRuntime(): boolean {
+    const mode = new URLSearchParams(window.location.search).get('mode');
+    return mode === 'exe' || mode === 'web';
+  }
+
+  private bindAutoUpdater(): void {
+    const checkBtn = $<HTMLButtonElement>('btn-check-update');
+    const nowBtn = $<HTMLButtonElement>('btn-update-now');
+    const laterBtn = $<HTMLButtonElement>('btn-update-later');
+    const statusEl = $('update-settings-status');
+
+    const applyUpdateNow = async () => {
+      if (this.updateApplying) return;
+      this.updateApplying = true;
+      if (this.updateCountdownTimer !== null) {
+        clearInterval(this.updateCountdownTimer);
+        this.updateCountdownTimer = null;
+      }
+      const lang = this.settings.lang;
+      $('update-toast-desc').textContent = tr(lang, 'updApplying');
+      statusEl.textContent = tr(lang, 'updApplying');
+      nowBtn.disabled = true;
+      laterBtn.disabled = true;
+      try {
+        const res = await fetch('/api/update/apply', { method: 'POST' });
+        if (res.ok) {
+          setTimeout(() => {
+            try { window.close(); } catch {}
+          }, 250);
+          return;
+        }
+      } catch {}
+      this.updateApplying = false;
+      nowBtn.disabled = false;
+      laterBtn.disabled = false;
+    };
+
+    nowBtn.addEventListener('click', () => void applyUpdateNow());
+    laterBtn.addEventListener('click', () => {
+      this.updateDismissed = true;
+      if (this.updateCountdownTimer !== null) {
+        clearInterval(this.updateCountdownTimer);
+        this.updateCountdownTimer = null;
+      }
+      $('update-toast').classList.add('hidden');
+    });
+
+    if (!this.isExeRuntime()) {
+      checkBtn.disabled = true;
+      statusEl.textContent = tr(this.settings.lang, 'updWebOnly');
+      return;
+    }
+
+    const startCountdownIfIdle = () => {
+      if (this.updateCountdownTimer !== null || this.updateDismissed || this.updateApplying) return;
+      const busy = Boolean(this.currentRom) || this.connected || this.onboardingDialog.open;
+      const lang = this.settings.lang;
+      if (!this.settings.autoUpdate || busy) {
+        $('update-toast-desc').textContent = tr(lang, 'updReadyManual');
+        return;
+      }
+      let secs = 5;
+      const renderTick = () => {
+        $('update-toast-desc').textContent = tr(this.settings.lang, 'updReadyAuto').replace('{sec}', String(secs));
+      };
+      renderTick();
+      this.updateCountdownTimer = window.setInterval(() => {
+        if (this.updateDismissed || this.currentRom || this.connected || this.onboardingDialog.open) {
+          if (this.updateCountdownTimer !== null) {
+            clearInterval(this.updateCountdownTimer);
+            this.updateCountdownTimer = null;
+          }
+          $('update-toast-desc').textContent = tr(this.settings.lang, 'updReadyManual');
+          return;
+        }
+        secs--;
+        if (secs <= 0) {
+          void applyUpdateNow();
+        } else {
+          renderTick();
+        }
+      }, 1000);
+    };
+
+    const pollStatus = async (showUpToDateToast = false) => {
+      try {
+        const res = await fetch('/api/update/status', { cache: 'no-store' });
+        if (!res.ok) return;
+        const st = await res.json();
+        const lang = this.settings.lang;
+
+        if (st.localSha) {
+          $('update-build-hash').textContent = `SHA-256: ${String(st.localSha).slice(0, 14)}…`;
+        }
+
+        if (st.state === 'checking') {
+          statusEl.textContent = tr(lang, 'updChecking');
+        } else if (st.state === 'downloading') {
+          statusEl.textContent = tr(lang, 'updDownloading');
+          if (!this.updateDismissed) {
+            $('update-toast').classList.remove('hidden');
+            $('update-toast-desc').textContent = tr(lang, 'updDownloading');
+            nowBtn.classList.add('hidden');
+          }
+        } else if (st.state === 'ready' && st.canApply) {
+          statusEl.textContent = tr(lang, 'updTitle');
+          nowBtn.classList.remove('hidden');
+          if (!this.updateDismissed) {
+            $('update-toast').classList.remove('hidden');
+            startCountdownIfIdle();
+          }
+        } else if (st.state === 'up-to-date') {
+          statusEl.textContent = tr(lang, 'updUpToDate');
+          if (showUpToDateToast) {
+            this.setStatus(tr(lang, 'updUpToDate'), 'ok');
+          }
+        } else if (st.state === 'error') {
+          statusEl.textContent = st.error ? `${tr(lang, 'updErr')} (${st.error})` : tr(lang, 'updErr');
+        }
+
+        if (st.state !== 'checking' && st.state !== 'downloading' && this.updatePollTimer !== null) {
+          clearInterval(this.updatePollTimer);
+          this.updatePollTimer = null;
+          checkBtn.disabled = false;
+        }
+      } catch {}
+    };
+
+    checkBtn.addEventListener('click', async () => {
+      checkBtn.disabled = true;
+      this.updateDismissed = false;
+      statusEl.textContent = tr(this.settings.lang, 'updChecking');
+      try {
+        await fetch('/api/update/check', { method: 'POST' });
+      } catch {}
+      if (this.updatePollTimer !== null) clearInterval(this.updatePollTimer);
+      this.updatePollTimer = window.setInterval(() => void pollStatus(true), 700);
+      void pollStatus(true);
+    });
+
+    // Poll automatically on boot to pick up background check & stage from MrtcadeHost.cs
+    setTimeout(() => {
+      void pollStatus(false);
+      this.updatePollTimer = window.setInterval(() => void pollStatus(false), 1500);
+      setTimeout(() => {
+        if (this.updatePollTimer !== null) {
+          clearInterval(this.updatePollTimer);
+          this.updatePollTimer = null;
+        }
+      }, 25000);
+    }, 2600);
   }
 
   // =====================================================================

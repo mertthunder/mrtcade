@@ -30,6 +30,7 @@ export interface AppSettings {
   nick: string;
   profileConfigured: boolean;
   lang: AppLang;
+  autoUpdate: boolean;
   // Tema & Görüntü
   theme: string; // 'classic' | 'dualshock-gray' | 'metal-tactical' | 'custom-*'
   scanlines: boolean;
@@ -69,6 +70,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   nick: 'Oyuncu',
   profileConfigured: false,
   lang: detectDefaultLang(),
+  autoUpdate: true,
   theme: 'classic',
   volume: 70,
   muted: false,

@@ -1924,3 +1924,53 @@ dialog.onboarding::backdrop {
   border-color: var(--signal);
   color: var(--signal);
 }
+
+/* ---------- Auto-Update Toast (EXE) ---------- */
+
+.update-toast {
+  position: fixed;
+  right: 18px;
+  bottom: 18px;
+  z-index: 90;
+  width: min(350px, calc(100vw - 32px));
+  padding: 13px 15px;
+  border-radius: 10px;
+  border: 1px solid var(--signal);
+  background: var(--panel);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.55);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.update-toast.hidden {
+  display: none;
+}
+
+.update-toast-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font: 700 13px var(--sans);
+  color: var(--paper);
+}
+
+.update-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--phos);
+  box-shadow: 0 0 8px var(--phos);
+}
+
+.update-toast-desc {
+  margin: 0;
+  font: 12px/1.45 var(--mono);
+  color: var(--mute);
+}
+
+.update-toast-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
