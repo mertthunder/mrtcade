@@ -6,7 +6,7 @@ All notable changes to **mrtcade** are documented in this file.
 
 ### Added
 - **Live Audio Output Device Selector:** Switch between headphones and speakers live under **Settings → Audio** (`setSinkId` across WebAudio `AudioContext` cores + Remote Play `<video>` without restarting the game).
-- **6-Language Localization (TR / EN / DE / ES / FR / RU):** Added German, Spanish, French, and Russian across both the desktop client (inside **Settings → Profile** and first-launch setup) and the web portal.
+- **9-Language Localization (TR / EN / DE / ES / FR / RU / ZH / KO / JA):** Added German, Spanish, French, Russian, Chinese, Korean, and Japanese across both the desktop client (inside **Settings → Profile** and first-launch setup) and the web portal.
 - **Topbar Update Pill (`⬇ Update`):** Persistent pulsing indicator in the app top bar whenever a SHA-256 verified update is ready to apply.
 
 ### Fixed
