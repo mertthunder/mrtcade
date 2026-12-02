@@ -59,6 +59,7 @@ export interface ControlMessage {
     | 'MEDIA_ANSWER'
     | 'REMOTE_PLAY_START'
     | 'REMOTE_PLAY_STOP'
+    | 'REMOTE_KEY_EVENT'
     | 'PAUSE_TOGGLE'
     | 'SET_FRAME_DELAY'
     | 'CHANGE_NETCODE'

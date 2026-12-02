@@ -38,7 +38,8 @@ import {
   parseAndInstallCustomTheme,
   removeCustomTheme,
 } from './themes/theme-manager';
-import { formatCodeLabel, InputManager, PAD_BUTTON_NAMES } from './input/input-manager';
+import { codeToKeyDescriptor, formatCodeLabel, InputManager, PAD_BUTTON_NAMES } from './input/input-manager';
+import { AppLang, tr } from './i18n';
 import {
   ControlMessage,
   decodeInviteCode,
@@ -49,30 +50,68 @@ import {
 import { createNanoidRoomCode, NanoidRoomSignaler } from './network/room-signaling';
 import { NetplayEngine } from './netplay/netplay-engine';
 import {
+  AppHotkeys,
   AppSettings,
   AUDIO_BUFFER_SIZES,
   hydrateSettingsFromExeDisk,
+  KeyRemapRule,
   loadSettings,
   saveSettings,
 } from './settings';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string): T => document.getElementById(id) as T;
 
-const BUTTONS: { label: string; short: string; bit: number }[] = [
-  { label: 'Yukarı', short: '↑', bit: RETRO_BUTTON.UP },
-  { label: 'Aşağı', short: '↓', bit: RETRO_BUTTON.DOWN },
-  { label: 'Sol', short: '←', bit: RETRO_BUTTON.LEFT },
-  { label: 'Sağ', short: '→', bit: RETRO_BUTTON.RIGHT },
-  { label: 'A · Daire', short: 'A', bit: RETRO_BUTTON.A },
-  { label: 'B · Çarpı', short: 'B', bit: RETRO_BUTTON.B },
-  { label: 'X · Üçgen', short: 'X', bit: RETRO_BUTTON.X },
-  { label: 'Y · Kare', short: 'Y', bit: RETRO_BUTTON.Y },
+const BUTTONS: { label: string; i18nKey?: string; short: string; bit: number }[] = [
+  { label: 'Yukarı', i18nKey: 'btnUp', short: '↑', bit: RETRO_BUTTON.UP },
+  { label: 'Aşağı', i18nKey: 'btnDown', short: '↓', bit: RETRO_BUTTON.DOWN },
+  { label: 'Sol', i18nKey: 'btnLeft', short: '←', bit: RETRO_BUTTON.LEFT },
+  { label: 'Sağ', i18nKey: 'btnRight', short: '→', bit: RETRO_BUTTON.RIGHT },
+  { label: 'A · Daire', i18nKey: 'btnA', short: 'A', bit: RETRO_BUTTON.A },
+  { label: 'B · Çarpı', i18nKey: 'btnB', short: 'B', bit: RETRO_BUTTON.B },
+  { label: 'X · Üçgen', i18nKey: 'btnX', short: 'X', bit: RETRO_BUTTON.X },
+  { label: 'Y · Kare', i18nKey: 'btnY', short: 'Y', bit: RETRO_BUTTON.Y },
   { label: 'L1', short: 'L1', bit: RETRO_BUTTON.L1 },
   { label: 'R1', short: 'R1', bit: RETRO_BUTTON.R1 },
   { label: 'L2', short: 'L2', bit: RETRO_BUTTON.L2 },
   { label: 'R2', short: 'R2', bit: RETRO_BUTTON.R2 },
-  { label: 'Start', short: 'START', bit: RETRO_BUTTON.START },
-  { label: 'Select', short: 'SEL', bit: RETRO_BUTTON.SELECT },
+  { label: 'Start', i18nKey: 'btnStart', short: 'START', bit: RETRO_BUTTON.START },
+  { label: 'Select', i18nKey: 'btnSelect', short: 'SEL', bit: RETRO_BUTTON.SELECT },
+];
+
+const REMAP_PRESETS: Record<string, KeyRemapRule[]> = {
+  free: [],
+  'wasd-arrows': [
+    { from: 'KeyW', to: 'ArrowUp' },
+    { from: 'KeyA', to: 'ArrowLeft' },
+    { from: 'KeyS', to: 'ArrowDown' },
+    { from: 'KeyD', to: 'ArrowRight' },
+    { from: 'Space', to: 'Enter' },
+    { from: 'KeyF', to: 'KeyK' },
+  ],
+  'wasd-ijkl': [
+    { from: 'KeyW', to: 'KeyI' },
+    { from: 'KeyA', to: 'KeyJ' },
+    { from: 'KeyS', to: 'KeyK' },
+    { from: 'KeyD', to: 'KeyL' },
+    { from: 'Space', to: 'KeyO' },
+    { from: 'KeyF', to: 'KeyP' },
+  ],
+  'wasd-numpad': [
+    { from: 'KeyW', to: 'Numpad8' },
+    { from: 'KeyA', to: 'Numpad4' },
+    { from: 'KeyS', to: 'Numpad5' },
+    { from: 'KeyD', to: 'Numpad6' },
+    { from: 'Space', to: 'Numpad0' },
+    { from: 'KeyF', to: 'NumpadEnter' },
+  ],
+};
+
+const HOTKEY_DEFS: { key: keyof AppHotkeys; i18nKey: string }[] = [
+  { key: 'pause', i18nKey: 'hkPause' },
+  { key: 'reset', i18nKey: 'hkReset' },
+  { key: 'fullscreen', i18nKey: 'hkFullscreen' },
+  { key: 'capture', i18nKey: 'hkCapture' },
+  { key: 'mouseAuth', i18nKey: 'hkMouseAuth' },
 ];
 
 type Tone = 'info' | 'ok' | 'warn' | 'err';
@@ -128,6 +167,7 @@ class Mrtcade {
   private remoteVideo = $<HTMLVideoElement>('remote-video');
   private dialog = $<HTMLDialogElement>('settings');
   private flashLibDialog = $<HTMLDialogElement>('flash-library');
+  private onboardingDialog = $<HTMLDialogElement>('onboarding');
 
   // Unified Archive Library state (Flash Internet Archive & NES Homebrew Hub)
   private flibMode: 'flash' | 'nes' = 'flash';
@@ -178,6 +218,16 @@ class Mrtcade {
     // Apply saved theme immediately before rendering
     applyTheme(this.settings.theme);
 
+    if (this.settings.consoleKeyMap) this.input.loadKeyMap(this.settings.consoleKeyMap);
+    if (this.settings.padMap) this.input.loadPadMap(this.settings.padMap);
+    this.input.onBindingsChanged = () => {
+      this.settings.consoleKeyMap = this.input.getKeyMap();
+      this.settings.padMap = this.input.getPadMap();
+      saveSettings(this.settings);
+    };
+    this.input.onRawKeyEvent = (code, key, keyCode, pressed) =>
+      this.handleWebRawKey(code, key, keyCode, pressed);
+
     this.applyInputSettings();
     this.input.attachCanvasMouseControls(this.screen);
 
@@ -189,27 +239,46 @@ class Mrtcade {
     this.bindSettingInputs();
     this.bindThemeControls();
     this.bindFlashLibrary();
+    this.bindLanguageSwitch();
+    this.bindOnboarding();
+    this.bindKeyboardEnhancements();
 
     this.populateThemeSelect();
+    this.applyLanguage();
+    this.updateProfileBadge();
     this.renderBindings();
+    this.renderRemaps();
+    this.renderHotkeys();
     this.renderKeyLegend();
     this.applyDisplay();
     this.watchGamepads();
     this.initHybridRuntime();
-    void this.hydrateExePrefs();
-    void this.initServerSessionAndQueryParams();
+    void this.bootHydrateAndSession();
+  }
+
+  private async bootHydrateAndSession(): Promise<void> {
+    await this.hydrateExePrefs();
+    this.maybeShowOnboarding();
+    await this.initServerSessionAndQueryParams();
   }
 
   private async hydrateExePrefs(): Promise<void> {
     const restored = await hydrateSettingsFromExeDisk();
     if (!restored) return;
     this.settings = restored;
+    if (this.settings.consoleKeyMap) this.input.loadKeyMap(this.settings.consoleKeyMap);
+    if (this.settings.padMap) this.input.loadPadMap(this.settings.padMap);
     applyTheme(this.settings.theme);
     this.populateThemeSelect();
     this.syncSettingInputs();
+    this.applyLanguage();
+    this.updateProfileBadge();
+    this.renderBindings();
+    this.renderRemaps();
+    this.renderHotkeys();
+    this.renderKeyLegend();
     this.applyInputSettings();
     this.applyDisplay();
-    await this.applyNetworkMode(false);
   }
 
   private resolveEffectiveServerUrl(): string {
@@ -408,15 +477,16 @@ class Mrtcade {
 
     const slotTitle = $('rom-slot-title');
     const slotSub = $('rom-slot-sub');
+    const lang = this.settings.lang;
     if (isWebLike) {
-      slotTitle.textContent = 'Flash (.swf) veya Web oyunu seç';
-      slotSub.textContent = 'Deterministik seed + Tek yetkili fare kilidi · .swf .html .zip';
+      slotTitle.textContent = tr(lang, 'slotWebTitle');
+      slotSub.textContent = tr(lang, 'slotWebSub');
     } else if (type === 'ps1') {
-      slotTitle.textContent = 'PlayStation disk dosyasını seç';
-      slotSub.textContent = '0. Kare SaveState eşitleme · .chd .pbp .bin .iso';
+      slotTitle.textContent = tr(lang, 'slotPs1Title');
+      slotSub.textContent = tr(lang, 'slotPs1Sub');
     } else {
-      slotTitle.textContent = 'NES ROM dosyasını seç';
-      slotSub.textContent = 'SHA-256 doğrulama + Libretro/Rollback · .nes';
+      slotTitle.textContent = tr(lang, 'slotNesTitle');
+      slotSub.textContent = tr(lang, 'slotNesSub');
     }
 
     const netSel = $<HTMLSelectElement>('s-netcode');
@@ -735,6 +805,7 @@ class Mrtcade {
     if (this.remotePlayMode === 'host') {
       this.transport.stopHostStream();
       if (this.core instanceof WebGameCore) {
+        this.core.releaseAllInjectedRawKeys();
         this.core.setRemotePlayHostMode(false);
       }
       if (notifyPeer && this.connected) {
@@ -762,9 +833,9 @@ class Mrtcade {
     set('ro-fps', String(fps), fps < 45 ? 'warn' : '');
     set('ro-frame', String(this.remotePlayFrameCount));
     set('ro-delay', '0f');
-    set('ro-rollback', 'yayın');
+    set('ro-rollback', tr(this.settings.lang, 'roStreamTag'));
     set('ro-traffic', `${kb} KB/s`);
-    set('ro-sync', '%100 yayın', 'good');
+    set('ro-sync', tr(this.settings.lang, 'syncStream'), 'good');
   }
 
   /**
@@ -923,6 +994,7 @@ class Mrtcade {
       const webCore = new WebGameCore({
         isFlash: rom.consoleType === 'flash',
         layout: this.settings.webKeyLayout,
+        keyRemaps: this.settings.webKeyRemaps,
         isOnline: connected,
         isLocalMouseAuthority: !connected || this.role === this.mouseAuthority,
         customRuffleUrl,
@@ -931,7 +1003,7 @@ class Mrtcade {
           this.webAspect = r ?? 16 / 9;
           this.applyDisplay();
         },
-        onExternalKey: (code, pressed) => this.input.handleExternalKey(code, pressed),
+        onExternalKey: (code, pressed, key, keyCode) => this.input.handleExternalKey(code, pressed, key, keyCode),
         onSendWebEvent: (ev) => {
           if (this.connected) {
             this.transport.sendControl({ type: 'WEB_EVENT', payload: ev });
@@ -1355,6 +1427,14 @@ class Mrtcade {
         break;
       }
 
+      case 'REMOTE_KEY_EVENT': {
+        const p = msg.payload ?? {};
+        if (this.core instanceof WebGameCore && typeof p.code === 'string') {
+          this.core.injectRawKey(p.code, Boolean(p.pressed), p.key, Number(p.keyCode || 0));
+        }
+        break;
+      }
+
       case 'ROM_CHECK': {
         const { sha256, name, size } = msg.payload ?? {};
         const targetHash = String(sha256 ?? '');
@@ -1534,8 +1614,9 @@ class Mrtcade {
     authBtn.classList.toggle('hidden', !isWebLike || !this.connected);
     lockBtn.classList.toggle('hidden', !isWebLike);
 
+    const lang = this.settings.lang;
     const iHaveAuth = !this.connected || this.role === this.mouseAuthority;
-    authBtn.textContent = this.mouseAuthority === 'host' ? 'Fare: 1P (Host)' : 'Fare: 2P (Guest)';
+    authBtn.textContent = this.mouseAuthority === 'host' ? tr(lang, 'mouseAuth1p') : tr(lang, 'mouseAuth2p');
     authBtn.classList.toggle('active', iHaveAuth);
     authBtn.disabled = this.role !== 'host'; // Host manages authority handoff cleanly
     if (this.core instanceof WebGameCore) {
@@ -1544,7 +1625,7 @@ class Mrtcade {
       );
     }
 
-    lockBtn.textContent = this.settings.pointerLock ? 'Capture: AÇIK' : 'Capture';
+    lockBtn.textContent = this.settings.pointerLock ? tr(lang, 'captureOn') : tr(lang, 'captureOff');
     lockBtn.classList.toggle('active', this.settings.pointerLock);
   }
 
@@ -1575,8 +1656,7 @@ class Mrtcade {
       );
     });
 
-    $('btn-pause').addEventListener('click', () => this.togglePause());
-    $('btn-reset').addEventListener('click', async () => {
+    const triggerReset = async () => {
       if (!this.currentRom) return;
       if (this.connected && this.role === 'host') {
         if (this.shouldUseRemotePlay(this.currentRom.consoleType)) {
@@ -1588,22 +1668,40 @@ class Mrtcade {
         return;
       }
       await this.loadRom(this.currentRom, false, this.pendingSeed ?? undefined);
-    });
-    $('btn-fullscreen').addEventListener('click', () => {
+    };
+
+    const toggleFullscreen = () => {
       if (document.fullscreenElement) void document.exitFullscreen();
       else void this.screen.requestFullscreen();
-    });
+    };
+
+    $('btn-pause').addEventListener('click', () => this.togglePause());
+    $('btn-reset').addEventListener('click', () => void triggerReset());
+    $('btn-fullscreen').addEventListener('click', toggleFullscreen);
     this.screen.addEventListener('dblclick', () => {
       if (!document.fullscreenElement) void this.screen.requestFullscreen();
     });
 
     window.addEventListener('keydown', (e) => {
-      if (this.dialog.open || this.flashLibDialog.open || this.listeningSlot) return;
+      if (this.dialog.open || this.flashLibDialog.open || this.onboardingDialog.open || this.listeningSlot) return;
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-      if (e.code === 'KeyP' && !this.input.isKeyBound('KeyP')) {
+      const hk = this.settings.hotkeys;
+      if (hk.pause && e.code === hk.pause && !this.input.isKeyBound(hk.pause)) {
         e.preventDefault();
         this.togglePause();
+      } else if (hk.reset && e.code === hk.reset) {
+        e.preventDefault();
+        void triggerReset();
+      } else if (hk.fullscreen && e.code === hk.fullscreen) {
+        e.preventDefault();
+        toggleFullscreen();
+      } else if (hk.capture && e.code === hk.capture) {
+        e.preventDefault();
+        $('btn-pointer-lock').click();
+      } else if (hk.mouseAuth && e.code === hk.mouseAuth) {
+        e.preventDefault();
+        $('btn-mouse-auth').click();
       }
     });
 
@@ -1657,16 +1755,17 @@ class Mrtcade {
     const countEl = $('flib-count');
     const iconEl = $('flib-icon');
     const searchInput = $<HTMLInputElement>('flib-search-input');
+    const lang = this.settings.lang;
     if (mode === 'nes') {
-      heading.textContent = 'NES Arşivi';
-      countEl.textContent = 'Homebrew Hub · Açık Kaynak NES Oyunları';
+      heading.textContent = tr(lang, 'archNesTitle');
+      countEl.textContent = tr(lang, 'archNesSub');
       iconEl.innerHTML = '<rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 12h4M9 10v4"/><circle cx="15.5" cy="11" r="1"/><circle cx="17.5" cy="13" r="1"/>';
-      searchInput.placeholder = 'NES homebrew ara: Annalog, Micro Mages, Alwa, platform…';
+      searchInput.placeholder = tr(lang, 'archNesPh');
     } else {
-      heading.textContent = 'Flash Arşivi';
-      countEl.textContent = 'Internet Archive · 100.000+ SWF oyunu';
+      heading.textContent = tr(lang, 'archFlashTitle');
+      countEl.textContent = tr(lang, 'archFlashSub');
       iconEl.innerHTML = '<path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z"/>';
-      searchInput.placeholder = 'Oyun ara: Boxhead, Fireboy, Bad Ice Cream, Raft Wars…';
+      searchInput.placeholder = tr(lang, 'archFlashPh');
     }
 
     if (modeChanged) {
@@ -2275,6 +2374,8 @@ class Mrtcade {
         if (this.listeningSlot && !this.listeningSlot.contains(e.target as Node)) {
           this.stopListening();
           this.renderBindings();
+          this.renderRemaps();
+          this.renderHotkeys();
         }
       },
       true
@@ -2333,11 +2434,12 @@ class Mrtcade {
 
   private refreshOutputs(): void {
     const s = this.settings;
+    const isEn = s.lang === 'en';
     const text: Record<string, string> = {
-      volume: s.muted ? 'kapalı' : `%${s.volume}`,
-      scanlineStrength: `%${s.scanlineStrength}`,
-      deadzone: `%${s.deadzone}`,
-      frameDelay: `${s.frameDelay} kare · ${Math.round(s.frameDelay * 16.67)} ms`,
+      volume: s.muted ? (isEn ? 'muted' : 'kapalı') : `${isEn ? '' : '%'}${s.volume}${isEn ? '%' : ''}`,
+      scanlineStrength: `${isEn ? '' : '%'}${s.scanlineStrength}${isEn ? '%' : ''}`,
+      deadzone: `${isEn ? '' : '%'}${s.deadzone}${isEn ? '%' : ''}`,
+      frameDelay: `${s.frameDelay} ${isEn ? 'f' : 'kare'} · ${Math.round(s.frameDelay * 16.67)} ms`,
     };
     document.querySelectorAll<HTMLElement>('[data-out]').forEach((el) => {
       el.textContent = text[el.dataset.out!] ?? '';
@@ -2347,6 +2449,9 @@ class Mrtcade {
   private onSettingChanged(key: keyof AppSettings): void {
     const s = this.settings;
     switch (key) {
+      case 'lang':
+        this.applyLanguage();
+        break;
       case 'theme':
         applyTheme(s.theme);
         $('btn-delete-theme').classList.toggle('hidden', !s.theme.startsWith('custom-'));
@@ -2394,6 +2499,8 @@ class Mrtcade {
         void this.applyNetworkMode(key === 'bypassServerDirectP2P');
         break;
       case 'nick':
+        this.updateProfileBadge();
+        this.roomSignaler.updateNick(s.nick);
         if (this.connected) {
           this.transport.sendControl({
             type: 'HELLO',
@@ -2432,48 +2539,433 @@ class Mrtcade {
     osc.onended = () => void ctx.close();
   }
 
+  // =====================================================================
+  // Dil (TR | EN), Profil Rozeti, İlk Açılış Onboarding & Tam Klavye
+  // =====================================================================
+
+  private handleWebRawKey(code: string, key: string, keyCode: number, pressed: boolean): void {
+    if (this.dialog.open || this.flashLibDialog.open || this.onboardingDialog.open || this.listeningSlot) {
+      return;
+    }
+
+    const remap = this.settings.webKeyRemaps.find((r) => r.from && r.to && r.from === code);
+    const outCode = remap ? remap.to : code;
+    const desc = remap ? codeToKeyDescriptor(outCode) : codeToKeyDescriptor(code, key, keyCode);
+
+    // 1. Remote Play Guest: relay arbitrary keys to Host over reliable WebRTC channel
+    if (this.remotePlayMode === 'guest' && this.connected) {
+      this.transport.sendControl({
+        type: 'REMOTE_KEY_EVENT',
+        payload: { code: desc.code, key: desc.key, keyCode: desc.keyCode, pressed },
+      });
+      return;
+    }
+
+    // 2. Host or local WebGameCore in full-passthrough mode
+    if (this.core instanceof WebGameCore && this.settings.webKeyLayout === 'full-passthrough') {
+      const inIframe = document.activeElement?.tagName === 'IFRAME';
+      if (!inIframe) {
+        this.core.injectRawKey(desc.code, pressed, desc.key, desc.keyCode);
+      }
+      // Lockstep-seed online mode: also mirror full keys to peer
+      if (this.connected && this.remotePlayMode === 'none') {
+        this.transport.sendControl({
+          type: 'REMOTE_KEY_EVENT',
+          payload: { code: desc.code, key: desc.key, keyCode: desc.keyCode, pressed },
+        });
+      }
+    }
+  }
+
+  private bindLanguageSwitch(): void {
+    document.querySelectorAll<HTMLButtonElement>('[data-app-lang]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const nextLang: AppLang = btn.dataset.appLang === 'en' ? 'en' : 'tr';
+        if (this.settings.lang === nextLang) return;
+        this.settings.lang = nextLang;
+        saveSettings(this.settings);
+        this.syncSettingInputs();
+        this.applyLanguage();
+      });
+    });
+
+    $('btn-profile-pill').addEventListener('click', () => this.openSettings('profile'));
+  }
+
+  private applyLanguage(): void {
+    const lang = this.settings.lang;
+    document.documentElement.lang = lang;
+
+    document.querySelectorAll<HTMLElement>('[data-i18n]').forEach((el) => {
+      const k = el.dataset.i18n!;
+      const txt = tr(lang, k);
+      if (txt) el.textContent = txt;
+    });
+    document.querySelectorAll<HTMLInputElement>('[data-i18n-ph]').forEach((el) => {
+      const k = el.dataset.i18nPh!;
+      const txt = tr(lang, k);
+      if (txt) el.placeholder = txt;
+    });
+    document.querySelectorAll<HTMLElement>('[data-i18n-title]').forEach((el) => {
+      const k = el.dataset.i18nTitle!;
+      const txt = tr(lang, k);
+      if (txt) el.title = txt;
+    });
+
+    document.querySelectorAll<HTMLElement>('[data-app-lang]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.appLang === lang);
+    });
+    document.querySelectorAll<HTMLElement>('[data-ob-lang]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.obLang === lang);
+    });
+
+    if (!this.connected) {
+      $('conn-text').textContent = tr(lang, 'connOffline');
+    }
+
+    const slotTitle = $('rom-slot-title');
+    const slotSub = $('rom-slot-sub');
+    const isWebLike = this.consoleType === 'flash' || this.consoleType === 'web';
+    if (isWebLike) {
+      slotTitle.textContent = tr(lang, 'slotWebTitle');
+      slotSub.textContent = tr(lang, 'slotWebSub');
+    } else if (this.consoleType === 'ps1') {
+      slotTitle.textContent = tr(lang, 'slotPs1Title');
+      slotSub.textContent = tr(lang, 'slotPs1Sub');
+    } else {
+      slotTitle.textContent = tr(lang, 'slotNesTitle');
+      slotSub.textContent = tr(lang, 'slotNesSub');
+    }
+
+    this.refreshOutputs();
+    this.updateWebMouseToolbar();
+    this.renderBindings();
+    this.renderRemaps();
+    this.renderHotkeys();
+    this.renderKeyLegend();
+    if (this.dialog.open) this.populatePadSelect();
+  }
+
+  private updateProfileBadge(): void {
+    const label = $('top-nick-label');
+    const nick = this.settings.nick.trim() || (this.settings.lang === 'en' ? 'Player' : 'Oyuncu');
+    label.textContent = nick;
+  }
+
+  private bindOnboarding(): void {
+    const form = $<HTMLFormElement>('ob-form');
+    const nickInput = $<HTMLInputElement>('ob-nick');
+    const previewChip = $('ob-preview-chip');
+    const errEl = $('ob-err');
+
+    const updatePreview = () => {
+      const val = nickInput.value.trim() || (this.settings.lang === 'en' ? 'Player' : 'Oyuncu');
+      previewChip.textContent = `👤 ${val} · ${this.localFakeIp || '10.64.x.y'}`;
+    };
+
+    nickInput.addEventListener('input', () => {
+      errEl.textContent = '';
+      updatePreview();
+    });
+
+    this.onboardingDialog.querySelectorAll<HTMLButtonElement>('[data-ob-lang]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const nextLang: AppLang = btn.dataset.obLang === 'en' ? 'en' : 'tr';
+        this.settings.lang = nextLang;
+        saveSettings(this.settings);
+        this.syncSettingInputs();
+        this.applyLanguage();
+        updatePreview();
+      });
+    });
+
+    this.onboardingDialog.querySelectorAll<HTMLButtonElement>('[data-ob-theme]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const themeId = btn.dataset.obTheme || 'classic';
+        this.settings.theme = themeId;
+        applyTheme(themeId);
+        this.onboardingDialog.querySelectorAll<HTMLElement>('[data-ob-theme]').forEach((b) => {
+          b.classList.toggle('active', b.dataset.obTheme === themeId);
+        });
+      });
+    });
+
+    this.onboardingDialog.addEventListener('cancel', (e) => {
+      if (!this.settings.profileConfigured) {
+        e.preventDefault();
+      }
+    });
+
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const chosen = nickInput.value.trim().slice(0, 20);
+      if (chosen.length < 2) {
+        errEl.textContent = tr(this.settings.lang, 'obErrShort');
+        nickInput.focus();
+        return;
+      }
+      this.settings.nick = chosen;
+      this.settings.profileConfigured = true;
+      saveSettings(this.settings);
+      applyTheme(this.settings.theme);
+      this.populateThemeSelect();
+      this.syncSettingInputs();
+      this.applyLanguage();
+      this.updateProfileBadge();
+      this.roomSignaler.updateNick(chosen);
+      this.onboardingDialog.close();
+    });
+  }
+
+  private maybeShowOnboarding(): void {
+    if (this.settings.profileConfigured) return;
+    const nickInput = $<HTMLInputElement>('ob-nick');
+    const previewChip = $('ob-preview-chip');
+    const defNick = this.settings.nick && this.settings.nick !== 'Oyuncu' ? this.settings.nick : '';
+    nickInput.value = defNick;
+    previewChip.textContent = `👤 ${defNick || (this.settings.lang === 'en' ? 'Player' : 'Oyuncu')} · ${this.localFakeIp || '10.64.x.y'}`;
+
+    this.onboardingDialog.querySelectorAll<HTMLElement>('[data-ob-lang]').forEach((b) => {
+      b.classList.toggle('active', b.dataset.obLang === this.settings.lang);
+    });
+    this.onboardingDialog.querySelectorAll<HTMLElement>('[data-ob-theme]').forEach((b) => {
+      b.classList.toggle('active', b.dataset.obTheme === this.settings.theme);
+    });
+
+    if (!this.onboardingDialog.open) {
+      this.onboardingDialog.showModal();
+      setTimeout(() => nickInput.focus(), 60);
+    }
+  }
+
+  private bindKeyboardEnhancements(): void {
+    const syncRemaps = () => {
+      saveSettings(this.settings);
+      if (this.core instanceof WebGameCore) {
+        this.core.setKeyRemaps(this.settings.webKeyRemaps);
+      }
+      this.renderRemaps();
+      this.renderKeyLegend();
+    };
+
+    document.querySelectorAll<HTMLButtonElement>('[data-remap-preset]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const key = btn.dataset.remapPreset || 'free';
+        const preset = REMAP_PRESETS[key] ?? [];
+        this.settings.webKeyRemaps = preset.map((r) => ({ ...r }));
+        if (this.settings.webKeyLayout !== 'full-passthrough') {
+          this.settings.webKeyLayout = 'full-passthrough';
+          if (this.core instanceof WebGameCore) {
+            this.core.setKeyLayout('full-passthrough');
+          }
+          this.syncSettingInputs();
+        }
+        syncRemaps();
+      });
+    });
+
+    $('btn-add-remap').addEventListener('click', () => {
+      this.settings.webKeyRemaps.push({ from: '', to: '' });
+      saveSettings(this.settings);
+      this.renderRemaps(this.settings.webKeyRemaps.length - 1);
+    });
+
+    $('btn-clear-remaps').addEventListener('click', () => {
+      this.settings.webKeyRemaps = [];
+      syncRemaps();
+    });
+
+    document.querySelectorAll<HTMLButtonElement>('[data-key-preset]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const preset = btn.dataset.keyPreset as 'default' | 'wasd-jk' | 'arrows-zx';
+        this.input.applyKeyPreset(preset);
+        this.renderBindings();
+        this.renderKeyLegend();
+      });
+    });
+  }
+
+  private renderRemaps(autoListenIdx?: number): void {
+    const host = $('remap-list');
+    host.innerHTML = '';
+    const lang = this.settings.lang;
+
+    if (this.settings.webKeyRemaps.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'remap-empty';
+      empty.textContent = tr(lang, 'remapEmpty');
+      host.appendChild(empty);
+      return;
+    }
+
+    const syncRemaps = () => {
+      saveSettings(this.settings);
+      if (this.core instanceof WebGameCore) {
+        this.core.setKeyRemaps(this.settings.webKeyRemaps);
+      }
+      this.renderRemaps();
+      this.renderKeyLegend();
+    };
+
+    this.settings.webKeyRemaps.forEach((rule, idx) => {
+      const row = document.createElement('div');
+      row.className = 'remap-row';
+
+      const makeBtn = (field: 'from' | 'to') => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        const val = rule[field];
+        btn.className = 'bind-slot' + (val ? '' : ' empty');
+        btn.textContent = val ? formatCodeLabel(val, lang) : tr(lang, 'slotEmpty');
+        btn.addEventListener('click', () => {
+          this.stopListening();
+          this.listeningSlot = btn;
+          btn.classList.add('listening');
+          btn.textContent = tr(lang, 'slotListening');
+          this.input.listenForNextKey((newCode) => {
+            this.listeningSlot = null;
+            if (newCode === 'Delete') {
+              rule[field] = '';
+            } else if (newCode) {
+              rule[field] = newCode;
+            }
+            syncRemaps();
+          });
+        });
+        return btn;
+      };
+
+      const fromBtn = makeBtn('from');
+      const arrow = document.createElement('span');
+      arrow.className = 'remap-arrow';
+      arrow.textContent = '→';
+      const toBtn = makeBtn('to');
+
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'remap-del';
+      delBtn.textContent = '×';
+      delBtn.title = lang === 'en' ? 'Remove rule' : 'Kuralı sil';
+      delBtn.addEventListener('click', () => {
+        this.settings.webKeyRemaps.splice(idx, 1);
+        syncRemaps();
+      });
+
+      row.append(fromBtn, arrow, toBtn, delBtn);
+      host.appendChild(row);
+
+      if (autoListenIdx === idx) {
+        setTimeout(() => fromBtn.click(), 20);
+      }
+    });
+  }
+
+  private renderHotkeys(): void {
+    const body = $('hotkey-binds');
+    body.innerHTML = '';
+    const lang = this.settings.lang;
+
+    for (const def of HOTKEY_DEFS) {
+      const row = document.createElement('tr');
+      const name = document.createElement('td');
+      name.textContent = tr(lang, def.i18nKey);
+      const cell = document.createElement('td');
+
+      const code = this.settings.hotkeys[def.key];
+      const wrap = document.createElement('span');
+      wrap.className = 'slot-wrap';
+
+      const slot = document.createElement('button');
+      slot.type = 'button';
+      slot.className = 'bind-slot' + (code ? '' : ' empty');
+      slot.textContent = code ? formatCodeLabel(code, lang) : tr(lang, 'slotEmpty');
+      slot.addEventListener('click', () => {
+        this.stopListening();
+        this.listeningSlot = slot;
+        slot.classList.add('listening');
+        slot.textContent = tr(lang, 'slotListening');
+        this.input.listenForNextKey((newCode) => {
+          this.listeningSlot = null;
+          if (newCode === 'Delete') {
+            this.settings.hotkeys[def.key] = '';
+            saveSettings(this.settings);
+          } else if (newCode) {
+            this.settings.hotkeys[def.key] = newCode;
+            saveSettings(this.settings);
+          }
+          this.renderHotkeys();
+        });
+      });
+
+      wrap.appendChild(slot);
+      if (code) {
+        const clr = document.createElement('button');
+        clr.type = 'button';
+        clr.className = 'slot-clear';
+        clr.textContent = '×';
+        clr.title = lang === 'en' ? 'Clear key' : 'Tuşu temizle';
+        clr.addEventListener('click', (e) => {
+          e.stopPropagation();
+          this.settings.hotkeys[def.key] = '';
+          saveSettings(this.settings);
+          this.renderHotkeys();
+        });
+        wrap.appendChild(clr);
+      }
+
+      cell.appendChild(wrap);
+      row.append(name, cell);
+      body.appendChild(row);
+    }
+  }
+
   // ---------- Tuş atama tabloları ----------
 
   private renderBindings(): void {
+    const lang = this.settings.lang;
     const keyBody = $('key-binds');
     keyBody.innerHTML = '';
     for (const btn of BUTTONS) {
       const codes = this.input.getCodesForButton(btn.bit);
-      const tr = document.createElement('tr');
+      const row = document.createElement('tr');
       const name = document.createElement('td');
-      name.textContent = btn.label;
+      name.textContent = btn.i18nKey ? tr(lang, btn.i18nKey) : btn.label;
       const cell = document.createElement('td');
       for (let i = 0; i < 2; i++) {
         cell.appendChild(this.makeKeySlot(btn.bit, codes[i]));
       }
-      tr.append(name, cell);
-      keyBody.appendChild(tr);
+      row.append(name, cell);
+      keyBody.appendChild(row);
     }
 
     const padBody = $('pad-binds');
     padBody.innerHTML = '';
     for (const btn of BUTTONS) {
       const idx = this.input.getPadButtonForBit(btn.bit);
-      const tr = document.createElement('tr');
+      const row = document.createElement('tr');
       const name = document.createElement('td');
-      name.textContent = btn.label;
+      name.textContent = btn.i18nKey ? tr(lang, btn.i18nKey) : btn.label;
       const cell = document.createElement('td');
       const slot = document.createElement('button');
       slot.type = 'button';
       slot.className = 'bind-slot' + (idx === undefined ? ' empty' : '');
-      slot.textContent = idx === undefined ? '—' : PAD_BUTTON_NAMES[idx] ?? `Tuş ${idx}`;
+      slot.textContent = idx === undefined ? '—' : PAD_BUTTON_NAMES[idx] ?? `Btn ${idx}`;
       slot.addEventListener('click', () => this.startPadListen(slot, btn.bit));
       cell.appendChild(slot);
-      tr.append(name, cell);
-      padBody.appendChild(tr);
+      row.append(name, cell);
+      padBody.appendChild(row);
     }
   }
 
-  private makeKeySlot(bit: number, code: string | undefined): HTMLButtonElement {
+  private makeKeySlot(bit: number, code: string | undefined): HTMLElement {
+    const lang = this.settings.lang;
+    const wrap = document.createElement('span');
+    wrap.className = 'slot-wrap';
+
     const slot = document.createElement('button');
     slot.type = 'button';
     slot.className = 'bind-slot' + (code ? '' : ' empty');
-    slot.textContent = code ? formatCodeLabel(code) : 'boş';
+    slot.textContent = code ? formatCodeLabel(code, lang) : tr(lang, 'slotEmpty');
 
     slot.addEventListener('click', () => {
       if (this.suppressSlotClick) {
@@ -2483,10 +2975,14 @@ class Mrtcade {
       this.stopListening();
       this.listeningSlot = slot;
       slot.classList.add('listening');
-      slot.textContent = 'tuşa bas';
+      slot.textContent = tr(lang, 'slotListening');
       this.input.listenForNextKey((newCode) => {
         this.listeningSlot = null;
-        if (newCode) this.input.rebindKey(bit, code, newCode);
+        if (newCode === 'Delete' && code) {
+          this.input.unbindKey(code);
+        } else if (newCode && newCode !== 'Delete') {
+          this.input.rebindKey(bit, code, newCode);
+        }
         this.renderBindings();
         this.renderKeyLegend();
       });
@@ -2503,19 +2999,37 @@ class Mrtcade {
       this.renderKeyLegend();
     });
     slot.addEventListener('contextmenu', (e) => e.preventDefault());
-    return slot;
+    wrap.appendChild(slot);
+
+    if (code) {
+      const clr = document.createElement('button');
+      clr.type = 'button';
+      clr.className = 'slot-clear';
+      clr.textContent = '×';
+      clr.title = lang === 'en' ? 'Clear key' : 'Tuşu temizle';
+      clr.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.input.unbindKey(code);
+        this.renderBindings();
+        this.renderKeyLegend();
+      });
+      wrap.appendChild(clr);
+    }
+
+    return wrap;
   }
 
   private startPadListen(slot: HTMLButtonElement, bit: number): void {
+    const lang = this.settings.lang;
     this.stopListening();
     if (this.input.getConnectedPads().length === 0) {
-      slot.textContent = 'kol bulunamadı';
+      slot.textContent = tr(lang, 'slotNoPad');
       setTimeout(() => this.renderBindings(), 1400);
       return;
     }
     this.listeningSlot = slot;
     slot.classList.add('listening');
-    slot.textContent = 'kolda bas';
+    slot.textContent = tr(lang, 'slotPadListening');
     this.input.listenForPadButton((index) => {
       this.listeningSlot = null;
       if (index !== null) this.input.bindPadButton(index, bit);
@@ -2531,15 +3045,35 @@ class Mrtcade {
   }
 
   private renderKeyLegend(): void {
+    const lang = this.settings.lang;
+    const isEn = lang === 'en';
     const kbd = (labels: string[]) => labels.map((l) => `<kbd>${l}</kbd>`).join('');
     if (this.consoleType === 'web' || this.consoleType === 'flash') {
+      if (this.settings.webKeyLayout === 'full-passthrough') {
+        const activeRemaps = this.settings.webKeyRemaps.filter((r) => r.from && r.to);
+        const remapSummary =
+          activeRemaps.length > 0
+            ? activeRemaps
+                .slice(0, 3)
+                .map((r) => `${formatCodeLabel(r.from, lang)}→${formatCodeLabel(r.to, lang)}`)
+            : [isEn ? '1:1 All Keys' : '1:1 Tüm Tuşlar'];
+        const rows: [string, string[]][] = [
+          [isEn ? 'Keyboard' : 'Klavye', [isEn ? 'Full 100+ Keys' : 'Tam Klavye (100+ Tuş)']],
+          [isEn ? 'Custom Remaps' : 'Özel Eşleme', remapSummary],
+          [isEn ? 'Mouse & UI' : 'Fare & Arayüz', [isEn ? 'Single Authority (Host Toggle)' : 'Tek Yetkili (Host Devreder)']],
+        ];
+        $('key-legend').innerHTML = rows.map(([k, v]) => `<dt>${k}</dt><dd>${kbd(v)}</dd>`).join('');
+        return;
+      }
+
       const p1First = this.settings.webKeyLayout !== 'auto-p1-arrows';
+      const spaceLbl = isEn ? 'Space' : 'Boşluk';
       const rows: [string, string[]][] = [
-        ['1. Oyuncu (Yön)', p1First ? ['W', 'A', 'S', 'D'] : ['↑', '←', '↓', '→']],
-        ['1. Oyuncu (Eylem)', p1First ? ['Boşluk', 'F', 'G'] : ['Enter', 'K', 'L']],
-        ['2. Oyuncu (Yön)', p1First ? ['↑', '←', '↓', '→'] : ['W', 'A', 'S', 'D']],
-        ['2. Oyuncu (Eylem)', p1First ? ['Enter', 'K', 'L'] : ['Boşluk', 'F', 'G']],
-        ['Fare & Arayüz', ['Tek yetkili (Host devredebilir)']],
+        [isEn ? 'P1 (Move)' : '1. Oyuncu (Yön)', p1First ? ['W', 'A', 'S', 'D'] : ['↑', '←', '↓', '→']],
+        [isEn ? 'P1 (Action)' : '1. Oyuncu (Eylem)', p1First ? [spaceLbl, 'F', 'G'] : ['Enter', 'K', 'L']],
+        [isEn ? 'P2 (Move)' : '2. Oyuncu (Yön)', p1First ? ['↑', '←', '↓', '→'] : ['W', 'A', 'S', 'D']],
+        [isEn ? 'P2 (Action)' : '2. Oyuncu (Eylem)', p1First ? ['Enter', 'K', 'L'] : [spaceLbl, 'F', 'G']],
+        [isEn ? 'Mouse & UI' : 'Fare & Arayüz', [isEn ? 'Single Authority (Host Toggle)' : 'Tek Yetkili (Host Devreder)']],
       ];
       $('key-legend').innerHTML = rows.map(([k, v]) => `<dt>${k}</dt><dd>${kbd(v)}</dd>`).join('');
       return;
@@ -2547,15 +3081,15 @@ class Mrtcade {
 
     const first = (bit: number) => {
       const codes = this.input.getCodesForButton(bit).filter((c) => !c.startsWith('Mouse'));
-      return codes[0] ? formatCodeLabel(codes[0]) : '—';
+      return codes[0] ? formatCodeLabel(codes[0], lang) : '—';
     };
     const rows: [string, string[]][] = [
-      ['Yön', [first(RETRO_BUTTON.UP), first(RETRO_BUTTON.LEFT), first(RETRO_BUTTON.DOWN), first(RETRO_BUTTON.RIGHT)]],
+      [isEn ? 'D-Pad' : 'Yön', [first(RETRO_BUTTON.UP), first(RETRO_BUTTON.LEFT), first(RETRO_BUTTON.DOWN), first(RETRO_BUTTON.RIGHT)]],
       ['A / B', [first(RETRO_BUTTON.A), first(RETRO_BUTTON.B)]],
       ['X / Y', [first(RETRO_BUTTON.X), first(RETRO_BUTTON.Y)]],
       ['L1 / R1', [first(RETRO_BUTTON.L1), first(RETRO_BUTTON.R1)]],
       ['Start / Select', [first(RETRO_BUTTON.START), first(RETRO_BUTTON.SELECT)]],
-      ['Fare', ['Sol tık', 'Sağ tık']],
+      [isEn ? 'Mouse' : 'Fare', [formatCodeLabel('Mouse0', lang), formatCodeLabel('Mouse2', lang)]],
     ];
     $('key-legend').innerHTML = rows.map(([k, v]) => `<dt>${k}</dt><dd>${kbd(v)}</dd>`).join('');
   }
@@ -2563,13 +3097,14 @@ class Mrtcade {
   private populatePadSelect(): void {
     const sel = $<HTMLSelectElement>('s-padindex');
     const pads = this.input.getConnectedPads();
+    const isEn = this.settings.lang === 'en';
     sel.innerHTML = '';
-    sel.add(new Option('Bağlı olan tüm kollar', '-1'));
+    sel.add(new Option(isEn ? 'All connected gamepads' : 'Bağlı olan tüm kollar', '-1'));
     for (const p of pads) {
       sel.add(new Option(`${p.index + 1}. ${p.id.split('(')[0].trim()}`, String(p.index)));
     }
     if (this.settings.padIndex >= 0 && !pads.some((p) => p.index === this.settings.padIndex)) {
-      sel.add(new Option(`${this.settings.padIndex + 1}. kol (bağlı değil)`, String(this.settings.padIndex)));
+      sel.add(new Option(isEn ? `Gamepad ${this.settings.padIndex + 1} (disconnected)` : `${this.settings.padIndex + 1}. kol (bağlı değil)`, String(this.settings.padIndex)));
     }
     sel.value = String(this.settings.padIndex);
   }
@@ -2598,12 +3133,13 @@ class Mrtcade {
       const pads = this.input.getConnectedPads();
       const led = $('pad-led');
       const label = $('pad-text');
+      const lang = this.settings.lang;
       if (pads.length > 0) {
         led.className = 'led on';
-        label.textContent = pads[0].id.split('(')[0].trim().toLowerCase().slice(0, 30) || 'kol bağlı';
+        label.textContent = pads[0].id.split('(')[0].trim().toLowerCase().slice(0, 30) || tr(lang, 'padConnected');
       } else {
         led.className = 'led';
-        label.textContent = this.settings.mouseSteer ? 'klavye + fare (yön)' : 'klavye + fare';
+        label.textContent = this.settings.mouseSteer ? tr(lang, 'padSteer') : tr(lang, 'padDefault');
       }
       if (this.dialog.open) this.populatePadSelect();
     };
@@ -2625,6 +3161,7 @@ class Mrtcade {
   }
 
   private renderStats(stats: NetplayStats): void {
+    const lang = this.settings.lang;
     const set = (id: string, text: string, tone = '') => {
       const el = $(id);
       el.textContent = text;
@@ -2637,19 +3174,19 @@ class Mrtcade {
       set('ro-jitter', `${stats.jitterMs} ms`);
       const kb = ((stats.bytesSentPerSec + stats.bytesRecvPerSec) / 1024).toFixed(1);
       set('ro-traffic', `${kb} KB/s`);
-      if (stats.syncStatus === 'desynced') set('ro-sync', 'kaydı', 'bad');
-      else if (stats.syncStatus === 'resyncing') set('ro-sync', 'eşitleniyor', 'warn');
-      else set('ro-sync', stats.lastVerifiedFrame > 0 ? 'tamam' : 'bekliyor', stats.lastVerifiedFrame > 0 ? 'good' : '');
+      if (stats.syncStatus === 'desynced') set('ro-sync', tr(lang, 'syncDesync'), 'bad');
+      else if (stats.syncStatus === 'resyncing') set('ro-sync', tr(lang, 'syncResync'), 'warn');
+      else set('ro-sync', stats.lastVerifiedFrame > 0 ? tr(lang, 'syncOk') : tr(lang, 'syncWait'), stats.lastVerifiedFrame > 0 ? 'good' : '');
     } else {
       set('ro-ping', '—');
       set('ro-jitter', '—');
       set('ro-traffic', '—');
-      set('ro-sync', 'tek kişilik');
+      set('ro-sync', tr(lang, 'syncSolo'));
     }
     set('ro-fps', String(stats.fps), stats.fps < 55 ? 'warn' : '');
     set('ro-frame', String(stats.currentFrame));
     set('ro-delay', `${stats.frameDelay}f`);
-    set('ro-rollback', stats.rollbackCount > 0 ? `${stats.rollbackCount} · son ${stats.lastRollbackDepth}f` : '0');
+    set('ro-rollback', stats.rollbackCount > 0 ? `${stats.rollbackCount} · ${stats.lastRollbackDepth}f` : '0');
   }
 }
 

@@ -88,6 +88,7 @@ export class NanoidRoomSignaler {
   private peerId = randomBinaryId20();
 
   private serverUrl = '';
+  private activeHostNick = 'Oyuncu';
   public sessionInfo: ServerSessionInfo | null = null;
 
   public setServerUrl(url: string): void {
@@ -150,7 +151,9 @@ export class NanoidRoomSignaler {
   ): Promise<SignalingPayload> {
     this.destroy();
     this.closed = false;
+    this.activeHostNick = meta?.nick ?? 'Oyuncu';
     const cleanCode = roomCode.trim();
+    this.activeHostNick = meta?.nick ?? 'Oyuncu';
     const offerJson = JSON.stringify(offerPayload);
 
     return new Promise(async (resolve) => {
@@ -182,7 +185,7 @@ export class NanoidRoomSignaler {
                   type: 'HOST_ROOM',
                   roomCode: cleanCode,
                   offer: offerPayload,
-                  nick: meta?.nick ?? 'Oyuncu',
+                  nick: this.activeHostNick,
                   romName: meta?.romName ?? offerPayload.romName,
                   consoleType: meta?.consoleType ?? offerPayload.consoleType,
                   isPublic: meta?.isPublic ?? true,
@@ -310,6 +313,7 @@ export class NanoidRoomSignaler {
   ): Promise<SignalingPayload> {
     this.destroy();
     this.closed = false;
+    this.activeHostNick = guestNick || 'Oyuncu';
     const cleanCode = roomCode.trim();
 
     return new Promise(async (resolve, reject) => {
@@ -455,6 +459,16 @@ export class NanoidRoomSignaler {
     if (this.serverWs && this.serverWs.readyState === WebSocket.OPEN) {
       try {
         this.serverWs.send(JSON.stringify({ type: 'UPDATE_GAME', romName, consoleType }));
+      } catch {}
+    }
+  }
+
+  public updateNick(nick: string): void {
+    const clean = nick.trim().slice(0, 20) || 'Oyuncu';
+    this.activeHostNick = clean;
+    if (this.serverWs && this.serverWs.readyState === WebSocket.OPEN) {
+      try {
+        this.serverWs.send(JSON.stringify({ type: 'UPDATE_NICK', nick: clean }));
       } catch {}
     }
   }

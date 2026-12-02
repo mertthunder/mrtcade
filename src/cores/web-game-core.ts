@@ -6,7 +6,8 @@ import {
   RomInfo,
 } from '../types';
 import { computeRomHash } from './builtin-nes-rom';
-import type { WebKeyLayout } from '../settings';
+import type { KeyRemapRule, WebKeyLayout } from '../settings';
+import { codeToKeyDescriptor } from '../input/input-manager';
 
 interface KeyDescriptor {
   key: string;
@@ -615,27 +616,31 @@ export class WebGameCore implements EmulatorCore {
   private ghostCursorLabel = 'YETKİLİ FARE';
 
   private splitSampler?: () => { p1: number; p2: number };
-  private onExternalKey?: (code: string, pressed: boolean) => void;
+  private onExternalKey?: (code: string, pressed: boolean, key?: string, keyCode?: number) => void;
   private onSendWebEvent?: (ev: WebRemoteEvent) => void;
   private customRuffleUrl: string;
   public targetFps = 60;
   private swfUrl: string | null = null;
   private onAspect?: (ratio: number | null) => void;
+  private keyRemaps: KeyRemapRule[] = [];
+  private injectedRawKeysHeld = new Set<string>();
 
   constructor(options: {
     isFlash?: boolean;
     layout?: WebKeyLayout;
+    keyRemaps?: KeyRemapRule[];
     isOnline?: boolean;
     isLocalMouseAuthority?: boolean;
     customRuffleUrl?: string;
     splitSampler?: () => { p1: number; p2: number };
-    onExternalKey?: (code: string, pressed: boolean) => void;
+    onExternalKey?: (code: string, pressed: boolean, key?: string, keyCode?: number) => void;
     onSendWebEvent?: (ev: WebRemoteEvent) => void;
     onAspect?: (ratio: number | null) => void;
   } = {}) {
     this.consoleType = options.isFlash ? 'flash' : 'web';
     this.onAspect = options.onAspect;
-    this.layout = options.layout ?? 'auto-p1-wasd';
+    this.layout = options.layout ?? 'full-passthrough';
+    this.keyRemaps = options.keyRemaps ? [...options.keyRemaps] : [];
     this.isOnline = options.isOnline ?? false;
     this.isLocalMouseAuthority = options.isLocalMouseAuthority ?? true;
     this.customRuffleUrl = (options.customRuffleUrl ?? '').trim();
@@ -655,6 +660,27 @@ export class WebGameCore implements EmulatorCore {
 
   public setKeyLayout(layout: WebKeyLayout): void {
     this.layout = layout;
+  }
+
+  public setKeyRemaps(remaps: KeyRemapRule[]): void {
+    this.keyRemaps = [...remaps];
+  }
+
+  public injectRawKey(code: string, pressed: boolean, key?: string, keyCode?: number): void {
+    const desc = codeToKeyDescriptor(code, key, keyCode);
+    if (pressed) {
+      this.injectedRawKeysHeld.add(desc.code);
+    } else {
+      this.injectedRawKeysHeld.delete(desc.code);
+    }
+    this.dispatchKey(pressed ? 'keydown' : 'keyup', desc);
+  }
+
+  public releaseAllInjectedRawKeys(): void {
+    for (const code of Array.from(this.injectedRawKeysHeld)) {
+      this.dispatchKey('keyup', codeToKeyDescriptor(code));
+    }
+    this.injectedRawKeysHeld.clear();
   }
 
   public setOnline(online: boolean): void {
@@ -830,22 +856,45 @@ export class WebGameCore implements EmulatorCore {
       if (!win || !doc || (win as any).__mrtBridgeBound) return;
       (win as any).__mrtBridgeBound = true;
 
-      // 1. Keyboard bridge (single clean path for both offline and online Flash/HTML5)
+      // 1. Keyboard bridge (supports Full Keyboard 1:1 + Custom Remapper + Classic 2P layouts)
       const handleKey = (e: KeyboardEvent, pressed: boolean) => {
         if ((e as any).__mrtSynced) return;
 
-        this.onExternalKey?.(e.code, pressed);
-
-        if (MAPPED_CODES.has(e.code)) {
-          // Always route mapped game keys through stepFrame() -> dispatchKey()
-          // so Flash/Ruffle receives exactly ONE clean composed event without duplicates
-          e.stopImmediatePropagation();
+        // Prevent Space/Tab/Arrows from scrolling or stealing iframe focus
+        if (
+          e.code === 'Space' ||
+          e.code === 'Tab' ||
+          e.code === 'ArrowUp' ||
+          e.code === 'ArrowDown' ||
+          e.code === 'ArrowLeft' ||
+          e.code === 'ArrowRight'
+        ) {
           e.preventDefault();
-          return;
         }
 
-        if (this.isOnline) {
-          if (this.isLocalMouseAuthority) {
+        this.onExternalKey?.(e.code, pressed, e.key, e.keyCode || e.which || 0);
+
+        // Full Keyboard Passthrough mode: 100+ keys work natively 1:1, with optional custom key remapping!
+        if (this.layout === 'full-passthrough') {
+          const remap = this.keyRemaps.find((r) => r.from === e.code);
+          if (remap && remap.to && remap.to !== e.code) {
+            e.stopImmediatePropagation();
+            e.preventDefault();
+            const targetDesc = codeToKeyDescriptor(remap.to);
+            this.dispatchKey(pressed ? 'keydown' : 'keyup', targetDesc);
+            if (this.isOnline && !this.remotePlayHostMode) {
+              this.onSendWebEvent?.({
+                kind: 'rawkey',
+                type: pressed ? 'keydown' : 'keyup',
+                key: targetDesc.key,
+                code: targetDesc.code,
+                keyCode: targetDesc.keyCode,
+              });
+            }
+            return;
+          }
+
+          if (this.isOnline && !this.remotePlayHostMode) {
             this.onSendWebEvent?.({
               kind: 'rawkey',
               type: pressed ? 'keydown' : 'keyup',
@@ -853,10 +902,25 @@ export class WebGameCore implements EmulatorCore {
               code: e.code,
               keyCode: e.keyCode || e.which,
             });
-          } else {
-            e.stopImmediatePropagation();
-            e.preventDefault();
           }
+          return;
+        }
+
+        // Classic 2P mapped layout
+        if (MAPPED_CODES.has(e.code)) {
+          e.stopImmediatePropagation();
+          e.preventDefault();
+          return;
+        }
+
+        if (this.isOnline && !this.remotePlayHostMode) {
+          this.onSendWebEvent?.({
+            kind: 'rawkey',
+            type: pressed ? 'keydown' : 'keyup',
+            key: e.key,
+            code: e.code,
+            keyCode: e.keyCode || e.which,
+          });
         }
       };
 
@@ -1395,23 +1459,25 @@ ${harness}
   public stepFrame(p1Mask: number, p2Mask: number, _render: boolean, mouseState?: MouseFrameState): void {
     this.frameCounter++;
 
-    let effP1 = p1Mask;
-    let effP2 = p2Mask;
+    if (this.layout !== 'full-passthrough') {
+      let effP1 = p1Mask;
+      let effP2 = p2Mask;
 
-    if (!this.isOnline && this.splitSampler) {
-      const split = this.splitSampler();
-      effP1 = split.p1;
-      effP2 = split.p2;
+      if (!this.isOnline && this.splitSampler) {
+        const split = this.splitSampler();
+        effP1 = split.p1;
+        effP2 = split.p2;
+      }
+
+      const p1Profile = this.layout === 'auto-p1-arrows' ? P2_ARROWS_PROFILE : P1_WASD_PROFILE;
+      const p2Profile = this.layout === 'auto-p1-arrows' ? P1_WASD_PROFILE : P2_ARROWS_PROFILE;
+
+      // 1. Apply synchronized keyboard transitions (classic mapped layout)
+      this.syncPlayerKeys(this.prevP1Mask, effP1, p1Profile);
+      this.syncPlayerKeys(this.prevP2Mask, effP2, p2Profile);
+      this.prevP1Mask = effP1;
+      this.prevP2Mask = effP2;
     }
-
-    const p1Profile = this.layout === 'auto-p1-arrows' ? P2_ARROWS_PROFILE : P1_WASD_PROFILE;
-    const p2Profile = this.layout === 'auto-p1-arrows' ? P1_WASD_PROFILE : P2_ARROWS_PROFILE;
-
-    // 1. Apply synchronized keyboard transitions
-    this.syncPlayerKeys(this.prevP1Mask, effP1, p1Profile);
-    this.syncPlayerKeys(this.prevP2Mask, effP2, p2Profile);
-    this.prevP1Mask = effP1;
-    this.prevP2Mask = effP2;
 
     // 2. Apply synchronized frame-locked mouse state (when online)
     if (this.isOnline && mouseState && mouseState.active) {
@@ -1464,6 +1530,7 @@ ${harness}
   }
 
   public destroy(): void {
+    this.releaseAllInjectedRawKeys();
     this.removeIframe();
     if (this.ghostCursorEl) {
       this.ghostCursorEl.remove();

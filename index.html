@@ -26,24 +26,34 @@
 
         <div class="bar-spacer"></div>
 
-        <button id="btn-runtime-switch" class="btn btn-ghost hidden" type="button" title="Çalışma modunu değiştir">
+        <button id="btn-runtime-switch" class="btn btn-ghost hidden" type="button">
           <svg class="i" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M3 9h18M9 4v5" /></svg>
           <span id="runtime-switch-text">Masaüstü modu</span>
         </button>
 
-        <div class="indicator" title="Giriş aygıtı">
+        <div class="indicator">
           <i id="pad-led" class="led"></i>
-          <span id="pad-text">klavye + fare</span>
+          <span id="pad-text" data-i18n="padDefault">klavye + fare</span>
         </div>
-        <span id="fakeip-pill" class="fakeip-pill hidden" title="Oturumuna özel geçici sanal ağ adresin (gerçek IP adresin gizlidir)">SANAL IP: —</span>
-        <div class="indicator" title="Bağlantı">
+        <span id="fakeip-pill" class="fakeip-pill hidden">SANAL IP: —</span>
+        <div class="indicator">
           <i id="conn-led" class="led"></i>
-          <span id="conn-text">çevrimdışı</span>
+          <span id="conn-text" data-i18n="connOffline">çevrimdışı</span>
+        </div>
+
+        <button id="btn-profile-pill" class="profile-pill" type="button" data-i18n-title="profileTooltip">
+          <span class="profile-dot"></span>
+          <span id="top-nick-label">Oyuncu</span>
+        </button>
+
+        <div class="lang-switch" role="group" aria-label="Language">
+          <button type="button" data-app-lang="tr" class="active">TR</button>
+          <button type="button" data-app-lang="en">EN</button>
         </div>
 
         <button id="btn-settings" class="btn" type="button">
           <svg class="i" viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h4M12 17h8" /><circle cx="16" cy="7" r="2" /><circle cx="10" cy="17" r="2" /></svg>
-          Ayarlar
+          <span data-i18n="settingsBtn">Ayarlar</span>
         </button>
       </header>
 
@@ -53,26 +63,26 @@
             <canvas id="emu-canvas" width="256" height="240"></canvas>
             <video id="remote-video" class="remote-video hidden" autoplay playsinline></video>
             <div class="scanlines"></div>
-            <div class="pause-veil">DURAKLATILDI</div>
+            <div class="pause-veil" data-i18n="pausedVeil">DURAKLATILDI</div>
           </div>
 
           <div class="tv-foot">
             <span class="plate">mrtcade · <span id="console-plate">NES</span></span>
             <span class="now-playing"><strong id="rom-name-label">—</strong></span>
             <div class="tv-actions">
-              <button id="btn-mouse-auth" class="btn mouse-auth-btn hidden" type="button" title="Flash/Web oyunlarında arayüz ve fare yetkisini devret">
+              <button id="btn-mouse-auth" class="btn mouse-auth-btn hidden" type="button">
                 Fare: 1P
               </button>
-              <button id="btn-pointer-lock" class="btn mouse-auth-btn hidden" type="button" title="Flash oyunlarında imleci ekrana kilitle (Mouse Capture / ESC ile çık)">
+              <button id="btn-pointer-lock" class="btn mouse-auth-btn hidden" type="button">
                 Capture
               </button>
-              <button id="btn-pause" class="btn btn-ghost icon-btn" type="button" title="Duraklat (P)">
+              <button id="btn-pause" class="btn btn-ghost icon-btn" type="button" data-i18n-title="pauseTitle">
                 <svg class="i" viewBox="0 0 24 24"><path d="M9 6v12M15 6v12" /></svg>
               </button>
-              <button id="btn-reset" class="btn btn-ghost icon-btn" type="button" title="Baştan başlat">
+              <button id="btn-reset" class="btn btn-ghost icon-btn" type="button" data-i18n-title="resetTitle">
                 <svg class="i" viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 0 2.4-5.7" /><path d="M4 4v4h4" /></svg>
               </button>
-              <button id="btn-fullscreen" class="btn btn-ghost icon-btn" type="button" title="Tam ekran">
+              <button id="btn-fullscreen" class="btn btn-ghost icon-btn" type="button" data-i18n-title="fullscreenTitle">
                 <svg class="i" viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" /></svg>
               </button>
             </div>
@@ -80,14 +90,14 @@
         </div>
 
         <div id="readout" class="readout">
-          <span><b>ping</b> <em id="ro-ping">—</em></span>
-          <span><b>jitter</b> <em id="ro-jitter">—</em></span>
-          <span><b>fps</b> <em id="ro-fps">60</em></span>
-          <span><b>kare</b> <em id="ro-frame">0</em></span>
-          <span><b>gecikme</b> <em id="ro-delay">2f</em></span>
-          <span><b>rollback</b> <em id="ro-rollback">0</em></span>
-          <span><b>trafik</b> <em id="ro-traffic">0.0 KB/s</em></span>
-          <span><b>senkron</b> <em id="ro-sync">—</em></span>
+          <span><b data-i18n="roPing">ping</b> <em id="ro-ping">—</em></span>
+          <span><b data-i18n="roJitter">jitter</b> <em id="ro-jitter">—</em></span>
+          <span><b data-i18n="roFps">fps</b> <em id="ro-fps">60</em></span>
+          <span><b data-i18n="roFrame">kare</b> <em id="ro-frame">0</em></span>
+          <span><b data-i18n="roDelay">gecikme</b> <em id="ro-delay">2f</em></span>
+          <span><b data-i18n="roRollback">rollback</b> <em id="ro-rollback">0</em></span>
+          <span><b data-i18n="roTraffic">trafik</b> <em id="ro-traffic">0.0 KB/s</em></span>
+          <span><b data-i18n="roSync">senkron</b> <em id="ro-sync">—</em></span>
         </div>
 
         <div id="vpad" class="vpad hidden">
@@ -121,36 +131,36 @@
         <section class="sec">
           <div class="sec-head">
             <span class="sec-no">01</span>
-            <h2>Oyun</h2>
+            <h2 data-i18n="secGame">Oyun</h2>
           </div>
 
           <div class="segmented seg-3" id="console-switch">
-            <button id="console-nes" class="active" type="button">NES</button>
-            <button id="console-ps1" type="button">PlayStation</button>
-            <button id="console-web" type="button">Flash / Web</button>
+            <button id="console-nes" class="active" type="button" data-i18n="tabNes">NES</button>
+            <button id="console-ps1" type="button" data-i18n="tabPs1">PlayStation</button>
+            <button id="console-web" type="button" data-i18n="tabWeb">Flash / Web</button>
           </div>
 
           <label id="rom-slot" class="slot">
             <input type="file" id="rom-file-input" accept=".nes,.bin,.cue,.iso,.chd,.pbp,.img,.zip,.html,.htm,.swf" hidden />
-            <strong id="rom-slot-title">Oyun dosyasını seç</strong>
-            <small id="rom-slot-sub">SHA-256 ile kontrol edilir · Client'ta yoksa P2P aktarılır</small>
+            <strong id="rom-slot-title" data-i18n="slotNesTitle">NES ROM dosyasını seç</strong>
+            <small id="rom-slot-sub" data-i18n="slotNesSub">SHA-256 doğrulama + Libretro/Rollback · .nes</small>
           </label>
 
           <button id="btn-open-nes-lib-side" class="btn btn-lib-side" type="button">
             <svg class="i" viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="12" rx="2" /><path d="M7 12h4M9 10v4" /><circle cx="15.5" cy="11" r="1" /><circle cx="17.5" cy="13" r="1" /></svg>
-            <span>NES Arşivinde Ara</span>
+            <span data-i18n="btnNesLib">NES Arşivinde Ara</span>
             <small>Homebrew Hub</small>
           </button>
 
           <button id="btn-open-flash-lib-side" class="btn btn-lib-side hidden" type="button">
             <svg class="i" viewBox="0 0 24 24"><path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z" /></svg>
-            <span>Flash Arşivinde Ara</span>
+            <span data-i18n="btnFlashLib">Flash Arşivinde Ara</span>
             <small>100K+ SWF</small>
           </button>
 
           <div id="rom-transfer-box" class="transfer-box hidden">
             <div class="transfer-head">
-              <span id="rom-transfer-label">Oyun gönderiliyor…</span>
+              <span id="rom-transfer-label">…</span>
               <strong id="rom-transfer-pct">%0</strong>
             </div>
             <div class="transfer-track">
@@ -159,9 +169,9 @@
           </div>
 
           <dl class="meta">
-            <dt>Boyut</dt>
+            <dt data-i18n="metaSize">Boyut</dt>
             <dd id="rom-size-label">—</dd>
-            <dt>Oyun kodu</dt>
+            <dt data-i18n="metaHash">Oyun kodu</dt>
             <dd><code id="rom-hash-label">—</code></dd>
           </dl>
         </section>
@@ -170,183 +180,254 @@
         <section class="sec">
           <div class="sec-head">
             <span class="sec-no">02</span>
-            <h2>Arkadaşınla oyna</h2>
+            <h2 data-i18n="secPlay">Arkadaşınla oyna</h2>
           </div>
 
           <div class="segmented">
-            <button id="role-host" class="active" type="button">Oda kur</button>
-            <button id="role-guest" type="button">Katıl</button>
+            <button id="role-host" class="active" type="button" data-i18n="roleHost">Oda kur</button>
+            <button id="role-guest" type="button" data-i18n="roleGuest">Katıl</button>
           </div>
 
-          <label class="quick-toggle" title="Sunucu ve Fake IP relay katmanını tamamen atlayıp arkadaşınla doğrudan P2P bağlan">
-            <span>Sunucuyu atla · Doğrudan P2P</span>
+          <label class="quick-toggle">
+            <span data-i18n="directP2pLabel">Sunucuyu atla · Doğrudan P2P</span>
             <input id="chk-direct-p2p-quick" class="switch" type="checkbox" />
           </label>
 
           <!-- HOST (nanoid) -->
           <div id="panel-host" class="nanoid-panel">
-            <p class="panel-desc">Davet kodunu oluşturup arkadaşına gönder. O kodu girdiğinde otomatik bağlanırsınız.</p>
+            <p class="panel-desc" data-i18n="hostDesc">Davet kodunu oluşturup arkadaşına gönder. O kodu girdiğinde otomatik bağlanırsınız.</p>
             <div class="nanoid-box">
               <input id="txt-host-offer" class="nanoid-input" type="text" readonly placeholder="--------" />
-              <button id="btn-copy-offer" class="btn" type="button" disabled>Kopyala</button>
+              <button id="btn-copy-offer" class="btn" type="button" disabled data-i18n="copyBtn">Kopyala</button>
             </div>
             <div class="row">
-              <button id="btn-create-offer" class="btn btn-accent" type="button">Davet kodu oluştur</button>
+              <button id="btn-create-offer" class="btn btn-accent" type="button" data-i18n="createOfferBtn">Davet kodu oluştur</button>
             </div>
           </div>
 
           <!-- GUEST (nanoid) -->
           <div id="panel-guest" class="nanoid-panel hidden">
-            <p class="panel-desc">Arkadaşından gelen 8 haneli davet kodunu gir ve odaya katıl.</p>
+            <p class="panel-desc" data-i18n="guestDesc">Arkadaşından gelen 8 haneli davet kodunu gir ve odaya katıl.</p>
             <div class="nanoid-box">
-              <input id="txt-guest-offer-input" class="nanoid-input" type="text" maxlength="64" placeholder="Kodu yapıştır" />
+              <input id="txt-guest-offer-input" class="nanoid-input" type="text" maxlength="64" data-i18n-ph="guestPlaceholder" placeholder="Kodu yapıştır" />
             </div>
             <div class="row">
-              <button id="btn-create-answer" class="btn btn-accent" type="button">Odaya katıl</button>
+              <button id="btn-create-answer" class="btn btn-accent" type="button" data-i18n="joinBtn">Odaya katıl</button>
             </div>
           </div>
 
-          <p id="signal-status" class="status-line">10 MB altı oyunları sadece oda sahibinin seçmesi yeterlidir.</p>
+          <p id="signal-status" class="status-line" data-i18n="defaultStatus">10 MB altı oyunları sadece oda sahibinin seçmesi yeterlidir.</p>
         </section>
 
         <!-- 03 Kontroller -->
         <section class="sec">
           <div class="sec-head">
             <span class="sec-no">03</span>
-            <h2>Kontroller</h2>
-            <button id="btn-open-controls" class="link aside" type="button">değiştir</button>
+            <h2 data-i18n="secControls">Kontroller</h2>
+            <button id="btn-open-controls" class="link aside" type="button" data-i18n="changeBtn">değiştir</button>
           </div>
           <dl id="key-legend" class="keys"></dl>
-          <p class="note">Kol takman yeterli, otomatik tanınır. Tekerlek L1/R1, P duraklatır.</p>
+          <p class="note" data-i18n="controlsNote">Kol takman yeterli, otomatik tanınır. Tüm klavye ve kısayol tuşlarını Ayarlar → Klavye sekmesinden özelleştirebilirsin.</p>
         </section>
       </aside>
     </div>
+
+    <!-- İlk Açılış Profil / Onboarding Modalı -->
+    <dialog id="onboarding" class="onboarding">
+      <form id="ob-form" class="ob-box">
+        <div class="ob-kicker" data-i18n="obKicker">İLK KURULUM · PROFİLİNİ OLUŞTUR</div>
+        <h2 data-i18n="obTitle">mrtcade'e Hoş Geldin</h2>
+        <p class="ob-lead" data-i18n="obLead">Canlı lobide arkadaşlarının seni tanıyabilmesi için bir kullanıcı adı ve dil seç.</p>
+
+        <div class="ob-field">
+          <label data-i18n="obLangLbl">Dil / Language</label>
+          <div class="segmented" id="ob-lang-group">
+            <button type="button" data-ob-lang="tr" class="active">Türkçe</button>
+            <button type="button" data-ob-lang="en">English</button>
+          </div>
+        </div>
+
+        <div class="ob-field">
+          <label for="ob-nick" data-i18n="obNickLbl">Kullanıcı Adın</label>
+          <input id="ob-nick" class="text-input ob-input" type="text" maxlength="20" autocomplete="off" data-i18n-ph="obNickPh" placeholder="Örn: Mert, Kaan, RetroKing…" required />
+          <div class="ob-preview">
+            <span data-i18n="obPreviewLbl">Canlı Lobide Görünümün:</span>
+            <strong id="ob-preview-chip">👤 Oyuncu · 10.64.x.y</strong>
+          </div>
+          <div id="ob-err" class="ob-err"></div>
+        </div>
+
+        <div class="ob-field">
+          <label data-i18n="obThemeLbl">Arayüz Teması</label>
+          <div class="segmented seg-3" id="ob-theme-group">
+            <button type="button" data-ob-theme="classic" class="active">Classic</button>
+            <button type="button" data-ob-theme="dualshock-gray">DualShock</button>
+            <button type="button" data-ob-theme="metal-tactical">Tactical</button>
+          </div>
+        </div>
+
+        <button class="btn btn-accent ob-submit" type="submit" data-i18n="obStartBtn">Başla →</button>
+      </form>
+    </dialog>
 
     <!-- Ayarlar -->
     <dialog id="settings" class="settings">
       <div class="dlg">
         <div class="dlg-head">
-          <h3>Ayarlar</h3>
-          <button id="btn-close-settings" class="btn btn-ghost icon-btn" type="button" title="Kapat">
+          <h3 data-i18n="settingsTitle">Ayarlar</h3>
+          <button id="btn-close-settings" class="btn btn-ghost icon-btn" type="button" title="Close">
             <svg class="i" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" /></svg>
           </button>
         </div>
 
         <nav class="dlg-tabs">
-          <button class="active" data-tab="display" type="button">Görüntü</button>
-          <button data-tab="audio" type="button">Ses</button>
-          <button data-tab="keys" type="button">Klavye ve fare</button>
-          <button data-tab="pad" type="button">Kol</button>
-          <button data-tab="net" type="button">Ağ</button>
-          <button data-tab="profile" type="button">Profil</button>
+          <button class="active" data-tab="display" type="button" data-i18n="tabDisplay">Görüntü</button>
+          <button data-tab="audio" type="button" data-i18n="tabAudio">Ses</button>
+          <button data-tab="keys" type="button" data-i18n="tabKeys">Klavye ve fare</button>
+          <button data-tab="pad" type="button" data-i18n="tabPad">Kol</button>
+          <button data-tab="net" type="button" data-i18n="tabNet">Ağ</button>
+          <button data-tab="profile" type="button" data-i18n="tabProfile">Profil</button>
         </nav>
 
         <div class="dlg-body">
           <!-- Görüntü -->
           <section class="panel active" data-panel="display">
             <div class="field">
-              <label for="s-theme">Arayüz teması</label>
+              <label for="s-theme" data-i18n="lblTheme">Arayüz teması</label>
               <select id="s-theme" data-setting="theme"></select>
-              <span class="hint">3 dahili tema paketi + açık kaynak topluluk temaları (en fazla 64 KB saf CSS/JSON).</span>
+              <span class="hint" data-i18n="hintTheme">3 dahili tema paketi + açık kaynak topluluk temaları (en fazla 64 KB saf CSS/JSON).</span>
             </div>
             <div class="field stack">
-              <span class="lbl">Topluluk teması yükle (Açık Kaynak)</span>
+              <span class="lbl" data-i18n="lblImportTheme">Topluluk teması yükle (Açık Kaynak)</span>
               <div class="theme-actions">
                 <input id="theme-file-input" type="file" accept=".json,.css" hidden />
-                <button id="btn-import-theme" class="btn" type="button">Tema yükle (.json / .css)</button>
-                <button id="btn-export-theme-tpl" class="btn btn-ghost" type="button">Şablon indir</button>
-                <button id="btn-delete-theme" class="btn btn-ghost hidden" type="button">Seçili özel temayı sil</button>
+                <button id="btn-import-theme" class="btn" type="button" data-i18n="btnImportTheme">Tema yükle (.json / .css)</button>
+                <button id="btn-export-theme-tpl" class="btn btn-ghost" type="button" data-i18n="btnExportTheme">Şablon indir</button>
+                <button id="btn-delete-theme" class="btn btn-ghost hidden" type="button" data-i18n="btnDeleteTheme">Seçili özel temayı sil</button>
               </div>
-              <span id="theme-status" class="hint">Temalar yalnızca CSS değişkenleri içerir; JS veya uzak URL engellenir.</span>
+              <span id="theme-status" class="hint" data-i18n="hintThemeSafe">Temalar yalnızca CSS değişkenleri içerir; JS veya uzak URL engellenir.</span>
             </div>
             <div class="field">
-              <label for="s-scanlines">Tarama çizgileri</label>
+              <label for="s-scanlines" data-i18n="lblScanlines">Tarama çizgileri</label>
               <input id="s-scanlines" class="switch" type="checkbox" data-setting="scanlines" />
-              <span class="hint">Eski tüplü televizyon görünümü.</span>
+              <span class="hint" data-i18n="hintScanlines">Eski tüplü televizyon görünümü.</span>
             </div>
             <div class="field">
-              <label for="s-scan-strength">Çizgi yoğunluğu</label>
+              <label for="s-scan-strength" data-i18n="lblScanStrength">Çizgi yoğunluğu</label>
               <div class="range-wrap">
                 <input id="s-scan-strength" type="range" min="0" max="100" data-setting="scanlineStrength" />
                 <output data-out="scanlineStrength"></output>
               </div>
             </div>
             <div class="field">
-              <label for="s-smoothing">Görüntü yumuşatma</label>
+              <label for="s-smoothing" data-i18n="lblSmoothing">Görüntü yumuşatma</label>
               <input id="s-smoothing" class="switch" type="checkbox" data-setting="smoothing" />
-              <span class="hint">Kapalıyken pikseller keskin kalır.</span>
+              <span class="hint" data-i18n="hintSmoothing">Kapalıyken pikseller keskin kalır.</span>
             </div>
             <div class="field">
-              <label for="s-aspect">En-boy oranı</label>
+              <label for="s-aspect" data-i18n="lblAspect">En-boy oranı</label>
               <select id="s-aspect" data-setting="aspect">
-                <option value="4:3">4:3 (televizyon)</option>
-                <option value="native">Orijinal piksel oranı</option>
-                <option value="stretch">Alanı doldur</option>
+                <option value="4:3" data-i18n="optAspect43">4:3 (televizyon)</option>
+                <option value="native" data-i18n="optAspectNative">Orijinal piksel oranı</option>
+                <option value="stretch" data-i18n="optAspectStretch">Alanı doldur</option>
               </select>
             </div>
             <div class="field">
-              <label for="s-stats">Performans satırı</label>
+              <label for="s-stats" data-i18n="lblStats">Performans satırı</label>
               <input id="s-stats" class="switch" type="checkbox" data-setting="showStats" />
-              <span class="hint">Ekranın altında ping, kare ve trafik bilgisi.</span>
+              <span class="hint" data-i18n="hintStats">Ekranın altında ping, kare ve trafik bilgisi.</span>
             </div>
             <div class="field">
-              <label for="s-vpad">Ekran kolu</label>
+              <label for="s-vpad" data-i18n="lblVpad">Ekran kolu</label>
               <input id="s-vpad" class="switch" type="checkbox" data-setting="showPad" />
-              <span class="hint">Fareyle ya da dokunmatik ekranla oynamak için.</span>
+              <span class="hint" data-i18n="hintVpad">Fareyle ya da dokunmatik ekranla oynamak için.</span>
             </div>
           </section>
 
           <!-- Ses -->
           <section class="panel" data-panel="audio">
             <div class="field">
-              <label for="s-volume">Ses düzeyi</label>
+              <label for="s-volume" data-i18n="lblVolume">Ses düzeyi</label>
               <div class="range-wrap">
                 <input id="s-volume" type="range" min="0" max="100" data-setting="volume" />
                 <output data-out="volume"></output>
               </div>
             </div>
             <div class="field">
-              <label for="s-muted">Sesi kapat</label>
+              <label for="s-muted" data-i18n="lblMuted">Sesi kapat</label>
               <input id="s-muted" class="switch" type="checkbox" data-setting="muted" />
             </div>
             <div class="field">
-              <label for="s-latency">Ses tamponu</label>
+              <label for="s-latency" data-i18n="lblAudioLat">Ses tamponu</label>
               <select id="s-latency" data-setting="audioLatency">
-                <option value="low">Düşük gecikme (512)</option>
-                <option value="normal">Dengeli (1024)</option>
-                <option value="safe">Kararlı (2048)</option>
+                <option value="low" data-i18n="optLatLow">Düşük gecikme (512)</option>
+                <option value="normal" data-i18n="optLatNormal">Dengeli (1024)</option>
+                <option value="safe" data-i18n="optLatSafe">Kararlı (2048)</option>
               </select>
-              <span class="hint">Cızırtı ya da kesilme duyarsan büyüt. Oyun yeniden açılınca uygulanır.</span>
+              <span class="hint" data-i18n="hintAudioLat">Cızırtı ya da kesilme duyarsan büyüt. Oyun yeniden açılınca uygulanır.</span>
             </div>
             <div class="field">
-              <span class="lbl">Hoparlör testi</span>
-              <button id="btn-audio-test" class="btn" type="button">Çal</button>
-              <span class="hint">PlayStation oyunlarında ses düzeyi oyun yeniden açıldığında uygulanır.</span>
+              <span class="lbl" data-i18n="lblAudioTest">Hoparlör testi</span>
+              <button id="btn-audio-test" class="btn" type="button" data-i18n="btnAudioTest">Çal</button>
+              <span class="hint" data-i18n="hintAudioTest">PlayStation oyunlarında ses düzeyi oyun yeniden açıldığında uygulanır.</span>
             </div>
           </section>
 
           <!-- Klavye ve fare -->
           <section class="panel" data-panel="keys">
             <div class="field">
-              <label for="s-weblayout">Tarayıcı oyunları klavye düzeni</label>
+              <label for="s-weblayout" data-i18n="lblWebLayout">Flash / Web klavye modu</label>
               <select id="s-weblayout" data-setting="webKeyLayout">
-                <option value="auto-p1-wasd">1. Oyuncu → WASD · 2. Oyuncu → Ok Tuşları</option>
-                <option value="auto-p1-arrows">1. Oyuncu → Ok Tuşları · 2. Oyuncu → WASD</option>
-                <option value="split-shared">Ayrık (P1 sadece WASD, P2 sadece Oklar basar)</option>
+                <option value="full-passthrough" data-i18n="optWebFull">Tam Klavye Serbest (1:1 Tüm Tuşlar + Özel Eşleyici · Önerilen)</option>
+                <option value="auto-p1-wasd" data-i18n="optWebP1Wasd">Klasik: 1P → WASD · 2P → Ok Tuşları</option>
+                <option value="auto-p1-arrows" data-i18n="optWebP1Arrows">Klasik: 1P → Ok Tuşları · 2P → WASD</option>
+                <option value="split-shared" data-i18n="optWebSplit">Tek Klavye Ayrık (P1 WASD, P2 Oklar)</option>
               </select>
-              <span class="hint">Tarayıcı (.html / .swf / .zip) oyunlarında kol gerekmez; iki oyuncunun klavye tuşları oyuna otomatik iletilir.</span>
+              <span class="hint" data-i18n="hintWebLayout">Tam Klavye modunda A-Z, 0-9, F1-F12, Shift, Ctrl, Tab, Numpad dahil tüm tuşlar çalışır.</span>
             </div>
-            <div class="field">
-              <label for="s-steer">Fareyle yön verme</label>
-              <input id="s-steer" class="switch" type="checkbox" data-setting="mouseSteer" />
-              <span class="hint">İmleç ekranın ortasına göre hangi taraftaysa o yöne basılır.</span>
-            </div>
+
+            <!-- Flash / Web Arbitrary Key Remapper -->
             <div class="field stack">
-              <span class="lbl">Tuş atamaları</span>
-              <span class="hint">Bir kutuya tıkla ve tuşa bas. Fare tuşu atamak için kutunun üzerinde o fare tuşuna bas. Esc vazgeçer.</span>
+              <span class="lbl" data-i18n="lblRemapper">Flash / Web Özel Tuş Eşleyici (Bastığın Tuş → Oyuna Gidecek Tuş)</span>
+              <span class="hint" data-i18n="hintRemapper">Örneğin 2. oyuncu olarak kendi bilgisayarında WASD basıp oyuna I/J/K/L veya Ok Tuşları gitmesini sağlayabilirsin.</span>
+              <div class="preset-bar">
+                <button class="btn btn-sm" type="button" data-remap-preset="free" data-i18n="presetFull1to1">1:1 Serbest</button>
+                <button class="btn btn-sm" type="button" data-remap-preset="wasd-arrows" data-i18n="presetP2Arrows">WASD → Oklar</button>
+                <button class="btn btn-sm" type="button" data-remap-preset="wasd-ijkl" data-i18n="presetP2Ijkl">WASD → IJKL</button>
+                <button class="btn btn-sm" type="button" data-remap-preset="wasd-numpad" data-i18n="presetP2Numpad">WASD → Numpad</button>
+              </div>
+              <div id="remap-list" class="remap-list"></div>
+              <div class="row-end" style="gap:8px;">
+                <button id="btn-add-remap" class="btn" type="button" data-i18n="btnAddRemap">+ Tuş Kuralı Ekle</button>
+                <button id="btn-clear-remaps" class="btn btn-ghost" type="button" data-i18n="btnClearRemaps">Kuralları Temizle</button>
+              </div>
+            </div>
+
+            <!-- Customizable App Hotkeys -->
+            <div class="field stack">
+              <span class="lbl" data-i18n="lblHotkeys">Uygulama Kısayolları (Tüm Tuşlar Atanabilir)</span>
+              <span class="hint" data-i18n="hintHotkeys">Kutuya tıkla ve istediğin tuşa bas. Silmek için × butonuna bas veya dinlerken Delete tuşla.</span>
+              <table class="bind-table"><tbody id="hotkey-binds"></tbody></table>
+            </div>
+
+            <div class="field">
+              <label for="s-steer" data-i18n="lblSteer">Fareyle yön verme (NES / PS1)</label>
+              <input id="s-steer" class="switch" type="checkbox" data-setting="mouseSteer" />
+              <span class="hint" data-i18n="hintSteer">İmleç ekranın ortasına göre hangi taraftaysa o yöne basılır.</span>
+            </div>
+
+            <!-- NES / PS1 Console Key Bindings -->
+            <div class="field stack">
+              <span class="lbl" data-i18n="lblConsoleKeys">NES &amp; PlayStation Tuş Atamaları (Tüm Klavye &amp; Fare)</span>
+              <span class="hint" data-i18n="hintConsoleKeys">Bir kutuya tıkla ve klavyedeki herhangi bir tuşa ya da fare tuşuna bas. Delete temizler, Esc vazgeçer.</span>
+              <div class="preset-bar">
+                <button class="btn btn-sm" type="button" data-key-preset="default" data-i18n="presetDefault">Varsayılan</button>
+                <button class="btn btn-sm" type="button" data-key-preset="wasd-jk" data-i18n="presetWasdJk">WASD + J/K</button>
+                <button class="btn btn-sm" type="button" data-key-preset="arrows-zx" data-i18n="presetArrowsZx">Oklar + Z/X</button>
+              </div>
               <table class="bind-table"><tbody id="key-binds"></tbody></table>
               <div class="row-end">
-                <button id="btn-reset-keys" class="btn btn-ghost" type="button">Varsayılana dön</button>
+                <button id="btn-reset-keys" class="btn btn-ghost" type="button" data-i18n="btnResetKeys">Varsayılana dön</button>
               </div>
             </div>
           </section>
@@ -354,32 +435,32 @@
           <!-- Kol -->
           <section class="panel" data-panel="pad">
             <div class="field">
-              <label for="s-padindex">Kullanılacak kol</label>
+              <label for="s-padindex" data-i18n="lblPadIndex">Kullanılacak kol</label>
               <select id="s-padindex" data-setting="padIndex" data-type="number"></select>
             </div>
             <div class="field">
-              <label for="s-deadzone">Analog ölü bölge</label>
+              <label for="s-deadzone" data-i18n="lblDeadzone">Analog ölü bölge</label>
               <div class="range-wrap">
                 <input id="s-deadzone" type="range" min="5" max="90" data-setting="deadzone" />
                 <output data-out="deadzone"></output>
               </div>
-              <span class="hint">Çubuk kendi kendine yürüyorsa artır.</span>
+              <span class="hint" data-i18n="hintDeadzone">Çubuk kendi kendine yürüyorsa artır.</span>
             </div>
             <div class="field">
-              <label for="s-analog">Sol çubuk yön tuşu gibi çalışsın</label>
+              <label for="s-analog" data-i18n="lblAnalog">Sol çubuk yön tuşu gibi çalışsın</label>
               <input id="s-analog" class="switch" type="checkbox" data-setting="analogAsDpad" />
             </div>
             <div class="field stack">
-              <span class="lbl">Canlı test</span>
-              <span class="hint">Koldaki bir tuşa bas, karşılığı yanar.</span>
+              <span class="lbl" data-i18n="lblPadTest">Canlı test</span>
+              <span class="hint" data-i18n="hintPadTest">Koldaki bir tuşa bas, karşılığı yanar.</span>
               <div id="pad-test" class="pad-test"></div>
             </div>
             <div class="field stack">
-              <span class="lbl">Tuş atamaları</span>
-              <span class="hint">Kutuya tıkla, sonra kolda istediğin tuşa bas.</span>
+              <span class="lbl" data-i18n="lblPadBinds">Kol tuş atamaları</span>
+              <span class="hint" data-i18n="hintPadBinds">Kutuya tıkla, sonra kolda istediğin tuşa bas.</span>
               <table class="bind-table"><tbody id="pad-binds"></tbody></table>
               <div class="row-end">
-                <button id="btn-reset-pad" class="btn btn-ghost" type="button">Varsayılana dön</button>
+                <button id="btn-reset-pad" class="btn btn-ghost" type="button" data-i18n="btnResetPad">Varsayılana dön</button>
               </div>
             </div>
           </section>
@@ -387,78 +468,86 @@
           <!-- Ağ -->
           <section class="panel" data-panel="net">
             <div class="field">
-              <label for="s-bypass-server">Sunucuyu atla (Doğrudan P2P)</label>
+              <label for="s-bypass-server" data-i18n="lblBypassServer">Sunucuyu atla (Doğrudan P2P)</label>
               <input id="s-bypass-server" class="switch" type="checkbox" data-setting="bypassServerDirectP2P" />
-              <span class="hint">Açıkken şifreli aktarım köprüsü ve lobi sunucusu devre dışı kalır; arkadaşınla doğrudan cihazdan cihaza P2P bağlanırsın.</span>
+              <span class="hint" data-i18n="hintBypassServer">Açıkken şifreli aktarım köprüsü ve lobi sunucusu devre dışı kalır; arkadaşınla doğrudan cihazdan cihaza P2P bağlanırsın.</span>
             </div>
             <div class="field">
-              <label for="s-server-url">Aktarım &amp; Lobi sunucusu</label>
-              <input id="s-server-url" class="text-input" type="text" placeholder="https://mrtcade.online (boş = varsayılan)" data-setting="serverUrl" />
-              <span class="hint">Kendi Ubuntu sunucunu bağlayarak şifreli IP gizleme (10.64.x.y sanal adres) ve Canlı Lobi kullan.</span>
+              <label for="s-server-url" data-i18n="lblServerUrl">Aktarım &amp; Lobi sunucusu</label>
+              <input id="s-server-url" class="text-input" type="text" placeholder="https://mrtcade.online" data-setting="serverUrl" />
+              <span class="hint" data-i18n="hintServerUrl">Kendi sunucunu bağlayarak şifreli IP gizleme (10.64.x.y) ve Canlı Lobi kullan.</span>
             </div>
             <div class="field">
-              <label for="s-privacy-mode">Ağ gizlilik modu</label>
+              <label for="s-privacy-mode" data-i18n="lblPrivacy">Ağ gizlilik modu</label>
               <select id="s-privacy-mode" data-setting="privacyMode">
-                <option value="relay-fake-ip">Şifreli Aktarım Köprüsü (Gerçek IP gizli · 10.64.x.y)</option>
-                <option value="direct-p2p">Doğrudan P2P (en düşük ping)</option>
+                <option value="relay-fake-ip" data-i18n="optPrivacyRelay">Şifreli Aktarım Köprüsü (Gerçek IP gizli · 10.64.x.y)</option>
+                <option value="direct-p2p" data-i18n="optPrivacyDirect">Doğrudan P2P (en düşük ping)</option>
               </select>
-              <span class="hint">Aktarım sunucusu aktifken gerçek ev IP adresin karşı tarafa gönderilmez; trafik şifreli köprüden geçer.</span>
+              <span class="hint" data-i18n="hintPrivacy">Aktarım sunucusu aktifken gerçek ev IP adresin karşı tarafa gönderilmez.</span>
             </div>
             <div class="field">
-              <label for="s-public-room">Odayı canlı lobide göster</label>
+              <label for="s-public-room" data-i18n="lblPublicRoom">Odayı canlı lobide göster</label>
               <input id="s-public-room" class="switch" type="checkbox" data-setting="publicRoom" />
-              <span class="hint">Açıkken web sitesindeki "Kim Ne Oynuyor" listesinde takma adın ve oyunun görünür.</span>
+              <span class="hint" data-i18n="hintPublicRoom">Açıkken web sitesindeki Canlı Lobi listesinde kullanıcı adın ve oyunun görünür.</span>
             </div>
             <div class="field">
-              <label for="s-web-sync-mode">Flash / Web senkron modu</label>
+              <label for="s-web-sync-mode" data-i18n="lblWebSync">Flash / Web senkron modu</label>
               <select id="s-web-sync-mode" data-setting="webSyncMode">
-                <option value="remote-play">Sıfır-Desync Host Yayın (Parsec / Remote Play · Önerilen)</option>
-                <option value="lockstep-seed">Klasik Lockstep + Seed (Çift Emülatör)</option>
+                <option value="remote-play" data-i18n="optSyncRemote">Sıfır-Desync Host Yayın (60fps WebRTC · Önerilen)</option>
+                <option value="lockstep-seed" data-i18n="optSyncSeed">Klasik Lockstep + Seed (Çift Emülatör)</option>
               </select>
-              <span class="hint">Host Yayın modunda oyun tek bilgisayarda çalışıp 60fps WebRTC ile karşıya aktarılır — %0 desync ve kusursuz fare tıklaması.</span>
+              <span class="hint" data-i18n="hintWebSync">Host Yayın modunda oyun tek bilgisayarda çalışıp 60fps WebRTC ile karşıya aktarılır.</span>
             </div>
             <div class="field">
-              <label for="s-nes-core">NES çekirdeği</label>
+              <label for="s-nes-core" data-i18n="lblNesCore">NES çekirdeği</label>
               <select id="s-nes-core" data-setting="nesCoreEngine">
-                <option value="libretro">Libretro FCEUmm (0. Kare SaveState + Tüm Mapperlar)</option>
-                <option value="jsnes">JSNES (Anlık Rollback + Çevrimdışı)</option>
+                <option value="libretro" data-i18n="optNesLibretro">Libretro FCEUmm (0. Kare SaveState + Tüm Mapperlar)</option>
+                <option value="jsnes" data-i18n="optNesJsnes">JSNES (Anlık Rollback + Çevrimdışı)</option>
               </select>
-              <span class="hint">Libretro FCEUmm çevrimdışı kalırsa otomatik olarak JSNES yedeğine düşer.</span>
+              <span class="hint" data-i18n="hintNesCore">Libretro FCEUmm çevrimdışı kalırsa otomatik olarak JSNES yedeğine düşer.</span>
             </div>
             <div class="field">
-              <label for="s-netcode">Senkronizasyon</label>
+              <label for="s-netcode" data-i18n="lblNetcode">Senkronizasyon</label>
               <select id="s-netcode" data-setting="netcode">
                 <option value="rollback">Rollback</option>
                 <option value="lockstep">Lockstep</option>
               </select>
-              <span class="hint">Rollback geç gelen tuşları tahmin edip geri sarar, gecikme hissi azdır. Lockstep her kareyi bekler; PlayStation'da zorunludur.</span>
+              <span class="hint" data-i18n="hintNetcode">Rollback geç gelen tuşları tahmin edip geri sarar. Lockstep her kareyi bekler.</span>
             </div>
             <div class="field">
-              <label for="s-delay">Giriş gecikmesi</label>
+              <label for="s-delay" data-i18n="lblDelay">Giriş gecikmesi</label>
               <div class="range-wrap">
                 <input id="s-delay" type="range" min="0" max="8" step="1" data-setting="frameDelay" />
                 <output data-out="frameDelay"></output>
               </div>
-              <span class="hint">Görüntü takılıyorsa bir kademe artır. İki tarafta otomatik eşitlenir.</span>
+              <span class="hint" data-i18n="hintDelay">Görüntü takılıyorsa bir kademe artır. İki tarafta otomatik eşitlenir.</span>
             </div>
             <div class="field">
-              <label for="s-autodelay">Ping'e göre otomatik ayarla</label>
+              <label for="s-autodelay" data-i18n="lblAutoDelay">Ping'e göre otomatik ayarla</label>
               <input id="s-autodelay" class="switch" type="checkbox" data-setting="autoDelay" />
-              <span class="hint">Yalnızca lockstep modunda.</span>
+              <span class="hint" data-i18n="hintAutoDelay">Yalnızca lockstep modunda.</span>
             </div>
             <div class="field">
-              <span class="lbl">Durum eşitle</span>
-              <button id="btn-resync" class="btn" type="button" disabled>Şimdi eşitle</button>
-              <span class="hint">İki ekranda farklı şeyler görüyorsanız oda sahibinin oyun durumunu karşıya gönderir.</span>
+              <span class="lbl" data-i18n="lblResync">Durum eşitle</span>
+              <button id="btn-resync" class="btn" type="button" disabled data-i18n="btnResync">Şimdi eşitle</button>
+              <span class="hint" data-i18n="hintResync">İki ekranda farklı şeyler görüyorsanız oda sahibinin oyun durumunu karşıya gönderir.</span>
             </div>
           </section>
 
           <!-- Profil -->
           <section class="panel" data-panel="profile">
             <div class="field">
-              <label for="s-nick">Takma ad</label>
+              <label for="s-nick" data-i18n="lblNick">Kullanıcı adı (Takma ad)</label>
               <input id="s-nick" class="text-input" type="text" maxlength="20" data-setting="nick" />
-              <span class="hint">Bağlandığınızda arkadaşın bu adı görür.</span>
+              <span class="hint" data-i18n="hintNick">Canlı lobide ve arkadaşının ekranında bu isimle görünürsün.</span>
+            </div>
+            <div class="field">
+              <label for="s-lang" data-i18n="lblLang">Uygulama dili</label>
+              <select id="s-lang" data-setting="lang">
+                <option value="tr">Türkçe (TR)</option>
+                <option value="en">English (EN)</option>
+              </select>
+              <span class="hint" data-i18n="hintLang">Arayüz dili anında değişir ve kaydedilir.</span>
             </div>
           </section>
         </div>
@@ -479,11 +568,11 @@
 
           <form id="flib-search-form" class="flib-search">
             <svg class="i flib-sicon" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7" /><path d="M20 20l-3.5-3.5" /></svg>
-            <input id="flib-search-input" type="search" placeholder="Oyun ara: Boxhead, Fireboy, Bad Ice Cream, Raft Wars…" autocomplete="off" />
-            <button class="btn btn-accent" type="submit">Ara</button>
+            <input id="flib-search-input" type="search" placeholder="Oyun ara…" autocomplete="off" />
+            <button class="btn btn-accent" type="submit" data-i18n="archSearchBtn">Ara</button>
           </form>
 
-          <button id="btn-close-flib" class="btn btn-ghost icon-btn" type="button" title="Kapat">
+          <button id="btn-close-flib" class="btn btn-ghost icon-btn" type="button" title="Close">
             <svg class="i" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" /></svg>
           </button>
         </div>
@@ -495,8 +584,8 @@
         </div>
 
         <div class="flib-foot">
-          <span id="flib-status" class="flib-status">Bir oyuna tıkla — otomatik indirilip önbelleklenir ve anında başlar.</span>
-          <button id="btn-flib-more" class="btn hidden" type="button">Daha fazla yükle</button>
+          <span id="flib-status" class="flib-status" data-i18n="archDefaultStatus">Bir oyuna tıkla — otomatik indirilip önbelleklenir ve anında başlar.</span>
+          <button id="btn-flib-more" class="btn hidden" type="button" data-i18n="archMoreBtn">Daha fazla yükle</button>
         </div>
       </div>
     </dialog>

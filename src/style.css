@@ -1710,3 +1710,217 @@ dialog.flash-lib::backdrop {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+
+/* ---------- Profil Rozeti, Dil Seçici, Onboarding & Tuş Eşleyici ---------- */
+
+.profile-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--line-2);
+  border-radius: 6px;
+  background: var(--panel-2);
+  color: var(--paper);
+  font: 600 12px var(--mono);
+  cursor: pointer;
+}
+
+.profile-pill:hover {
+  border-color: var(--signal);
+}
+
+.profile-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--signal);
+}
+
+.lang-switch {
+  display: inline-flex;
+  padding: 2px;
+  gap: 2px;
+  border: 1px solid var(--line-2);
+  border-radius: 6px;
+  background: var(--ink);
+}
+
+.lang-switch button {
+  border: 0;
+  background: transparent;
+  color: var(--mute);
+  padding: 3px 7px;
+  border-radius: 4px;
+  font: 700 11px var(--mono);
+  cursor: pointer;
+}
+
+.lang-switch button.active {
+  background: var(--signal);
+  color: var(--signal-ink);
+}
+
+dialog.onboarding {
+  margin: auto;
+  padding: 0;
+  border: 1px solid var(--line-2);
+  border-radius: 12px;
+  background: var(--panel);
+  color: var(--paper);
+  width: min(460px, 94vw);
+  box-shadow: 0 28px 80px rgba(0, 0, 0, 0.72);
+}
+
+dialog.onboarding::backdrop {
+  background: rgba(8, 8, 7, 0.8);
+  backdrop-filter: blur(5px);
+}
+
+.ob-box {
+  padding: 24px 26px 26px;
+  display: flex;
+  flex-direction: column;
+  gap: 15px;
+}
+
+.ob-kicker {
+  font: 700 11px var(--mono);
+  letter-spacing: 0.14em;
+  color: var(--signal);
+}
+
+.ob-box h2 {
+  font: 700 22px/1.2 var(--display);
+}
+
+.ob-lead {
+  font-size: 13px;
+  color: var(--mute);
+  margin-top: -6px;
+}
+
+.ob-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ob-field label {
+  font: 600 12px var(--mono);
+  color: var(--mute);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.ob-input {
+  width: 100%;
+  height: 38px;
+  font-size: 14px;
+}
+
+.ob-preview {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 6px;
+  background: var(--ink);
+  border: 1px solid var(--line);
+  font: 11.5px var(--mono);
+  color: var(--dim);
+}
+
+.ob-preview strong {
+  color: var(--phos);
+}
+
+.ob-err {
+  font: 12px var(--mono);
+  color: var(--err, #ff6b6b);
+  min-height: 16px;
+}
+
+.ob-submit {
+  height: 40px;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.preset-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 6px 0 8px;
+}
+
+.btn-sm {
+  height: 27px;
+  padding: 0 10px;
+  font-size: 11.5px;
+}
+
+.remap-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.remap-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--ink);
+}
+
+.remap-row .bind-slot {
+  flex: 1;
+  margin-left: 0;
+}
+
+.remap-arrow {
+  font: 700 13px var(--mono);
+  color: var(--signal);
+}
+
+.remap-empty {
+  padding: 10px 12px;
+  border: 1px dashed var(--line-2);
+  border-radius: 6px;
+  font: 12px var(--mono);
+  color: var(--dim);
+}
+
+.slot-wrap {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 6px;
+}
+
+.slot-wrap .bind-slot {
+  margin-left: 0;
+}
+
+.slot-clear {
+  width: 22px;
+  height: 28px;
+  margin-left: 2px;
+  border: 1px solid var(--line-2);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--dim);
+  font: 700 13px/1 var(--mono);
+  cursor: pointer;
+}
+
+.slot-clear:hover {
+  border-color: var(--signal);
+  color: var(--signal);
+}

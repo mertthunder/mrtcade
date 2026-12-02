@@ -1,11 +1,35 @@
 import type { NetcodeMode, NetworkPrivacyMode } from './types';
+import { AppLang, detectDefaultLang, SHARED_LANG_KEY } from './i18n';
 
-export type WebKeyLayout = 'auto-p1-wasd' | 'auto-p1-arrows' | 'split-shared';
+export type WebKeyLayout = 'full-passthrough' | 'auto-p1-wasd' | 'auto-p1-arrows' | 'split-shared';
 export type NesCoreEngine = 'libretro' | 'jsnes';
 export type WebSyncMode = 'remote-play' | 'lockstep-seed';
 
+export interface KeyRemapRule {
+  from: string; // Physical KeyboardEvent.code pressed locally
+  to: string;   // Target KeyboardEvent.code sent to the Flash/HTML5 game
+}
+
+export interface AppHotkeys {
+  pause: string;
+  reset: string;
+  fullscreen: string;
+  capture: string;
+  mouseAuth: string;
+}
+
+export const DEFAULT_HOTKEYS: AppHotkeys = {
+  pause: 'KeyP',
+  reset: '',
+  fullscreen: 'F11',
+  capture: 'F8',
+  mouseAuth: 'F9',
+};
+
 export interface AppSettings {
   nick: string;
+  profileConfigured: boolean;
+  lang: AppLang;
   // Tema & Görüntü
   theme: string; // 'classic' | 'dualshock-gray' | 'metal-tactical' | 'custom-*'
   scanlines: boolean;
@@ -25,13 +49,17 @@ export interface AppSettings {
   deadzone: number; // 5-90 (%)
   analogAsDpad: boolean;
   webKeyLayout: WebKeyLayout;
+  webKeyRemaps: KeyRemapRule[];
+  hotkeys: AppHotkeys;
+  consoleKeyMap?: Record<string, number>;
+  padMap?: Record<number, number>;
   // Çekirdek & Ağ
   nesCoreEngine: NesCoreEngine;
   webSyncMode: WebSyncMode;
   netcode: NetcodeMode;
   frameDelay: number;
   autoDelay: boolean;
-  serverUrl: string; // Self-hosted Ubuntu/Docker Fake-IP & Lobby server URL
+  serverUrl: string; // Self-hosted Ubuntu/Docker Relay & Lobby server URL
   bypassServerDirectP2P: boolean; // Completely skip server & connect direct serverless P2P
   privacyMode: NetworkPrivacyMode;
   publicRoom: boolean;
@@ -39,6 +67,8 @@ export interface AppSettings {
 
 export const DEFAULT_SETTINGS: AppSettings = {
   nick: 'Oyuncu',
+  profileConfigured: false,
+  lang: detectDefaultLang(),
   theme: 'classic',
   volume: 70,
   muted: false,
@@ -54,7 +84,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
   padIndex: -1,
   deadzone: 35,
   analogAsDpad: true,
-  webKeyLayout: 'auto-p1-wasd',
+  webKeyLayout: 'full-passthrough',
+  webKeyRemaps: [],
+  hotkeys: { ...DEFAULT_HOTKEYS },
   nesCoreEngine: 'libretro',
   webSyncMode: 'remote-play',
   netcode: 'rollback',
@@ -75,15 +107,33 @@ export const AUDIO_BUFFER_SIZES: Record<AppSettings['audioLatency'], number> = {
 const STORAGE_KEY = 'mrtcade.settings.v1';
 export const SHARED_THEME_KEY = 'mrtcade.theme.v1';
 
+function normalizeSettings(raw: Partial<AppSettings>): AppSettings {
+  const merged: AppSettings = {
+    ...DEFAULT_SETTINGS,
+    ...raw,
+    hotkeys: { ...DEFAULT_HOTKEYS, ...(raw.hotkeys || {}) },
+    webKeyRemaps: Array.isArray(raw.webKeyRemaps)
+      ? raw.webKeyRemaps.filter((r) => r && typeof r.from === 'string' && typeof r.to === 'string')
+      : [],
+  };
+  if (merged.lang !== 'en' && merged.lang !== 'tr') {
+    merged.lang = detectDefaultLang();
+  }
+  return merged;
+}
+
 export function loadSettings(): AppSettings {
-  let merged = { ...DEFAULT_SETTINGS };
+  let rawObj: Partial<AppSettings> = {};
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw) merged = { ...merged, ...JSON.parse(raw) };
+    if (raw) rawObj = JSON.parse(raw);
   } catch {}
+  const merged = normalizeSettings(rawObj);
   try {
     const sharedTheme = localStorage.getItem(SHARED_THEME_KEY);
     if (sharedTheme) merged.theme = sharedTheme;
+    const sharedLang = localStorage.getItem(SHARED_LANG_KEY);
+    if (sharedLang === 'en' || sharedLang === 'tr') merged.lang = sharedLang;
   } catch {}
   return merged;
 }
@@ -92,6 +142,7 @@ export function saveSettings(settings: AppSettings): void {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(settings));
     localStorage.setItem(SHARED_THEME_KEY, settings.theme);
+    localStorage.setItem(SHARED_LANG_KEY, settings.lang);
   } catch {}
   // Mirror to disk (%LOCALAPPDATA%\mrtcade\prefs.json) when running inside mrtcade.exe
   try {
@@ -114,10 +165,11 @@ export async function hydrateSettingsFromExeDisk(): Promise<AppSettings | null> 
     if (!res.ok) return null;
     const disk = await res.json();
     if (!disk || typeof disk !== 'object' || Object.keys(disk).length === 0) return null;
-    const merged: AppSettings = { ...DEFAULT_SETTINGS, ...disk };
+    const merged = normalizeSettings(disk);
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(merged));
       localStorage.setItem(SHARED_THEME_KEY, merged.theme);
+      localStorage.setItem(SHARED_LANG_KEY, merged.lang);
     } catch {}
     return merged;
   } catch {
