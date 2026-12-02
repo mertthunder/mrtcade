@@ -60,13 +60,6 @@ mrtcade/
 
 ---
 
-## Other Projects by mrt
-
-- **[Vortex (Steam)](https://store.steampowered.com/app/4597290)** — A chaotic indie deck-building roguelike Sudoku puzzle game.
-- **[POSTAL 2 — Turkish Dubbing Mod [DEMO] (Steam Workshop)](https://steamcommunity.com/sharedfiles/filedetails/?id=3464337823)** — Early demo of a full-featured Turkish voice-acting mod for POSTAL 2.
-
----
-
 ## Contributing
 
 Bug reports, netcode improvements, UI enhancements, and lightweight community themes (`themes/*.theme.json`) are welcome! See [CONTRIBUTING.md](./CONTRIBUTING.md) for guidelines.
