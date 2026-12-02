@@ -1,0 +1,27 @@
+# Dependencies & build output
+node_modules/
+dist/
+.vite/
+
+# Private companion server & secrets (kept local, excluded from public repo)
+server/
+.env
+.env.local
+
+# Built release binaries (rebuild via `npm run build` or attach to GitHub Releases)
+mrtcade.exe
+mrtcade.html
+scripts/.mrtcade.old.exe
+
+# Custom Ruffle upstream source clone & Rust build cache
+ruffle-custom/ruffle-src/
+ruffle-custom/target/
+target/
+
+# OS & editor artifacts
+.DS_Store
+Thumbs.db
+*.log
+*.tmp
+.vscode/
+.idea/

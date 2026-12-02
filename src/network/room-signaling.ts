@@ -1,0 +1,463 @@
+import { customAlphabet } from 'nanoid';
+import type { ConsoleType, SignalingPayload } from '../types';
+
+const generateId = customAlphabet(
+  '23456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz',
+  8
+);
+
+const FALLBACK_TRACKER_URLS = [
+  'wss://tracker.openwebtorrent.com',
+  'wss://tracker.webtorrent.dev',
+  'wss://tracker.btorrent.xyz',
+];
+
+export interface ServerSessionInfo {
+  fakeIp: string;
+  iceServers: RTCIceServer[];
+  onlineCount: number;
+  roomCount: number;
+}
+
+export interface RoomListingMeta {
+  nick: string;
+  romName: string;
+  consoleType: ConsoleType;
+  isPublic: boolean;
+}
+
+export function createNanoidRoomCode(): string {
+  return generateId();
+}
+
+async function roomCodeToInfoHashBinary(roomCode: string): Promise<string> {
+  const clean = roomCode.trim();
+  const data = new TextEncoder().encode(`mrtcade-p2p-v2:${clean}`);
+  if (typeof crypto !== 'undefined' && crypto.subtle) {
+    const digest = await crypto.subtle.digest('SHA-1', data);
+    const bytes = new Uint8Array(digest);
+    let bin = '';
+    for (let i = 0; i < 20; i++) bin += String.fromCharCode(bytes[i]);
+    return bin;
+  }
+  const out = new Uint8Array(20);
+  let h = 0x811c9dc5;
+  for (let i = 0; i < 20; i++) {
+    h ^= data[i % data.length] + i;
+    h = Math.imul(h, 0x01000193);
+    out[i] = (h >>> 0) & 0xff;
+  }
+  let bin = '';
+  for (let i = 0; i < 20; i++) bin += String.fromCharCode(out[i]);
+  return bin;
+}
+
+function randomBinaryId20(): string {
+  const bytes = new Uint8Array(20);
+  crypto.getRandomValues(bytes);
+  let bin = '';
+  for (let i = 0; i < 20; i++) bin += String.fromCharCode(bytes[i]);
+  return bin;
+}
+
+function toWsUrl(serverBaseUrl: string): string {
+  const trimmed = serverBaseUrl.trim().replace(/\/+$/, '');
+  if (!trimmed) return '';
+  if (trimmed.startsWith('ws://') || trimmed.startsWith('wss://')) {
+    return trimmed.endsWith('/ws') ? trimmed : `${trimmed}/ws`;
+  }
+  if (trimmed.startsWith('https://')) return `${trimmed.replace(/^https:/, 'wss:')}/ws`;
+  if (trimmed.startsWith('http://')) return `${trimmed.replace(/^http:/, 'ws:')}/ws`;
+  return `wss://${trimmed}/ws`;
+}
+
+/**
+ * Dual-Mode Room Signaler:
+ * 1. Primary: Self-Hosted mrtcade Server (Ubuntu/Docker) -> Assigns Steam-style Fake IP (10.64.x.y),
+ *    provides TURN/Relay credentials, updates Live Lobby telemetry, and exchanges SDP cleanly.
+ * 2. Fallback: Same-PC BroadcastChannel + Public WebTorrent WebSocket Trackers (zero-server mode).
+ */
+export class NanoidRoomSignaler {
+  private sockets: WebSocket[] = [];
+  private serverWs: WebSocket | null = null;
+  private bc: BroadcastChannel | null = null;
+  private announceInterval: number | null = null;
+  private closed = false;
+  private peerId = randomBinaryId20();
+
+  private serverUrl = '';
+  public sessionInfo: ServerSessionInfo | null = null;
+
+  public setServerUrl(url: string): void {
+    this.serverUrl = url.trim();
+  }
+
+  /**
+   * Connects briefly to the self-hosted mrtcade server to acquire a Steam-style Fake IP & TURN relay config.
+   */
+  public async acquireFakeIpSession(nick: string): Promise<ServerSessionInfo | null> {
+    const wsUrl = toWsUrl(this.serverUrl);
+    if (!wsUrl) return null;
+
+    return new Promise((resolve) => {
+      let settled = false;
+      const done = (info: ServerSessionInfo | null) => {
+        if (settled) return;
+        settled = true;
+        resolve(info);
+      };
+
+      const timeout = window.setTimeout(() => done(null), 2200);
+      try {
+        const ws = new WebSocket(wsUrl);
+        ws.onopen = () => {
+          ws.send(JSON.stringify({ type: 'HELLO_CLIENT', nick }));
+        };
+        ws.onmessage = (ev) => {
+          try {
+            const msg = JSON.parse(String(ev.data));
+            if (msg.type === 'SESSION_ASSIGNED') {
+              clearTimeout(timeout);
+              this.sessionInfo = {
+                fakeIp: String(msg.fakeIp || '10.64.0.1'),
+                iceServers: Array.isArray(msg.iceServers) ? msg.iceServers : [],
+                onlineCount: Number(msg.onlineCount || 1),
+                roomCount: Number(msg.roomCount || 0),
+              };
+              ws.close();
+              done(this.sessionInfo);
+            }
+          } catch {}
+        };
+        ws.onerror = () => {
+          clearTimeout(timeout);
+          done(null);
+        };
+      } catch {
+        clearTimeout(timeout);
+        done(null);
+      }
+    });
+  }
+
+  public hostRoom(
+    roomCode: string,
+    offerPayload: SignalingPayload,
+    onStatus?: (msg: string) => void,
+    meta?: RoomListingMeta
+  ): Promise<SignalingPayload> {
+    this.destroy();
+    this.closed = false;
+    const cleanCode = roomCode.trim();
+    const offerJson = JSON.stringify(offerPayload);
+
+    return new Promise(async (resolve) => {
+      let resolved = false;
+      const finish = (answer: SignalingPayload) => {
+        if (resolved || this.closed) return;
+        resolved = true;
+        // Keep serverWs alive briefly for live telemetry status update ("2/2 Oyunda")
+        if (this.serverWs && this.serverWs.readyState === WebSocket.OPEN) {
+          try {
+            this.serverWs.send(JSON.stringify({ type: 'ROOM_STATUS', roomCode: cleanCode, state: 'playing' }));
+          } catch {}
+        }
+        this.destroyTrackersOnly();
+        resolve(answer);
+      };
+
+      // 1. Self-hosted mrtcade Fake IP Signaling Server (if configured)
+      const wsUrl = toWsUrl(this.serverUrl);
+      if (wsUrl) {
+        try {
+          const sws = new WebSocket(wsUrl);
+          this.serverWs = sws;
+          sws.onopen = () => {
+            sws.send(
+              JSON.stringify({
+                type: 'HOST_ROOM',
+                roomCode: cleanCode,
+                offer: offerPayload,
+                nick: meta?.nick ?? 'Oyuncu',
+                romName: meta?.romName ?? offerPayload.romName,
+                consoleType: meta?.consoleType ?? offerPayload.consoleType,
+                isPublic: meta?.isPublic ?? true,
+              })
+            );
+            onStatus?.(
+              `Oda aktif (${cleanCode})${this.sessionInfo?.fakeIp ? ` · Fake IP: ${this.sessionInfo.fakeIp}` : ''}. Arkadaşın bekleniyor…`
+            );
+          };
+          sws.onmessage = (ev) => {
+            try {
+              const msg = JSON.parse(String(ev.data));
+              if (msg.type === 'SESSION_ASSIGNED' && msg.fakeIp) {
+                this.sessionInfo = {
+                  fakeIp: String(msg.fakeIp),
+                  iceServers: Array.isArray(msg.iceServers) ? msg.iceServers : [],
+                  onlineCount: Number(msg.onlineCount || 1),
+                  roomCount: Number(msg.roomCount || 1),
+                };
+              } else if (msg.type === 'GUEST_ANSWER' && msg.answer?.type === 'answer') {
+                finish(msg.answer as SignalingPayload);
+              }
+            } catch {}
+          };
+        } catch {}
+      }
+
+      // 2. Same-machine BroadcastChannel (<10ms local test)
+      try {
+        this.bc = new BroadcastChannel(`mrtcade-room-${cleanCode}`);
+        this.bc.onmessage = (ev) => {
+          const data = ev.data;
+          if (!data) return;
+          if (data.type === 'GUEST_SEEK') {
+            this.bc?.postMessage({ type: 'HOST_OFFER', payload: offerPayload });
+          } else if (data.type === 'GUEST_ANSWER' && data.payload?.type === 'answer') {
+            finish(data.payload as SignalingPayload);
+          }
+        };
+        this.bc.postMessage({ type: 'HOST_OFFER', payload: offerPayload });
+      } catch {}
+
+      // 3. Fallback Public WebSocket Trackers (so serverless mode always works too)
+      const infoHash = await roomCodeToInfoHashBinary(cleanCode);
+      const sendHostAnnounce = (ws: WebSocket) => {
+        if (ws.readyState !== WebSocket.OPEN || resolved || this.closed) return;
+        const msg = {
+          action: 'announce',
+          info_hash: infoHash,
+          peer_id: this.peerId,
+          numwant: 5,
+          uploaded: 0,
+          downloaded: 0,
+          left: 1,
+          offers: [{ offer_id: randomBinaryId20(), offer: { type: 'offer', sdp: offerJson } }],
+        };
+        try {
+          ws.send(JSON.stringify(msg));
+        } catch {}
+      };
+
+      let connectedTrackers = 0;
+      for (const url of FALLBACK_TRACKER_URLS) {
+        try {
+          const ws = new WebSocket(url);
+          this.sockets.push(ws);
+          ws.onopen = () => {
+            connectedTrackers++;
+            if (connectedTrackers === 1 && !wsUrl && onStatus) {
+              onStatus(`Oda aktif (${cleanCode}). Arkadaşının kodu girip katılması bekleniyor…`);
+            }
+            sendHostAnnounce(ws);
+          };
+          ws.onmessage = (ev) => {
+            try {
+              const data = JSON.parse(String(ev.data));
+              if (data.answer && data.answer.sdp) {
+                const parsed = JSON.parse(data.answer.sdp) as SignalingPayload;
+                if (parsed && parsed.type === 'answer') finish(parsed);
+              }
+              if (data.offer && data.peer_id !== this.peerId) {
+                sendHostAnnounce(ws);
+              }
+            } catch {}
+          };
+        } catch {}
+      }
+
+      this.announceInterval = window.setInterval(() => {
+        this.bc?.postMessage({ type: 'HOST_OFFER', payload: offerPayload });
+        for (const ws of this.sockets) sendHostAnnounce(ws);
+      }, 2500);
+    });
+  }
+
+  public joinRoom(
+    roomCode: string,
+    createAnswerFn: (offer: SignalingPayload) => Promise<SignalingPayload>,
+    onStatus?: (msg: string) => void,
+    guestNick = 'Oyuncu'
+  ): Promise<SignalingPayload> {
+    this.destroy();
+    this.closed = false;
+    const cleanCode = roomCode.trim();
+
+    return new Promise(async (resolve, reject) => {
+      let handlingOffer = false;
+      let resolved = false;
+
+      const timeoutId = window.setTimeout(() => {
+        if (!resolved) {
+          this.destroy();
+          reject(
+            new Error(
+              `"${cleanCode}" odası bulunamadı. Kodun doğru olduğundan ve oda sahibinin beklediğinden emin ol.`
+            )
+          );
+        }
+      }, 25000);
+
+      const finish = (offer: SignalingPayload) => {
+        if (resolved) return;
+        resolved = true;
+        clearTimeout(timeoutId);
+        setTimeout(() => this.destroyTrackersOnly(), 1500);
+        resolve(offer);
+      };
+
+      // 1. Self-hosted mrtcade Fake IP Signaling Server
+      const wsUrl = toWsUrl(this.serverUrl);
+      if (wsUrl) {
+        try {
+          const sws = new WebSocket(wsUrl);
+          this.serverWs = sws;
+          sws.onopen = () => {
+            sws.send(JSON.stringify({ type: 'JOIN_ROOM', roomCode: cleanCode, nick: guestNick }));
+          };
+          sws.onmessage = async (ev) => {
+            if (handlingOffer || resolved) return;
+            try {
+              const msg = JSON.parse(String(ev.data));
+              if (msg.type === 'HOST_OFFER' && msg.offer?.sdp) {
+                handlingOffer = true;
+                onStatus?.('Oda bulundu (Fake IP tüneli), bağlantı kuruluyor…');
+                const offer = msg.offer as SignalingPayload;
+                const answer = await createAnswerFn(offer);
+                sws.send(JSON.stringify({ type: 'GUEST_ANSWER', roomCode: cleanCode, answer }));
+                finish(offer);
+              }
+            } catch {
+              handlingOffer = false;
+            }
+          };
+        } catch {}
+      }
+
+      // 2. Same-machine BroadcastChannel
+      try {
+        this.bc = new BroadcastChannel(`mrtcade-room-${cleanCode}`);
+        this.bc.onmessage = async (ev) => {
+          const data = ev.data;
+          if (!data || handlingOffer || resolved) return;
+          if (data.type === 'HOST_OFFER' && data.payload?.type === 'offer') {
+            handlingOffer = true;
+            try {
+              const offer = data.payload as SignalingPayload;
+              const answer = await createAnswerFn(offer);
+              this.bc?.postMessage({ type: 'GUEST_ANSWER', payload: answer });
+              finish(offer);
+            } catch {
+              handlingOffer = false;
+            }
+          }
+        };
+        this.bc.postMessage({ type: 'GUEST_SEEK' });
+      } catch {}
+
+      // 3. Fallback Public WebSocket Trackers
+      const infoHash = await roomCodeToInfoHashBinary(cleanCode);
+      const sendGuestSeek = (ws: WebSocket) => {
+        if (ws.readyState !== WebSocket.OPEN || resolved || this.closed) return;
+        const msg = {
+          action: 'announce',
+          info_hash: infoHash,
+          peer_id: this.peerId,
+          numwant: 5,
+          uploaded: 0,
+          downloaded: 0,
+          left: 1,
+          offers: [{ offer_id: randomBinaryId20(), offer: { type: 'offer', sdp: JSON.stringify({ seek: true }) } }],
+        };
+        try {
+          ws.send(JSON.stringify(msg));
+        } catch {}
+      };
+
+      for (const url of FALLBACK_TRACKER_URLS) {
+        try {
+          const ws = new WebSocket(url);
+          this.sockets.push(ws);
+          ws.onopen = () => sendGuestSeek(ws);
+          ws.onmessage = async (ev) => {
+            if (handlingOffer || resolved) return;
+            try {
+              const data = JSON.parse(String(ev.data));
+              if (data.offer && data.offer.sdp && data.peer_id !== this.peerId) {
+                const parsed = JSON.parse(data.offer.sdp);
+                if (parsed && parsed.type === 'offer' && parsed.sdp) {
+                  handlingOffer = true;
+                  onStatus?.('Oda bulundu, P2P el sıkışması tamamlanıyor…');
+                  const offerPayload = parsed as SignalingPayload;
+                  const answerPayload = await createAnswerFn(offerPayload);
+                  const reply = {
+                    action: 'announce',
+                    info_hash: infoHash,
+                    peer_id: this.peerId,
+                    to_peer_id: data.peer_id,
+                    offer_id: data.offer_id,
+                    answer: { type: 'answer', sdp: JSON.stringify(answerPayload) },
+                  };
+                  for (const sock of this.sockets) {
+                    if (sock.readyState === WebSocket.OPEN) {
+                      try {
+                        sock.send(JSON.stringify({ ...reply, to_peer_id: data.peer_id }));
+                      } catch {}
+                    }
+                  }
+                  finish(offerPayload);
+                }
+              }
+            } catch {
+              handlingOffer = false;
+            }
+          };
+        } catch {}
+      }
+
+      this.announceInterval = window.setInterval(() => {
+        this.bc?.postMessage({ type: 'GUEST_SEEK' });
+        for (const ws of this.sockets) sendGuestSeek(ws);
+      }, 2500);
+    });
+  }
+
+  public updateActiveGame(romName: string, consoleType: ConsoleType): void {
+    if (this.serverWs && this.serverWs.readyState === WebSocket.OPEN) {
+      try {
+        this.serverWs.send(JSON.stringify({ type: 'UPDATE_GAME', romName, consoleType }));
+      } catch {}
+    }
+  }
+
+  private destroyTrackersOnly(): void {
+    if (this.announceInterval !== null) {
+      clearInterval(this.announceInterval);
+      this.announceInterval = null;
+    }
+    if (this.bc) {
+      try {
+        this.bc.close();
+      } catch {}
+      this.bc = null;
+    }
+    for (const ws of this.sockets) {
+      try {
+        ws.close();
+      } catch {}
+    }
+    this.sockets = [];
+  }
+
+  public destroy(): void {
+    this.closed = true;
+    this.destroyTrackersOnly();
+    if (this.serverWs) {
+      try {
+        this.serverWs.close();
+      } catch {}
+      this.serverWs = null;
+    }
+  }
+}

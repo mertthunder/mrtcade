@@ -1,0 +1,2652 @@
+import {
+  ConsoleType,
+  EMPTY_MOUSE_STATE,
+  EmulatorCore,
+  MouseAuthority,
+  MouseFrameState,
+  NetplayStats,
+  PlayerRole,
+  RETRO_BUTTON,
+  RomInfo,
+  SeedInitPayload,
+} from './types';
+import { computeSha256Hex, shortHash } from './cores/hash';
+import { NesEmulatorCore } from './cores/nes-core';
+import { LibretroWasmCore } from './cores/libretro-wasm-core';
+import { Ps1LibretroCore } from './cores/ps1-libretro-core';
+import { WebGameCore } from './cores/web-game-core';
+import {
+  downloadFlashSwf,
+  FLASH_CATEGORIES,
+  FlashArchiveItem,
+  formatDownloadCount,
+  resolvePrimarySwfFile,
+  searchFlashArchive,
+} from './cores/flash-archive';
+import {
+  downloadNesRom,
+  isAllowedNesArchiveUrl,
+  NES_CATEGORIES,
+  NesArchiveItem,
+  searchNesArchive,
+} from './cores/nes-archive';
+import { romCache } from './storage/rom-cache';
+import {
+  applyTheme,
+  buildThemeTemplateJson,
+  listAllThemes,
+  parseAndInstallCustomTheme,
+  removeCustomTheme,
+} from './themes/theme-manager';
+import { formatCodeLabel, InputManager, PAD_BUTTON_NAMES } from './input/input-manager';
+import {
+  ControlMessage,
+  decodeInviteCode,
+  MAX_AUTO_PUSH_ROM_BYTES,
+  RemotePlayInputPacket,
+  WebRtcP2PTransport,
+} from './network/webrtc-transport';
+import { createNanoidRoomCode, NanoidRoomSignaler } from './network/room-signaling';
+import { NetplayEngine } from './netplay/netplay-engine';
+import {
+  AppSettings,
+  AUDIO_BUFFER_SIZES,
+  hydrateSettingsFromExeDisk,
+  loadSettings,
+  saveSettings,
+} from './settings';
+
+const $ = <T extends HTMLElement = HTMLElement>(id: string): T => document.getElementById(id) as T;
+
+const BUTTONS: { label: string; short: string; bit: number }[] = [
+  { label: 'Yukarı', short: '↑', bit: RETRO_BUTTON.UP },
+  { label: 'Aşağı', short: '↓', bit: RETRO_BUTTON.DOWN },
+  { label: 'Sol', short: '←', bit: RETRO_BUTTON.LEFT },
+  { label: 'Sağ', short: '→', bit: RETRO_BUTTON.RIGHT },
+  { label: 'A · Daire', short: 'A', bit: RETRO_BUTTON.A },
+  { label: 'B · Çarpı', short: 'B', bit: RETRO_BUTTON.B },
+  { label: 'X · Üçgen', short: 'X', bit: RETRO_BUTTON.X },
+  { label: 'Y · Kare', short: 'Y', bit: RETRO_BUTTON.Y },
+  { label: 'L1', short: 'L1', bit: RETRO_BUTTON.L1 },
+  { label: 'R1', short: 'R1', bit: RETRO_BUTTON.R1 },
+  { label: 'L2', short: 'L2', bit: RETRO_BUTTON.L2 },
+  { label: 'R2', short: 'R2', bit: RETRO_BUTTON.R2 },
+  { label: 'Start', short: 'START', bit: RETRO_BUTTON.START },
+  { label: 'Select', short: 'SEL', bit: RETRO_BUTTON.SELECT },
+];
+
+type Tone = 'info' | 'ok' | 'warn' | 'err';
+
+async function copyText(text: string, fallback?: HTMLInputElement | HTMLTextAreaElement): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    if (fallback) {
+      fallback.focus();
+      fallback.select();
+      return document.execCommand('copy');
+    }
+    return false;
+  }
+}
+
+function generateCryptoSeed(): number {
+  const buf = new Uint32Array(1);
+  if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
+    crypto.getRandomValues(buf);
+    return (buf[0] >>> 0) || 0x6d727463;
+  }
+  return ((Date.now() ^ 0x9e3779b9) >>> 0) || 0x6d727463;
+}
+
+class Mrtcade {
+  private settings: AppSettings = loadSettings();
+  private consoleType: ConsoleType = 'nes';
+  private role: PlayerRole = 'host';
+  private connected = false;
+  private peerRomHash = '';
+  private mouseAuthority: MouseAuthority = 'host';
+  private localFakeIp = '';
+  private peerFakeIp = '';
+  private pendingSeed: SeedInitPayload | null = null;
+
+  private currentRom: RomInfo | null = null;
+  private core: EmulatorCore | null = null;
+  private engine: NetplayEngine | null = null;
+  private input = new InputManager();
+  private transport: WebRtcP2PTransport;
+  private roomSignaler = new NanoidRoomSignaler();
+
+  private listeningSlot: HTMLButtonElement | null = null;
+  private suppressSlotClick = false;
+  private padTestRaf: number | null = null;
+  private webAspect = 16 / 9;
+
+  private screen = $('screen');
+  private canvas = $<HTMLCanvasElement>('emu-canvas');
+  private remoteVideo = $<HTMLVideoElement>('remote-video');
+  private dialog = $<HTMLDialogElement>('settings');
+  private flashLibDialog = $<HTMLDialogElement>('flash-library');
+
+  // Unified Archive Library state (Flash Internet Archive & NES Homebrew Hub)
+  private flibMode: 'flash' | 'nes' = 'flash';
+  private flibLoadedModes: Record<'flash' | 'nes', boolean> = { flash: false, nes: false };
+  private flibCategory = 'popular-2p';
+  private flibQuery = '';
+  private flibPage = 1;
+  private flibTotal = 0;
+  private flibNesPageTotal = 1;
+  private flibItems: FlashArchiveItem[] = [];
+  private flibNesItems: NesArchiveItem[] = [];
+  private flibBusy = false;
+
+  // Zero-Desync WebRTC Remote Play state (Flash & HTML5)
+  private remotePlayMode: 'none' | 'host' | 'guest' = 'none';
+  private remotePlayRafId: number | null = null;
+  private remotePlayGuestMask = 0;
+  private remotePlayPingMs = 0;
+  private remotePlayJitterMs = 0;
+  private remotePlayFrameCount = 0;
+  private remotePlayLastStatsMs = 0;
+  private remotePlayFpsCounter = 0;
+  private guestVideoMouse: MouseFrameState = { ...EMPTY_MOUSE_STATE };
+  private guestVideoHeldButtons = 0;
+  private guestVideoLatchedButtons = 0;
+  private guestVideoMouseBound = false;
+
+  constructor() {
+    this.transport = new WebRtcP2PTransport({
+      onConnected: () => void this.onPeerConnected(),
+      onDisconnected: (reason) => this.onPeerDisconnected(reason),
+      onInputBundle: (bundle) => this.engine?.onRemoteInputBundle(bundle),
+      onRemotePlayInput: (pkt) => this.onRemotePlayInputReceived(pkt),
+      onRemoteStream: (stream) => this.onRemoteStreamReceived(stream),
+      onChecksum: (frame, sum) => this.engine?.onRemoteChecksum(frame, sum),
+      onPingUpdate: (ping, jitter) => {
+        this.remotePlayPingMs = ping;
+        this.remotePlayJitterMs = jitter;
+        this.engine?.updatePing(ping, jitter);
+      },
+      onControlMessage: (msg) => void this.onControl(msg),
+      onStateReceived: (frame, bytes, isInitial) => void this.onStateReceived(frame, bytes, isInitial),
+      onRomTransferProgress: (dir, name, pct) => this.onRomTransferProgress(dir, name, pct),
+      onRomReceived: (rom) => void this.onRomReceivedFromPeer(rom),
+      onStatusLog: (text) => this.setStatus(text),
+    });
+
+    // Apply saved theme immediately before rendering
+    applyTheme(this.settings.theme);
+
+    this.applyInputSettings();
+    this.input.attachCanvasMouseControls(this.screen);
+
+    this.bindGame();
+    this.bindConnection();
+    this.bindScreen();
+    this.bindVirtualPad();
+    this.bindSettingsDialog();
+    this.bindSettingInputs();
+    this.bindThemeControls();
+    this.bindFlashLibrary();
+
+    this.populateThemeSelect();
+    this.renderBindings();
+    this.renderKeyLegend();
+    this.applyDisplay();
+    this.watchGamepads();
+    this.initHybridRuntime();
+    void this.hydrateExePrefs();
+    void this.initServerSessionAndQueryParams();
+  }
+
+  private async hydrateExePrefs(): Promise<void> {
+    const restored = await hydrateSettingsFromExeDisk();
+    if (!restored) return;
+    this.settings = restored;
+    applyTheme(this.settings.theme);
+    this.populateThemeSelect();
+    this.syncSettingInputs();
+    this.applyInputSettings();
+    this.applyDisplay();
+    await this.applyNetworkMode(false);
+  }
+
+  private resolveEffectiveServerUrl(): string {
+    if (this.settings.bypassServerDirectP2P) return '';
+    const manual = this.settings.serverUrl.trim();
+    if (manual) return manual;
+    const params = new URLSearchParams(window.location.search);
+    const paramServer = params.get('server')?.trim();
+    if (paramServer) return paramServer;
+    // If hosted directly on the Ubuntu/Docker demo server (not local C# exe loopback)
+    if (
+      window.location.protocol.startsWith('http') &&
+      window.location.hostname !== '127.0.0.1' &&
+      !params.get('mode')
+    ) {
+      return window.location.origin;
+    }
+    return '';
+  }
+
+  private async applyNetworkMode(announce = false): Promise<void> {
+    const quick = $<HTMLInputElement>('chk-direct-p2p-quick');
+    quick.checked = this.settings.bypassServerDirectP2P;
+
+    const pill = $('fakeip-pill');
+    if (this.settings.bypassServerDirectP2P) {
+      this.localFakeIp = '';
+      this.roomSignaler.setServerUrl('');
+      this.transport.configureNetwork({
+        iceServers: [],
+        privacyMode: 'direct-p2p',
+        fakeIp: '',
+      });
+      pill.textContent = 'DOĞRUDAN P2P';
+      pill.classList.add('direct');
+      pill.classList.remove('hidden');
+      if (announce) {
+        this.setStatus('Sunucu atlandı: doğrudan P2P modu aktif (en düşük ping).', 'ok');
+      }
+      return;
+    }
+
+    pill.classList.remove('direct');
+    const serverUrl = this.resolveEffectiveServerUrl();
+    this.roomSignaler.setServerUrl(serverUrl);
+    this.transport.configureNetwork({ privacyMode: this.settings.privacyMode });
+
+    if (serverUrl) {
+      const info = await this.roomSignaler.acquireFakeIpSession(this.settings.nick);
+      if (info) {
+        this.localFakeIp = info.fakeIp;
+        this.transport.configureNetwork({
+          iceServers: info.iceServers,
+          privacyMode: this.settings.privacyMode,
+          fakeIp: info.fakeIp,
+        });
+        pill.textContent = `SANAL IP: ${info.fakeIp}`;
+        pill.classList.remove('hidden');
+        if (announce) {
+          this.setStatus(`Aktarım sunucusu aktif · Sanal IP: ${info.fakeIp}`, 'ok');
+        }
+        return;
+      }
+    }
+
+    pill.classList.add('hidden');
+    if (announce) {
+      this.setStatus('Sunucu modu seçildi (sunucu URL boş veya erişilemiyor; yedek P2P hazır).');
+    }
+  }
+
+  private async initServerSessionAndQueryParams(): Promise<void> {
+    await this.applyNetworkMode(false);
+
+    // Support 1-click room join from website (?join=CODE)
+    const params = new URLSearchParams(window.location.search);
+    const joinCode = params.get('join')?.trim();
+    if (joinCode) {
+      this.setRole('guest');
+      $<HTMLInputElement>('txt-guest-offer-input').value = joinCode;
+      void this.joinWithCode();
+    }
+  }
+
+  private initHybridRuntime(): void {
+    const params = new URLSearchParams(window.location.search);
+    const isExeHost = params.get('mode') === 'exe' || window.location.protocol.startsWith('http');
+    const badge = $('runtime-badge');
+    const switchBtn = $('btn-runtime-switch');
+    const switchTxt = $('runtime-switch-text');
+
+    if (params.get('mode') === 'exe') {
+      badge.textContent = 'EXE';
+      badge.classList.add('exe');
+      switchTxt.textContent = 'Tarayıcıda aç';
+
+      const sendPing = () => {
+        fetch('/api/ping', { method: 'POST' }).catch(() => {});
+      };
+      sendPing();
+      window.setInterval(sendPing, 2500);
+      window.addEventListener('pagehide', () => {
+        try {
+          navigator.sendBeacon('/api/close');
+        } catch {}
+      });
+
+      switchBtn.addEventListener('click', () => {
+        fetch('/api/open-browser', { method: 'POST' })
+          .then(() => this.setStatus('Varsayılan tarayıcıda açıldı.', 'ok'))
+          .catch(() => window.open(window.location.href.replace('mode=exe', 'mode=web'), '_blank'));
+      });
+    } else if (isExeHost && params.get('mode') === 'web') {
+      badge.textContent = 'WEB · EXE';
+      switchTxt.textContent = 'Uygulama penceresi';
+      const sendPing = () => {
+        fetch('/api/ping', { method: 'POST' }).catch(() => {});
+      };
+      sendPing();
+      window.setInterval(sendPing, 2500);
+
+      switchBtn.addEventListener('click', () => {
+        fetch('/api/open-app-window', { method: 'POST' })
+          .then(() => this.setStatus('Masaüstü uygulama penceresi açıldı.', 'ok'))
+          .catch(() => {});
+      });
+    } else {
+      badge.textContent = 'WEB';
+      switchTxt.textContent = 'Uygulama penceresi';
+      switchBtn.addEventListener('click', () => {
+        const win = window.open(
+          window.location.href,
+          'mrtcade_desktop_win',
+          'popup=yes,width=1380,height=860,menubar=no,toolbar=no,location=no,status=no'
+        );
+        if (win) {
+          this.setStatus('Uygulama penceresi açıldı.', 'ok');
+        } else {
+          this.setStatus('Masaüstü modu için klasördeki mrtcade.exe dosyasını açabilirsin.');
+        }
+      });
+    }
+  }
+
+  // =====================================================================
+  // 1. Adım: Oyun Yükleme, SHA-256 Hash, IndexedDB Cache & P2P Akışı
+  // =====================================================================
+
+  private bindGame(): void {
+    $('console-nes').addEventListener('click', () => this.setConsole('nes'));
+    $('console-ps1').addEventListener('click', () => {
+      this.setConsole('ps1');
+      this.setStatus('PlayStation seçildi. Bir .chd, .pbp, .bin veya .iso dosyası aç.');
+    });
+    $('console-web').addEventListener('click', () => {
+      this.setConsole('flash');
+      this.setStatus('Flash / Web seçildi. Bir .swf, .html ya da .zip dosyası aç.');
+    });
+
+    const fileInput = $<HTMLInputElement>('rom-file-input');
+    fileInput.addEventListener('change', () => {
+      const file = fileInput.files?.[0];
+      if (file) void this.openRomFile(file);
+      fileInput.value = '';
+    });
+
+    const slot = $('rom-slot');
+    slot.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      slot.classList.add('drag');
+    });
+    slot.addEventListener('dragleave', () => slot.classList.remove('drag'));
+    slot.addEventListener('drop', (e) => {
+      e.preventDefault();
+      slot.classList.remove('drag');
+      const file = e.dataTransfer?.files?.[0];
+      if (file) void this.openRomFile(file);
+    });
+  }
+
+  private setConsole(type: ConsoleType): void {
+    this.consoleType = type;
+    const isWebLike = type === 'flash' || type === 'web';
+    $('console-nes').classList.toggle('active', type === 'nes');
+    $('console-ps1').classList.toggle('active', type === 'ps1');
+    $('console-web').classList.toggle('active', isWebLike);
+    $('btn-open-nes-lib-side').classList.toggle('hidden', type !== 'nes');
+    $('btn-open-flash-lib-side').classList.toggle('hidden', !isWebLike);
+
+    const plateMap: Record<ConsoleType, string> = {
+      nes: 'NES · LIBRETRO',
+      ps1: 'PS1 · LIBRETRO',
+      flash: 'FLASH · RUFFLE',
+      web: 'HTML5 · SANDBOX',
+    };
+    $('console-plate').textContent = plateMap[type];
+
+    const slotTitle = $('rom-slot-title');
+    const slotSub = $('rom-slot-sub');
+    if (isWebLike) {
+      slotTitle.textContent = 'Flash (.swf) veya Web oyunu seç';
+      slotSub.textContent = 'Deterministik seed + Tek yetkili fare kilidi · .swf .html .zip';
+    } else if (type === 'ps1') {
+      slotTitle.textContent = 'PlayStation disk dosyasını seç';
+      slotSub.textContent = '0. Kare SaveState eşitleme · .chd .pbp .bin .iso';
+    } else {
+      slotTitle.textContent = 'NES ROM dosyasını seç';
+      slotSub.textContent = 'SHA-256 doğrulama + Libretro/Rollback · .nes';
+    }
+
+    const netSel = $<HTMLSelectElement>('s-netcode');
+    netSel.disabled = type !== 'nes';
+    netSel.value = type !== 'nes' ? 'lockstep' : this.settings.netcode;
+    this.updateWebMouseToolbar();
+    this.renderKeyLegend();
+    this.applyDisplay();
+  }
+
+  private async openRomFile(file: File): Promise<void> {
+    const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
+    let type: ConsoleType = 'ps1';
+    if (ext === 'nes') type = 'nes';
+    else if (ext === 'swf') type = 'flash';
+    else if (ext === 'html' || ext === 'htm' || (ext === 'zip' && this.consoleType !== 'ps1')) {
+      type = 'web';
+    }
+
+    this.setStatus(`${file.name} okunuyor ve SHA-256 hesaplanıyor…`);
+    const data = new Uint8Array(await file.arrayBuffer());
+    const sha256 = await computeSha256Hex(data);
+    const rom: RomInfo = {
+      name: file.name,
+      size: data.byteLength,
+      hash: sha256,
+      consoleType: type,
+      data,
+    };
+
+    // Persist in local IndexedDB cache for instant future matches
+    void romCache.put(rom);
+    this.roomSignaler.updateActiveGame(rom.name, rom.consoleType);
+    await this.selectAndSyncRom(rom);
+  }
+
+  private async selectAndSyncRom(rom: RomInfo): Promise<void> {
+    this.stopRemotePlay(false);
+    await this.loadRom(rom, this.connected);
+
+    if (!this.connected) {
+      this.setStatus(`"${rom.name}" hazır${this.fpsNote()}.`, 'ok');
+      return;
+    }
+
+    if (this.shouldUseRemotePlay(rom.consoleType) && this.role === 'host') {
+      // Also push the Archive download link to Guest so Guest fetches & caches the SWF directly
+      if (rom.archiveSource) {
+        this.pushArchiveLinkToPeer(rom, true);
+      }
+      await this.startRemotePlayAsHost(rom);
+      return;
+    }
+
+    if (rom.archiveSource && this.role === 'host') {
+      this.pushArchiveLinkToPeer(rom, false);
+      return;
+    }
+
+    await this.initiateRomCheckWithPeer(rom);
+  }
+
+  private pushArchiveLinkToPeer(rom: RomInfo, backgroundCacheOnly: boolean): void {
+    if (!this.connected || !rom.archiveSource) return;
+    if (!backgroundCacheOnly) {
+      this.engine?.setPaused(true);
+    }
+    const kind = rom.archiveSource.kind ?? (rom.consoleType === 'nes' ? 'nes-hh' : 'flash-ia');
+    this.transport.sendControl({
+      type: 'ROM_ARCHIVE_PUSH',
+      payload: {
+        kind,
+        id: rom.archiveSource.id,
+        fileName: rom.archiveSource.fileName,
+        title: rom.archiveSource.title,
+        size: rom.archiveSource.size,
+        downloadUrl: rom.archiveSource.downloadUrl ?? '',
+        consoleType: rom.consoleType,
+        name: rom.name,
+        sha256: rom.hash,
+        backgroundCacheOnly,
+      },
+    });
+    if (!backgroundCacheOnly) {
+      this.setStatus(`"${rom.name}" arşiv bağlantısı arkadaşına gönderildi, indirmesi bekleniyor…`);
+    }
+  }
+
+  private shouldUseRemotePlay(type: ConsoleType): boolean {
+    return (type === 'flash' || type === 'web') && this.settings.webSyncMode === 'remote-play';
+  }
+
+  /**
+   * Zero-Desync WebRTC Remote Play (Host):
+   * Runs ONE single authoritative Flash/HTML5 game instance on Host and streams 60fps canvas+audio
+   * directly to Guest over WebRTC while applying Guest's P2P keyboard & mouse inputs in real time.
+   */
+  private async startRemotePlayAsHost(rom: RomInfo): Promise<void> {
+    if (!this.connected || !(this.core instanceof WebGameCore)) return;
+    this.stopRemotePlay(false);
+    this.engine?.stop();
+    this.engine = null;
+
+    this.remotePlayMode = 'host';
+    this.remotePlayGuestMask = 0;
+    this.remotePlayFrameCount = 0;
+    this.remotePlayFpsCounter = 0;
+    this.remotePlayLastStatsMs = performance.now();
+
+    const webCore = this.core;
+    webCore.setOnline(true);
+    webCore.setRemotePlayHostMode(true);
+    webCore.setMouseAuthority(this.mouseAuthority === 'host');
+    this.updateWebMouseToolbar();
+
+    this.transport.sendControl({
+      type: 'REMOTE_PLAY_START',
+      payload: {
+        romName: rom.name,
+        consoleType: rom.consoleType,
+        mouseAuthority: this.mouseAuthority,
+      },
+    });
+
+    this.setStatus(`"${rom.name}" Sıfır-Desync 60fps yayın başlatılıyor…`, 'info');
+    const stream = await webCore.captureGameStream(60);
+    if (stream && this.remotePlayMode === 'host') {
+      await this.transport.publishHostStream(stream);
+      this.setStatus(`"${rom.name}" Sıfır-Desync Yayın aktif (%0 desync · 60fps WebRTC)!`, 'ok');
+    } else if (this.remotePlayMode === 'host') {
+      this.setStatus('Oyun ekranı yakalanamadı, klasik lockstep moduna geçiliyor…', 'warn');
+      this.stopRemotePlay(true);
+      await this.initiateRomCheckWithPeer(rom);
+      return;
+    }
+
+    const hostLoop = (now: number) => {
+      if (this.remotePlayMode !== 'host' || !(this.core instanceof WebGameCore)) return;
+      const p1 = this.settings.webKeyLayout === 'split-shared'
+        ? this.input.sampleSplitKeyboardMasks().p1
+        : this.input.sampleWebLocalMask();
+      this.core.stepFrame(p1, this.remotePlayGuestMask, true);
+      this.remotePlayFrameCount++;
+      this.remotePlayFpsCounter++;
+
+      if (now - this.remotePlayLastStatsMs >= 500) {
+        const sec = (now - this.remotePlayLastStatsMs) / 1000;
+        const fps = Math.round(this.remotePlayFpsCounter / Math.max(0.1, sec));
+        this.renderRemotePlayStats(fps);
+        this.remotePlayFpsCounter = 0;
+        this.remotePlayLastStatsMs = now;
+      }
+      this.remotePlayRafId = requestAnimationFrame(hostLoop);
+    };
+    this.remotePlayRafId = requestAnimationFrame(hostLoop);
+  }
+
+  private enterRemotePlayAsGuest(payload: { romName: string; consoleType: ConsoleType; mouseAuthority: MouseAuthority }): void {
+    this.stopRemotePlay(false);
+    this.engine?.stop();
+    this.engine = null;
+    this.core?.destroy();
+    this.core = null;
+
+    this.remotePlayMode = 'guest';
+    this.mouseAuthority = payload.mouseAuthority === 'guest' ? 'guest' : 'host';
+    this.consoleType = payload.consoleType || 'flash';
+    this.input.webGameMode = true;
+    this.remotePlayFrameCount = 0;
+    this.remotePlayFpsCounter = 0;
+    this.remotePlayLastStatsMs = performance.now();
+    this.guestVideoMouse = { ...EMPTY_MOUSE_STATE, active: true };
+    this.guestVideoHeldButtons = 0;
+    this.guestVideoLatchedButtons = 0;
+
+    this.setConsole(this.consoleType);
+    $('rom-name-label').textContent = (payload.romName || 'Canlı Oyun').replace(/\.[^.]+$/, '');
+    $('rom-size-label').textContent = 'Canlı Yayın';
+    $('rom-hash-label').textContent = 'REMOTE-PLAY';
+
+    this.remoteVideo.classList.remove('hidden');
+    this.remoteVideo.volume = this.effectiveVolume();
+    this.remoteVideo.muted = this.settings.muted;
+    this.bindGuestVideoMouseCapture();
+    this.updateWebMouseToolbar();
+
+    this.setStatus(`"${payload.romName}" Host yayınına bağlandı (%0 desync)!`, 'ok');
+
+    const guestLoop = (now: number) => {
+      if (this.remotePlayMode !== 'guest' || !this.connected) return;
+      const mask = this.settings.webKeyLayout === 'split-shared'
+        ? this.input.sampleSplitKeyboardMasks().p2
+        : this.input.sampleWebLocalMask();
+
+      const hasMouseAuth = this.mouseAuthority === 'guest';
+      const mouseSnap: MouseFrameState = hasMouseAuth
+        ? {
+            nx: this.guestVideoMouse.nx,
+            ny: this.guestVideoMouse.ny,
+            buttons: (this.guestVideoHeldButtons | this.guestVideoLatchedButtons) & 0x07,
+            wheel: this.guestVideoMouse.wheel,
+            active: this.guestVideoMouse.active,
+          }
+        : { ...EMPTY_MOUSE_STATE, active: false };
+      this.guestVideoLatchedButtons = 0;
+      this.guestVideoMouse.wheel = 0;
+
+      this.transport.sendRemotePlayInput(mask, mouseSnap);
+      this.remotePlayFrameCount++;
+      this.remotePlayFpsCounter++;
+
+      if (now - this.remotePlayLastStatsMs >= 500) {
+        const sec = (now - this.remotePlayLastStatsMs) / 1000;
+        const fps = Math.round(this.remotePlayFpsCounter / Math.max(0.1, sec));
+        this.renderRemotePlayStats(fps);
+        this.remotePlayFpsCounter = 0;
+        this.remotePlayLastStatsMs = now;
+      }
+      this.remotePlayRafId = requestAnimationFrame(guestLoop);
+    };
+    this.remotePlayRafId = requestAnimationFrame(guestLoop);
+  }
+
+  private bindGuestVideoMouseCapture(): void {
+    if (this.guestVideoMouseBound) return;
+    this.guestVideoMouseBound = true;
+
+    const getVideoNorm = (clientX: number, clientY: number): { nx: number; ny: number } => {
+      const video = this.remoteVideo;
+      const rect = video.getBoundingClientRect();
+      const vw = video.videoWidth || rect.width || 800;
+      const vh = video.videoHeight || rect.height || 600;
+      const scale = Math.min(rect.width / vw, rect.height / vh);
+      const drawW = Math.max(1, vw * scale);
+      const drawH = Math.max(1, vh * scale);
+      const offX = rect.left + (rect.width - drawW) / 2;
+      const offY = rect.top + (rect.height - drawH) / 2;
+      const nx = Math.max(0, Math.min(1, (clientX - offX) / drawW));
+      const ny = Math.max(0, Math.min(1, (clientY - offY) / drawH));
+      return { nx: Math.round(nx * 65535), ny: Math.round(ny * 65535) };
+    };
+
+    const onMouse = (e: MouseEvent | PointerEvent | WheelEvent) => {
+      if (this.remotePlayMode !== 'guest') return;
+      if (this.remoteVideo.paused) {
+        this.remoteVideo.play().catch(() => {});
+      }
+      if (this.mouseAuthority !== 'guest') return;
+
+      if (e.type !== 'mousemove' && e.type !== 'pointermove') {
+        e.preventDefault();
+      }
+
+      if (document.pointerLockElement === this.remoteVideo) {
+        const rect = this.remoteVideo.getBoundingClientRect();
+        const curX = this.guestVideoMouse.nx / 65535;
+        const curY = this.guestVideoMouse.ny / 65535;
+        const dx = ((e as MouseEvent).movementX || 0) / Math.max(1, rect.width);
+        const dy = ((e as MouseEvent).movementY || 0) / Math.max(1, rect.height);
+        this.guestVideoMouse.nx = Math.max(0, Math.min(65535, Math.round((curX + dx) * 65535)));
+        this.guestVideoMouse.ny = Math.max(0, Math.min(65535, Math.round((curY + dy) * 65535)));
+      } else {
+        const pos = getVideoNorm(e.clientX, e.clientY);
+        this.guestVideoMouse.nx = pos.nx;
+        this.guestVideoMouse.ny = pos.ny;
+      }
+      this.guestVideoMouse.active = true;
+
+      if (e.type === 'pointerdown' || e.type === 'mousedown') {
+        if (this.settings.pointerLock && document.pointerLockElement !== this.remoteVideo) {
+          try { this.remoteVideo.requestPointerLock?.(); } catch {}
+        }
+        const bit = e.button === 0 ? 1 : e.button === 2 ? 2 : e.button === 1 ? 4 : 0;
+        this.guestVideoHeldButtons |= bit;
+        this.guestVideoLatchedButtons |= bit;
+      } else if (e.type === 'pointerup' || e.type === 'mouseup') {
+        const bit = e.button === 0 ? 1 : e.button === 2 ? 2 : e.button === 1 ? 4 : 0;
+        this.guestVideoHeldButtons &= ~bit;
+      } else if (typeof (e as MouseEvent).buttons === 'number') {
+        this.guestVideoHeldButtons = (e as MouseEvent).buttons & 0x07;
+      }
+      if (e.type === 'wheel') {
+        const delta = Math.sign((e as WheelEvent).deltaY) * Math.min(120, Math.abs(Math.round((e as WheelEvent).deltaY)));
+        this.guestVideoMouse.wheel = Math.max(-127, Math.min(127, this.guestVideoMouse.wheel + delta));
+      }
+    };
+
+    for (const evType of ['pointermove', 'pointerdown', 'pointerup', 'mousedown', 'mouseup', 'wheel', 'contextmenu'] as const) {
+      this.remoteVideo.addEventListener(evType, onMouse as EventListener);
+    }
+  }
+
+  private onRemoteStreamReceived(stream: MediaStream): void {
+    this.remoteVideo.srcObject = stream;
+    this.remoteVideo.classList.remove('hidden');
+    this.remoteVideo.volume = this.effectiveVolume();
+    this.remoteVideo.muted = this.settings.muted;
+    this.remoteVideo.play().catch(() => {
+      this.setStatus('Yayını ve sesi başlatmak için oyun ekranına bir kez tıkla.', 'warn');
+    });
+  }
+
+  private onRemotePlayInputReceived(pkt: RemotePlayInputPacket): void {
+    if (this.remotePlayMode !== 'host') return;
+    this.remotePlayGuestMask = pkt.mask;
+    if (this.mouseAuthority === 'guest' && pkt.mouse.active && this.core instanceof WebGameCore) {
+      this.core.injectRemotePlayMouse(pkt.mouse);
+    }
+  }
+
+  private stopRemotePlay(notifyPeer: boolean): void {
+    if (this.remotePlayRafId !== null) {
+      cancelAnimationFrame(this.remotePlayRafId);
+      this.remotePlayRafId = null;
+    }
+    if (this.remotePlayMode === 'host') {
+      this.transport.stopHostStream();
+      if (this.core instanceof WebGameCore) {
+        this.core.setRemotePlayHostMode(false);
+      }
+      if (notifyPeer && this.connected) {
+        this.transport.sendControl({ type: 'REMOTE_PLAY_STOP' });
+      }
+    }
+    this.remotePlayMode = 'none';
+    this.remotePlayGuestMask = 0;
+    this.remoteVideo.srcObject = null;
+    this.remoteVideo.classList.add('hidden');
+  }
+
+  private renderRemotePlayStats(fps: number): void {
+    const kb = ((this.transport.bytesSentWindow + this.transport.bytesRecvWindow) / 512).toFixed(1);
+    this.transport.bytesSentWindow = 0;
+    this.transport.bytesRecvWindow = 0;
+    const pingTone = this.remotePlayPingMs < 60 ? 'good' : this.remotePlayPingMs < 120 ? 'warn' : 'bad';
+    const set = (id: string, text: string, tone = '') => {
+      const el = $(id);
+      el.textContent = text;
+      el.className = tone;
+    };
+    set('ro-ping', `${this.remotePlayPingMs} ms`, pingTone);
+    set('ro-jitter', `${this.remotePlayJitterMs} ms`);
+    set('ro-fps', String(fps), fps < 45 ? 'warn' : '');
+    set('ro-frame', String(this.remotePlayFrameCount));
+    set('ro-delay', '0f');
+    set('ro-rollback', 'yayın');
+    set('ro-traffic', `${kb} KB/s`);
+    set('ro-sync', '%100 yayın', 'good');
+  }
+
+  /**
+   * 4-Step Automatic Architecture — Step 1:
+   * Host sends SHA-256 hash check to Client. Client checks RAM + IndexedDB cache first.
+   * Only if Client lacks the file does Host push it over P2P.
+   */
+  private async initiateRomCheckWithPeer(rom: RomInfo): Promise<void> {
+    if (!this.connected) return;
+    this.engine?.setPaused(true);
+
+    this.transport.sendControl({
+      type: 'ROM_CHECK',
+      payload: {
+        sha256: rom.hash,
+        name: rom.name,
+        size: rom.size,
+        consoleType: rom.consoleType,
+      },
+    });
+    this.setStatus(`"${rom.name}" SHA-256 hash kontrol ediliyor (${shortHash(rom.hash)})…`);
+  }
+
+  private onRomTransferProgress(dir: 'send' | 'recv', name: string, pct: number): void {
+    const box = $('rom-transfer-box');
+    const lbl = $('rom-transfer-label');
+    const pctEl = $('rom-transfer-pct');
+    const fill = $('rom-transfer-fill');
+
+    if (pct >= 100) {
+      fill.style.width = '100%';
+      pctEl.textContent = '%100';
+      setTimeout(() => box.classList.add('hidden'), 900);
+      return;
+    }
+
+    box.classList.remove('hidden');
+    lbl.textContent = dir === 'send' ? `Gönderiliyor: ${name}` : `Alınıyor: ${name}`;
+    pctEl.textContent = `%${pct}`;
+    fill.style.width = `${pct}%`;
+  }
+
+  private async onRomReceivedFromPeer(rom: RomInfo): Promise<void> {
+    this.peerRomHash = rom.hash;
+    void romCache.put(rom);
+    await this.loadRom(rom, true);
+    this.engine?.setPaused(true);
+    this.transport.sendControl({
+      type: 'ROM_HAVE',
+      payload: { sha256: rom.hash },
+    });
+    this.setStatus(`"${rom.name}" alındı ve önbelleklendi, başlangıç eşitlemesi bekleniyor…`, 'ok');
+  }
+
+  /**
+   * 4-Step Automatic Architecture — Step 3 (Initial Handshake):
+   * - PS1 / NES (Libretro): Host takes Frame-0 Save State (retro_serialize) and pushes to Client.
+   * - Flash / HTML5: Host generates master_seed + baseTimestampMs and pushes INIT_SEED to Client.
+   */
+  private async runZeroDesyncHandshakeAsHost(): Promise<void> {
+    if (!this.currentRom || !this.core || !this.engine) return;
+    this.engine.setPaused(true);
+
+    if (this.core.syncHandshakeKind === 'seed') {
+      const seedPayload: SeedInitPayload = {
+        masterSeed: generateCryptoSeed(),
+        baseTimestampMs: 1700000000000,
+        targetFps: this.core.targetFps ?? 60,
+        mouseAuthority: this.mouseAuthority,
+      };
+      this.pendingSeed = seedPayload;
+      await this.loadRom(this.currentRom, true, seedPayload);
+      this.engine?.setPaused(true);
+      this.transport.sendControl({
+        type: 'INIT_SEED',
+        payload: { ...seedPayload, hash: this.currentRom.hash },
+      });
+      this.setStatus(`Seed (${seedPayload.masterSeed.toString(16).toUpperCase()}) gönderildi, arkadaşın hazırlanıyor…`);
+      return;
+    }
+
+    // PS1 / NES: reload cleanly, grab Frame-0 savestate, push to Guest
+    await this.loadRom(this.currentRom, true);
+    this.engine?.setPaused(true);
+    const stateBytes = await this.core.saveStateAsync();
+    if (stateBytes.byteLength > 0) {
+      this.setStatus(`0. Kare bellek durumu (${(stateBytes.byteLength / 1024).toFixed(0)} KB) karşıya aktarılıyor…`);
+      await this.transport.sendSaveState(0, stateBytes, true);
+      await this.engine!.applySynchronizedState(0, stateBytes);
+      // Wait for Guest's INIT_READY before unpausing
+      this.engine!.setPaused(true);
+    } else {
+      await this.startSynchronizedFromZero();
+    }
+  }
+
+  private async startSynchronizedFromZero(): Promise<void> {
+    if (!this.currentRom) return;
+    this.engine?.setPaused(false);
+    this.screen.classList.remove('paused');
+    this.transport.sendControl({
+      type: 'START_SYNCED',
+      payload: { hash: this.currentRom.hash },
+    });
+    this.setStatus(`"${this.currentRom.name}" Kare #0'dan %100 senkronize başlatıldı!`, 'ok');
+  }
+
+  private effectiveVolume(): number {
+    return this.settings.muted ? 0 : this.settings.volume / 100;
+  }
+
+  private async loadRom(rom: RomInfo, connected: boolean, seedInit?: SeedInitPayload): Promise<void> {
+    this.engine?.stop();
+    this.core?.destroy();
+
+    this.currentRom = rom;
+    this.setConsole(rom.consoleType);
+    $('rom-name-label').textContent = rom.name.replace(/\.[^.]+$/, '');
+    $('rom-size-label').textContent =
+      rom.size > 1024 * 1024 ? `${(rom.size / 1048576).toFixed(1)} MB` : `${(rom.size / 1024).toFixed(1)} KB`;
+    $('rom-hash-label').textContent = shortHash(rom.hash);
+
+    const serverBase = this.resolveEffectiveServerUrl().replace(/\/+$/, '');
+    const customRuffleUrl = serverBase ? `${serverBase}/ruffle/ruffle.js` : '';
+
+    if (rom.consoleType === 'nes') {
+      if (this.settings.nesCoreEngine === 'libretro') {
+        try {
+          const libCore = new LibretroWasmCore({
+            system: 'nes',
+            volume: this.effectiveVolume(),
+          });
+          await libCore.init(this.canvas);
+          await libCore.loadRom(rom);
+          this.core = libCore;
+        } catch (err) {
+          console.warn('Libretro FCEUmm yüklenemedi, JSNES yedeğine geçiliyor:', err);
+          const jsCore = new NesEmulatorCore({
+            bufferSize: AUDIO_BUFFER_SIZES[this.settings.audioLatency],
+            volume: this.effectiveVolume(),
+          });
+          await jsCore.init(this.canvas);
+          await jsCore.loadRom(rom);
+          this.core = jsCore;
+        }
+      } else {
+        const jsCore = new NesEmulatorCore({
+          bufferSize: AUDIO_BUFFER_SIZES[this.settings.audioLatency],
+          volume: this.effectiveVolume(),
+        });
+        await jsCore.init(this.canvas);
+        await jsCore.loadRom(rom);
+        this.core = jsCore;
+      }
+    } else if (rom.consoleType === 'flash' || rom.consoleType === 'web') {
+      const webCore = new WebGameCore({
+        isFlash: rom.consoleType === 'flash',
+        layout: this.settings.webKeyLayout,
+        isOnline: connected,
+        isLocalMouseAuthority: !connected || this.role === this.mouseAuthority,
+        customRuffleUrl,
+        splitSampler: () => this.input.sampleSplitKeyboardMasks(),
+        onAspect: (r) => {
+          this.webAspect = r ?? 16 / 9;
+          this.applyDisplay();
+        },
+        onExternalKey: (code, pressed) => this.input.handleExternalKey(code, pressed),
+        onSendWebEvent: (ev) => {
+          if (this.connected) {
+            this.transport.sendControl({ type: 'WEB_EVENT', payload: ev });
+          }
+        },
+      });
+      if (seedInit) {
+        webCore.initDeterministicSeed(seedInit.masterSeed, seedInit.baseTimestampMs);
+      }
+      await webCore.init(this.canvas);
+      await webCore.loadRom(rom);
+      webCore.setPointerLockEnabled(this.settings.pointerLock);
+      this.core = webCore;
+    } else {
+      const ps1Core = new Ps1LibretroCore(this.effectiveVolume());
+      try {
+        await ps1Core.init(this.canvas);
+        await ps1Core.loadRom(rom);
+        this.core = ps1Core;
+      } catch (err: any) {
+        this.setStatus(`PlayStation oyunu açılamadı: ${err?.message ?? err}`, 'err');
+        return;
+      }
+    }
+
+    const isWebLike = rom.consoleType === 'flash' || rom.consoleType === 'web';
+    this.input.webGameMode = isWebLike;
+
+    const sampleFn = () => {
+      if (isWebLike) {
+        if (this.settings.webKeyLayout === 'split-shared') {
+          const split = this.input.sampleSplitKeyboardMasks();
+          return this.role === 'host' ? split.p1 : split.p2;
+        }
+        return this.input.sampleWebLocalMask();
+      }
+      return this.input.sampleLocalInput();
+    };
+
+    this.engine = new NetplayEngine({
+      core: this.core,
+      transport: this.transport,
+      role: this.role,
+      mode: this.core.supportsFastRollback ? this.settings.netcode : 'lockstep',
+      frameDelay: this.settings.frameDelay,
+      autoDelay: this.settings.autoDelay,
+      mouseAuthority: this.mouseAuthority,
+      sampleLocalInput: sampleFn,
+      onStatsUpdate: (stats) => this.renderStats(stats),
+    });
+    this.engine.start(connected);
+    this.screen.classList.remove('paused');
+    this.updateWebMouseToolbar();
+  }
+
+  // =====================================================================
+  // Bağlantı (Fake IP + Nanoid Oda Kodu)
+  // =====================================================================
+
+  private bindConnection(): void {
+    $('role-host').addEventListener('click', () => this.setRole('host'));
+    $('role-guest').addEventListener('click', () => this.setRole('guest'));
+
+    const quickP2p = $<HTMLInputElement>('chk-direct-p2p-quick');
+    quickP2p.checked = this.settings.bypassServerDirectP2P;
+    quickP2p.addEventListener('change', () => {
+      this.settings.bypassServerDirectP2P = quickP2p.checked;
+      saveSettings(this.settings);
+      this.syncSettingInputs();
+      void this.applyNetworkMode(true);
+    });
+
+    const hostOffer = $<HTMLInputElement>('txt-host-offer');
+    const guestInput = $<HTMLInputElement>('txt-guest-offer-input');
+
+    $('btn-create-offer').addEventListener('click', () => void this.createOffer());
+    $('btn-copy-offer').addEventListener('click', async () => {
+      if (await copyText(hostOffer.value, hostOffer)) {
+        this.setStatus(`Davet kodu (${hostOffer.value}) kopyalandı.`, 'ok');
+      }
+    });
+
+    $('btn-create-answer').addEventListener('click', () => void this.joinWithCode());
+    guestInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        void this.joinWithCode();
+      }
+    });
+  }
+
+  private setRole(role: PlayerRole): void {
+    if (this.connected) return;
+    this.roomSignaler.destroy();
+    this.role = role;
+    $('role-host').classList.toggle('active', role === 'host');
+    $('role-guest').classList.toggle('active', role === 'guest');
+    $('panel-host').classList.toggle('hidden', role !== 'host');
+    $('panel-guest').classList.toggle('hidden', role !== 'guest');
+    this.updateWebMouseToolbar();
+  }
+
+  private async createOffer(): Promise<void> {
+    if (!this.currentRom) {
+      this.setStatus('Önce bir oyun dosyası seç (.nes, .chd/.bin, .swf veya .html).', 'warn');
+      return;
+    }
+    const btn = $<HTMLButtonElement>('btn-create-offer');
+    btn.disabled = true;
+
+    const serverUrl = this.resolveEffectiveServerUrl();
+    this.roomSignaler.setServerUrl(serverUrl);
+    if (serverUrl && !this.localFakeIp) {
+      const info = await this.roomSignaler.acquireFakeIpSession(this.settings.nick);
+      if (info) {
+        this.localFakeIp = info.fakeIp;
+        this.transport.configureNetwork({
+          iceServers: info.iceServers,
+          privacyMode: this.settings.privacyMode,
+          fakeIp: info.fakeIp,
+        });
+        const pill = $('fakeip-pill');
+        pill.textContent = `SANAL IP: ${info.fakeIp}`;
+        pill.classList.remove('hidden');
+      }
+    }
+
+    const roomCode = createNanoidRoomCode();
+    const box = $<HTMLInputElement>('txt-host-offer');
+    box.value = roomCode;
+    $<HTMLButtonElement>('btn-copy-offer').disabled = false;
+    await copyText(roomCode, box);
+
+    this.setConnLed('wait', `oda: ${roomCode}`);
+    this.setStatus(
+      `Davet kodu (${roomCode}) kopyalandı${this.localFakeIp ? ` · Sanal IP: ${this.localFakeIp}` : ''}! Arkadaşına gönder.`,
+      'ok'
+    );
+
+    try {
+      const offerPayload = await this.transport.createHostOfferPayload({
+        consoleType: this.consoleType,
+        netcodeMode: this.consoleType === 'nes' ? this.settings.netcode : 'lockstep',
+        romName: this.currentRom.name,
+        romHash: this.currentRom.hash,
+        frameDelay: this.settings.frameDelay,
+      });
+
+      btn.disabled = false;
+
+      const answerPayload = await this.roomSignaler.hostRoom(
+        roomCode,
+        offerPayload,
+        (msg) => this.setStatus(msg),
+        {
+          nick: this.settings.nick,
+          romName: this.currentRom.name,
+          consoleType: this.currentRom.consoleType,
+          isPublic: this.settings.publicRoom,
+        }
+      );
+
+      this.peerFakeIp = answerPayload.fakeIp ?? '';
+      this.setStatus('Arkadaşın odaya katıldı, güvenli tünel kuruluyor…', 'ok');
+      await this.transport.acceptGuestAnswer(answerPayload);
+    } catch (err: any) {
+      this.setStatus(`Oda hatası: ${err?.message ?? err}`, 'err');
+      this.setConnLed('', 'çevrimdışı');
+      btn.disabled = false;
+    }
+  }
+
+  private async joinWithCode(): Promise<void> {
+    const raw = $<HTMLInputElement>('txt-guest-offer-input').value.trim();
+    if (!raw) {
+      this.setStatus('Arkadaşından gelen 8 haneli davet kodunu gir.', 'warn');
+      return;
+    }
+
+    const btn = $<HTMLButtonElement>('btn-create-answer');
+    btn.disabled = true;
+    this.setConnLed('wait', 'aranıyor');
+    this.setStatus(`"${raw}" odasına bağlanılıyor…`);
+
+    const serverUrl = this.resolveEffectiveServerUrl();
+    this.roomSignaler.setServerUrl(serverUrl);
+    if (serverUrl && !this.localFakeIp) {
+      const info = await this.roomSignaler.acquireFakeIpSession(this.settings.nick);
+      if (info) {
+        this.localFakeIp = info.fakeIp;
+        this.transport.configureNetwork({
+          iceServers: info.iceServers,
+          privacyMode: this.settings.privacyMode,
+          fakeIp: info.fakeIp,
+        });
+        const pill = $('fakeip-pill');
+        pill.textContent = `SANAL IP: ${info.fakeIp}`;
+        pill.classList.remove('hidden');
+      }
+    }
+
+    try {
+      if (raw.includes(':')) {
+        const offer = await decodeInviteCode(raw);
+        this.peerFakeIp = offer.fakeIp ?? '';
+        this.settings.netcode = offer.netcodeMode;
+        this.settings.frameDelay = offer.frameDelay;
+        saveSettings(this.settings);
+        this.syncSettingInputs();
+        await this.transport.acceptHostOfferAndCreateAnswerPayload(offer, this.currentRom?.hash ?? 'NONE');
+      } else {
+        await this.roomSignaler.joinRoom(
+          raw,
+          async (offerPayload) => {
+            this.peerFakeIp = offerPayload.fakeIp ?? '';
+            this.settings.netcode = offerPayload.netcodeMode;
+            this.settings.frameDelay = offerPayload.frameDelay;
+            saveSettings(this.settings);
+            this.syncSettingInputs();
+
+            return await this.transport.acceptHostOfferAndCreateAnswerPayload(
+              offerPayload,
+              this.currentRom?.hash ?? 'NONE'
+            );
+          },
+          (msg) => this.setStatus(msg),
+          this.settings.nick
+        );
+      }
+    } catch (err: any) {
+      this.setStatus(`${err?.message ?? err}`, 'err');
+      this.setConnLed('', 'çevrimdışı');
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  private async onPeerConnected(): Promise<void> {
+    this.connected = true;
+    this.mouseAuthority = 'host';
+    this.setConnLed('on', this.peerFakeIp ? `bağlı · ${this.peerFakeIp}` : 'bağlı');
+    $<HTMLButtonElement>('btn-resync').disabled = false;
+    this.engine?.setPaused(true);
+    this.updateWebMouseToolbar();
+
+    this.transport.sendControl({
+      type: 'HELLO',
+      payload: {
+        nick: this.settings.nick,
+        fakeIp: this.localFakeIp,
+        romHash: this.currentRom?.hash ?? '',
+        romName: this.currentRom?.name ?? '',
+        romSize: this.currentRom?.size ?? 0,
+      },
+    });
+
+    this.setStatus(`Bağlandı! SHA-256 doğrulama ve 0. Kare eşitlemesi başlıyor…`, 'ok');
+  }
+
+  private onPeerDisconnected(reason: string): void {
+    this.roomSignaler.destroy();
+    if (!this.connected) {
+      this.setConnLed('err', 'bağlanamadı');
+      this.setStatus(`${reason}. Yeni bir davet kodu oluşturup tekrar deneyin.`, 'err');
+      return;
+    }
+    this.connected = false;
+    this.peerRomHash = '';
+    this.peerFakeIp = '';
+    this.stopRemotePlay(false);
+    this.engine?.setConnected(false);
+    this.engine?.setPaused(false);
+    if (this.core instanceof WebGameCore) {
+      this.core.setOnline(false);
+      this.core.setRemotePlayHostMode(false);
+      this.core.setMouseAuthority(true);
+    }
+    this.setConnLed('err', 'bağlantı koptu');
+    $<HTMLButtonElement>('btn-resync').disabled = true;
+    this.updateWebMouseToolbar();
+    this.setStatus('Bağlantı koptu. Oyun tek kişilik devam ediyor.', 'err');
+  }
+
+  private async onControl(msg: ControlMessage): Promise<void> {
+    switch (msg.type) {
+      case 'HELLO': {
+        const nick = String(msg.payload?.nick ?? '').slice(0, 20);
+        const fip = String(msg.payload?.fakeIp ?? '');
+        this.peerRomHash = String(msg.payload?.romHash ?? '');
+        if (fip) this.peerFakeIp = fip;
+        if (nick) {
+          this.setConnLed('on', fip ? `${nick} · ${fip}` : `bağlı · ${nick}`);
+        }
+        if (this.role === 'host' && this.currentRom) {
+          if (this.shouldUseRemotePlay(this.currentRom.consoleType)) {
+            if (this.currentRom.archiveSource) {
+              this.pushArchiveLinkToPeer(this.currentRom, true);
+            }
+            await this.startRemotePlayAsHost(this.currentRom);
+          } else if (this.currentRom.archiveSource) {
+            this.pushArchiveLinkToPeer(this.currentRom, false);
+          } else {
+            await this.initiateRomCheckWithPeer(this.currentRom);
+          }
+        }
+        break;
+      }
+
+      case 'ROM_ARCHIVE_PUSH': {
+        const p = msg.payload ?? {};
+        const kind: 'flash-ia' | 'nes-hh' = p.kind === 'nes-hh' || p.consoleType === 'nes' ? 'nes-hh' : 'flash-ia';
+        const targetHash = String(p.sha256 ?? '');
+        const id = String(p.id ?? '');
+        const fileName = String(p.fileName ?? '');
+        const title = String(p.title ?? p.name ?? id);
+        const size = Number(p.size ?? 0);
+        const downloadUrl = String(p.downloadUrl ?? '');
+        const defaultExt = kind === 'nes-hh' ? '.nes' : '.swf';
+        const romName = String(p.name ?? `${title}${defaultExt}`);
+        const backgroundCacheOnly = Boolean(p.backgroundCacheOnly);
+
+        if (!id || !fileName) break;
+        this.peerRomHash = targetHash;
+        if (!backgroundCacheOnly) {
+          this.engine?.setPaused(true);
+        }
+
+        // 1. Check if we already have this exact ROM/SWF in RAM or IndexedDB cache
+        if (this.currentRom && targetHash && this.currentRom.hash === targetHash) {
+          if (!backgroundCacheOnly) {
+            this.transport.sendControl({ type: 'ROM_HAVE', payload: { sha256: targetHash } });
+          }
+          break;
+        }
+        if (targetHash) {
+          const cached = await romCache.get(targetHash);
+          if (cached) {
+            if (!backgroundCacheOnly) {
+              await this.loadRom(cached, true);
+              this.engine?.setPaused(true);
+              this.transport.sendControl({ type: 'ROM_HAVE', payload: { sha256: targetHash } });
+              this.setStatus(`"${cached.name}" önbellekten yüklendi, eşitleme bekleniyor…`, 'ok');
+            }
+            break;
+          }
+        }
+
+        // 2. Download directly from the archive link pushed by Host (Homebrew Hub NES or Internet Archive Flash)
+        try {
+          if (!backgroundCacheOnly) {
+            this.setStatus(
+              kind === 'nes-hh'
+                ? `"${title}" doğrudan NES Arşivi bağlantısından indiriliyor…`
+                : `"${title}" doğrudan Flash Arşivi bağlantısından indiriliyor…`,
+              'info'
+            );
+          }
+          this.onRomTransferProgress('recv', romName, 1);
+          let bytes: Uint8Array;
+          if (kind === 'nes-hh') {
+            if (!isAllowedNesArchiveUrl(downloadUrl)) {
+              throw new Error('Geçersiz NES arşiv URL');
+            }
+            bytes = await downloadNesRom(downloadUrl, (pct) => {
+              this.onRomTransferProgress('recv', romName, pct);
+            });
+          } else {
+            bytes = await downloadFlashSwf(id, fileName, size, (pct) => {
+              this.onRomTransferProgress('recv', romName, pct);
+            });
+          }
+          this.onRomTransferProgress('recv', romName, 100);
+          const sha256 = await computeSha256Hex(bytes);
+          const rom: RomInfo = {
+            name: romName,
+            size: bytes.byteLength,
+            hash: sha256,
+            consoleType: kind === 'nes-hh' ? 'nes' : 'flash',
+            data: bytes,
+            archiveSource: {
+              kind,
+              id,
+              fileName,
+              size: bytes.byteLength,
+              title,
+              downloadUrl: kind === 'nes-hh' ? downloadUrl : undefined,
+            },
+          };
+          void romCache.put(rom);
+
+          if (!backgroundCacheOnly) {
+            await this.loadRom(rom, true);
+            this.engine?.setPaused(true);
+            this.transport.sendControl({ type: 'ROM_HAVE', payload: { sha256: targetHash || sha256 } });
+            this.setStatus(`"${title}" arşivden indirildi ve önbelleklendi, başlatılıyor…`, 'ok');
+          } else {
+            this.setStatus(`"${title}" arka planda önbelleğine indirildi · Sıfır-Desync Yayın aktif!`, 'ok');
+          }
+        } catch {
+          this.onRomTransferProgress('recv', romName, 100);
+          if (!backgroundCacheOnly && targetHash) {
+            // Fallback seamlessly to P2P push if Guest couldn't reach the archive directly
+            this.setStatus(`Arşiv indirilemedi, arkadaştan P2P ile isteniyor…`, 'warn');
+            this.transport.sendControl({ type: 'ROM_NEED', payload: { sha256: targetHash } });
+          }
+        }
+        break;
+      }
+
+      case 'REMOTE_PLAY_START': {
+        if (this.role === 'guest' && msg.payload) {
+          this.enterRemotePlayAsGuest(msg.payload);
+        }
+        break;
+      }
+
+      case 'REMOTE_PLAY_STOP': {
+        if (this.role === 'guest') {
+          this.stopRemotePlay(false);
+        }
+        break;
+      }
+
+      case 'ROM_CHECK': {
+        const { sha256, name, size } = msg.payload ?? {};
+        const targetHash = String(sha256 ?? '');
+        this.peerRomHash = targetHash;
+        this.engine?.setPaused(true);
+
+        if (this.currentRom && this.currentRom.hash === targetHash) {
+          this.transport.sendControl({ type: 'ROM_HAVE', payload: { sha256: targetHash } });
+          this.setStatus(`"${name}" SHA-256 eşleşti, 0. Kare eşitlemesi bekleniyor…`, 'ok');
+          return;
+        }
+
+        // Check local IndexedDB cache!
+        const cached = await romCache.get(targetHash);
+        if (cached) {
+          await this.loadRom(cached, true);
+          this.engine?.setPaused(true);
+          this.transport.sendControl({ type: 'ROM_HAVE', payload: { sha256: targetHash } });
+          this.setStatus(`"${cached.name}" yerel önbellekten yüklendi (transfer gerekmedi)!`, 'ok');
+          return;
+        }
+
+        const mb = ((Number(size) || 0) / 1048576).toFixed(1);
+        this.setStatus(`"${name}" (${mb} MB) P2P üzerinden isteniyor…`);
+        this.transport.sendControl({ type: 'ROM_NEED', payload: { sha256: targetHash } });
+        break;
+      }
+
+      case 'ROM_HAVE': {
+        const readyHash = String(msg.payload?.sha256 ?? '');
+        this.peerRomHash = readyHash;
+        if (this.role === 'host' && this.currentRom && this.currentRom.hash === readyHash) {
+          await this.runZeroDesyncHandshakeAsHost();
+        }
+        break;
+      }
+
+      case 'ROM_NEED': {
+        const wantedHash = String(msg.payload?.sha256 ?? '');
+        if (this.role === 'host' && this.currentRom && this.currentRom.hash === wantedHash) {
+          if (this.currentRom.size <= MAX_AUTO_PUSH_ROM_BYTES) {
+            this.setStatus(`"${this.currentRom.name}" P2P ile arkadaşına gönderiliyor…`, 'info');
+            await this.transport.sendRomFile(this.currentRom);
+          } else {
+            // Even large files (>25MB) can be pushed automatically if user agrees, or streamed directly
+            const mb = (this.currentRom.size / 1048576).toFixed(1);
+            this.setStatus(`Büyük dosya (${mb} MB) P2P ile aktarılıyor — iptal için arkadaşın aynı dosyayı seçebilir…`, 'warn');
+            await this.transport.sendRomFile(this.currentRom);
+          }
+        }
+        break;
+      }
+
+      case 'INIT_SEED': {
+        const p = msg.payload ?? {};
+        const seedPayload: SeedInitPayload = {
+          masterSeed: Number(p.masterSeed) >>> 0,
+          baseTimestampMs: Number(p.baseTimestampMs) || 1700000000000,
+          targetFps: Number(p.targetFps) || 60,
+          mouseAuthority: p.mouseAuthority === 'guest' ? 'guest' : 'host',
+        };
+        this.mouseAuthority = seedPayload.mouseAuthority;
+        this.pendingSeed = seedPayload;
+        if (this.currentRom) {
+          await this.loadRom(this.currentRom, true, seedPayload);
+          this.engine?.setPaused(true);
+          this.transport.sendControl({ type: 'INIT_READY', payload: { hash: this.currentRom.hash } });
+          this.setStatus(`Seed eşitlendi, başlatılıyor…`, 'ok');
+        }
+        break;
+      }
+
+      case 'INIT_READY': {
+        if (this.role === 'host') {
+          await this.startSynchronizedFromZero();
+        }
+        break;
+      }
+
+      case 'START_SYNCED': {
+        this.engine?.setPaused(false);
+        this.screen.classList.remove('paused');
+        this.setStatus(`"${this.currentRom?.name ?? 'Oyun'}" Kare #0'dan senkronize başlatıldı!`, 'ok');
+        break;
+      }
+
+      case 'SET_MOUSE_AUTHORITY': {
+        const next: MouseAuthority = msg.payload?.authority === 'guest' ? 'guest' : 'host';
+        this.mouseAuthority = next;
+        this.engine?.setMouseAuthority(next);
+        this.core?.setMouseAuthority?.(this.role === next);
+        this.updateWebMouseToolbar();
+        this.setStatus(
+          next === 'host'
+            ? 'Fare ve arayüz yetkisi: 1P (Host).'
+            : 'Fare ve arayüz yetkisi: 2P (Guest).',
+          'info'
+        );
+        break;
+      }
+
+      case 'SET_FRAME_DELAY': {
+        this.settings.frameDelay = Number(msg.payload?.delay ?? 2);
+        saveSettings(this.settings);
+        this.engine?.setFrameDelay(this.settings.frameDelay);
+        this.syncSettingInputs();
+        break;
+      }
+
+      case 'CHANGE_NETCODE': {
+        if (msg.payload?.mode) {
+          this.settings.netcode = msg.payload.mode;
+          saveSettings(this.settings);
+          this.engine?.setNetcodeMode(this.settings.netcode);
+          this.syncSettingInputs();
+        }
+        break;
+      }
+
+      case 'PAUSE_TOGGLE': {
+        this.setPaused(Boolean(msg.payload?.paused), false);
+        break;
+      }
+
+      case 'REQUEST_RESYNC': {
+        if (this.role === 'host') void this.resync();
+        break;
+      }
+
+      case 'WEB_EVENT': {
+        if (this.core instanceof WebGameCore && msg.payload) {
+          this.core.applyRemoteWebEvent(msg.payload);
+        }
+        break;
+      }
+    }
+  }
+
+  private async resync(): Promise<void> {
+    if (!this.core || !this.engine || !this.connected) return;
+    if (this.role === 'guest') {
+      this.transport.sendControl({ type: 'REQUEST_RESYNC' });
+      this.setStatus('Oda sahibinden oyun durumu istendi…');
+      return;
+    }
+    const frame = this.engine.getCurrentFrame();
+    const state = await this.core.saveStateAsync();
+    if (state.byteLength === 0) {
+      await this.runZeroDesyncHandshakeAsHost();
+      return;
+    }
+    await this.transport.sendSaveState(frame, state, false);
+    await this.engine.applySynchronizedState(frame, state);
+    this.setStatus(`Oyun durumu eşitlendi (${(state.byteLength / 1024).toFixed(0)} KB).`, 'ok');
+  }
+
+  private async onStateReceived(frame: number, bytes: Uint8Array, isInitialZeroSync: boolean): Promise<void> {
+    await this.engine?.applySynchronizedState(frame, bytes);
+    if (isInitialZeroSync) {
+      this.engine?.setPaused(true);
+      this.transport.sendControl({ type: 'INIT_READY', payload: { hash: this.currentRom?.hash ?? '' } });
+      this.setStatus('0. Kare bellek durumu eşitlendi, başlatılıyor…', 'ok');
+    } else {
+      this.setStatus('Oyun durumu oda sahibiyle eşitlendi.', 'ok');
+    }
+  }
+
+  // =====================================================================
+  // Ekran, Mouse Capture, Fare Yetkisi & Temalar
+  // =====================================================================
+
+  private updateWebMouseToolbar(): void {
+    const isWebLike = this.consoleType === 'flash' || this.consoleType === 'web';
+    const authBtn = $<HTMLButtonElement>('btn-mouse-auth');
+    const lockBtn = $<HTMLButtonElement>('btn-pointer-lock');
+
+    authBtn.classList.toggle('hidden', !isWebLike || !this.connected);
+    lockBtn.classList.toggle('hidden', !isWebLike);
+
+    const iHaveAuth = !this.connected || this.role === this.mouseAuthority;
+    authBtn.textContent = this.mouseAuthority === 'host' ? 'Fare: 1P (Host)' : 'Fare: 2P (Guest)';
+    authBtn.classList.toggle('active', iHaveAuth);
+    authBtn.disabled = this.role !== 'host'; // Host manages authority handoff cleanly
+    if (this.core instanceof WebGameCore) {
+      this.core.setGhostCursorLabel(
+        this.mouseAuthority === 'host' ? '1P FARE (HOST)' : '2P FARE (GUEST)'
+      );
+    }
+
+    lockBtn.textContent = this.settings.pointerLock ? 'Capture: AÇIK' : 'Capture';
+    lockBtn.classList.toggle('active', this.settings.pointerLock);
+  }
+
+  private bindScreen(): void {
+    $('btn-mouse-auth').addEventListener('click', () => {
+      if (!this.connected || this.role !== 'host') return;
+      const next: MouseAuthority = this.mouseAuthority === 'host' ? 'guest' : 'host';
+      this.mouseAuthority = next;
+      this.engine?.setMouseAuthority(next);
+      this.core?.setMouseAuthority?.(this.role === next);
+      this.transport.sendControl({ type: 'SET_MOUSE_AUTHORITY', payload: { authority: next } });
+      this.updateWebMouseToolbar();
+      this.setStatus(
+        next === 'host' ? 'Fare yetkisi sende (1P Host).' : 'Fare yetkisi arkadaşına (2P Guest) devredildi.',
+        'ok'
+      );
+    });
+
+    $('btn-pointer-lock').addEventListener('click', () => {
+      this.settings.pointerLock = !this.settings.pointerLock;
+      saveSettings(this.settings);
+      this.core?.setPointerLockEnabled?.(this.settings.pointerLock);
+      this.updateWebMouseToolbar();
+      this.setStatus(
+        this.settings.pointerLock
+          ? 'Mouse Capture açık: Oyun ekranına tıklayınca imleç kilitlenir (ESC ile çık).'
+          : 'Mouse Capture kapatıldı.'
+      );
+    });
+
+    $('btn-pause').addEventListener('click', () => this.togglePause());
+    $('btn-reset').addEventListener('click', async () => {
+      if (!this.currentRom) return;
+      if (this.connected && this.role === 'host') {
+        if (this.shouldUseRemotePlay(this.currentRom.consoleType)) {
+          await this.loadRom(this.currentRom, true);
+          await this.startRemotePlayAsHost(this.currentRom);
+          return;
+        }
+        await this.runZeroDesyncHandshakeAsHost();
+        return;
+      }
+      await this.loadRom(this.currentRom, false, this.pendingSeed ?? undefined);
+    });
+    $('btn-fullscreen').addEventListener('click', () => {
+      if (document.fullscreenElement) void document.exitFullscreen();
+      else void this.screen.requestFullscreen();
+    });
+    this.screen.addEventListener('dblclick', () => {
+      if (!document.fullscreenElement) void this.screen.requestFullscreen();
+    });
+
+    window.addEventListener('keydown', (e) => {
+      if (this.dialog.open || this.flashLibDialog.open || this.listeningSlot) return;
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (e.code === 'KeyP' && !this.input.isKeyBound('KeyP')) {
+        e.preventDefault();
+        this.togglePause();
+      }
+    });
+
+    const unlock = () => this.core?.resumeAudio?.();
+    window.addEventListener('pointerdown', unlock);
+    window.addEventListener('keydown', unlock);
+  }
+
+  // =====================================================================
+  // Oyun Arşivi (Flash Internet Archive & NES Homebrew Hub)
+  // =====================================================================
+
+  private bindFlashLibrary(): void {
+    $('btn-open-flash-lib-side').addEventListener('click', () => this.openArchiveLibrary('flash'));
+    $('btn-open-nes-lib-side').addEventListener('click', () => this.openArchiveLibrary('nes'));
+    $('btn-close-flib').addEventListener('click', () => this.flashLibDialog.close());
+
+    this.flashLibDialog.addEventListener('click', (e) => {
+      if (e.target === this.flashLibDialog) this.flashLibDialog.close();
+    });
+
+    const form = $<HTMLFormElement>('flib-search-form');
+    const searchInput = $<HTMLInputElement>('flib-search-input');
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      this.flibQuery = searchInput.value.trim();
+      this.flibPage = 1;
+      if (this.flibQuery) {
+        this.flibCategory = '';
+      } else if (!this.flibCategory) {
+        this.flibCategory = this.flibMode === 'nes' ? 'all' : 'popular-2p';
+      }
+      this.renderFlashCategories();
+      void this.fetchFlashLibrary(false);
+    });
+
+    $('btn-flib-more').addEventListener('click', () => {
+      if (this.flibBusy) return;
+      this.flibPage++;
+      void this.fetchFlashLibrary(true);
+    });
+
+    this.renderFlashCategories();
+  }
+
+  private openArchiveLibrary(mode: 'flash' | 'nes'): void {
+    const modeChanged = this.flibMode !== mode;
+    this.flibMode = mode;
+
+    const heading = $('flib-heading');
+    const searchInput = $<HTMLInputElement>('flib-search-input');
+    if (mode === 'nes') {
+      heading.textContent = 'NES Arşivi';
+      searchInput.placeholder = 'NES homebrew ara: Annalog, Micro Mages, Alwa, platform…';
+    } else {
+      heading.textContent = 'Flash Arşivi';
+      searchInput.placeholder = 'Oyun ara: Boxhead, Fireboy, Bad Ice Cream, Raft Wars…';
+    }
+
+    if (modeChanged) {
+      this.flibQuery = '';
+      searchInput.value = '';
+      this.flibPage = 1;
+      this.flibCategory = mode === 'nes' ? 'all' : 'popular-2p';
+      this.renderFlashCategories();
+    }
+
+    if (!this.flashLibDialog.open) {
+      this.flashLibDialog.showModal();
+    }
+
+    if (modeChanged || !this.flibLoadedModes[mode] || this.flibCategory === 'cached') {
+      this.flibLoadedModes[mode] = true;
+      void this.fetchFlashLibrary(false);
+    }
+  }
+
+  private renderFlashCategories(): void {
+    const bar = $('flib-cats');
+    bar.innerHTML = '';
+    const cats = this.flibMode === 'nes' ? NES_CATEGORIES : FLASH_CATEGORIES;
+    for (const cat of cats) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'flib-cat' + (this.flibCategory === cat.id ? ' active' : '');
+      btn.textContent = cat.label;
+      btn.addEventListener('click', () => {
+        this.flibCategory = cat.id;
+        this.flibQuery = '';
+        this.flibPage = 1;
+        $<HTMLInputElement>('flib-search-input').value = '';
+        this.renderFlashCategories();
+        void this.fetchFlashLibrary(false);
+      });
+      bar.appendChild(btn);
+    }
+  }
+
+  private renderFlashSkeletons(): void {
+    const grid = $('flib-grid');
+    grid.innerHTML = Array.from({ length: 8 })
+      .map(() => '<div class="fcard-skel"></div>')
+      .join('');
+  }
+
+  private async fetchFlashLibrary(append: boolean): Promise<void> {
+    if (this.flibBusy) return;
+    this.flibBusy = true;
+
+    const mode = this.flibMode;
+    const statusEl = $('flib-status');
+    const countEl = $('flib-count');
+    const moreBtn = $<HTMLButtonElement>('btn-flib-more');
+
+    if (!append) {
+      this.flibItems = [];
+      this.flibNesItems = [];
+      this.renderFlashSkeletons();
+      moreBtn.classList.add('hidden');
+    } else {
+      moreBtn.disabled = true;
+      moreBtn.textContent = 'Yükleniyor…';
+    }
+
+    try {
+      if (mode === 'nes') {
+        if (this.flibCategory === 'cached') {
+          const cachedList = await romCache.listMeta('nes');
+          this.flibNesItems = cachedList.map((c) => ({
+            id: c.hash,
+            title: c.name.replace(/\.nes$/i, '').replace(/[_-]+/g, ' '),
+            developer: `${(c.size / 1024).toFixed(0)} KB · Yerel Önbellek`,
+            year: '',
+            tags: [],
+            fileName: c.name,
+            downloadUrl: '',
+            thumbUrl: '',
+            license: '',
+            cachedHash: c.hash,
+            cachedSize: c.size,
+          }));
+          countEl.textContent = `${this.flibNesItems.length} önbelleklenmiş NES oyunu`;
+          statusEl.textContent =
+            this.flibNesItems.length > 0
+              ? 'Önbellekteki NES oyunları indirme olmadan anında açılır.'
+              : 'Henüz önbellekte NES oyunu yok. Diğer sekmelerden bir homebrew oyun seç!';
+          this.renderNesCards();
+          moreBtn.classList.add('hidden');
+          return;
+        }
+
+        const activeCat = NES_CATEGORIES.find((c) => c.id === this.flibCategory);
+        statusEl.textContent = this.flibQuery
+          ? `"${this.flibQuery}" NES arşivinde aranıyor…`
+          : `${activeCat?.label ?? 'NES Arşivi'} yükleniyor…`;
+
+        const { items, pageCurrent, pageTotal, totalApprox } = await searchNesArchive({
+          query: this.flibQuery,
+          tag: activeCat?.tag ?? '',
+          page: this.flibPage,
+          results: 24,
+        });
+
+        this.flibNesPageTotal = pageTotal;
+        this.flibNesItems = append ? [...this.flibNesItems, ...items] : items;
+        countEl.textContent = `${totalApprox}+ açık kaynak NES oyunu · Homebrew Hub`;
+        statusEl.textContent =
+          this.flibNesItems.length > 0
+            ? 'Bir NES oyununa tıkla — doğrudan indirilir, arkadaşınla link paylaşılır ve 0. kareden senkron başlar.'
+            : 'Sonuç bulunamadı. Farklı bir İngilizce anahtar kelime dene veya kendi .nes dosyanı yükle.';
+
+        this.renderNesCards();
+
+        const hasMore = pageCurrent < this.flibNesPageTotal && items.length > 0;
+        moreBtn.classList.toggle('hidden', !hasMore);
+        moreBtn.disabled = false;
+        moreBtn.textContent = 'Daha fazla yükle';
+        return;
+      }
+
+      // Flash mode (Internet Archive)
+      if (this.flibCategory === 'cached') {
+        const cachedList = await romCache.listMeta('flash');
+        this.flibItems = cachedList.map((c) => ({
+          id: c.hash,
+          title: c.name.replace(/\.swf$/i, '').replace(/[_-]+/g, ' '),
+          creator: `${(c.size / 1024).toFixed(0)} KB · Yerel Önbellek`,
+          year: '',
+          downloads: 0,
+          thumbUrl: '',
+          cachedHash: c.hash,
+          cachedSize: c.size,
+        }));
+        this.flibTotal = this.flibItems.length;
+        countEl.textContent = `${this.flibTotal} önbelleklenmiş Flash oyunu`;
+        statusEl.textContent =
+          this.flibTotal > 0
+            ? 'Önbellekteki oyunlar indirme olmadan anında açılır.'
+            : 'Henüz önbellekte Flash oyunu yok. Diğer sekmelerden bir oyun seç!';
+        this.renderFlashCards();
+        moreBtn.classList.add('hidden');
+        return;
+      }
+
+      const activeCat = FLASH_CATEGORIES.find((c) => c.id === this.flibCategory);
+      statusEl.textContent = this.flibQuery
+        ? `"${this.flibQuery}" aranıyor…`
+        : `${activeCat?.label ?? 'Flash Arşivi'} yükleniyor…`;
+
+      const { items, total } = await searchFlashArchive({
+        query: this.flibQuery,
+        categoryQuery: activeCat?.query ?? '',
+        sort: activeCat?.sort ?? 'downloads desc',
+        page: this.flibPage,
+        rows: 24,
+      });
+
+      this.flibTotal = total;
+      this.flibItems = append ? [...this.flibItems, ...items] : items;
+      countEl.textContent = `${total.toLocaleString('tr-TR')} Flash oyunu bulundu · Internet Archive`;
+      statusEl.textContent =
+        this.flibItems.length > 0
+          ? 'Oynamak için herhangi bir oyuna tıkla — otomatik indirilir ve arkadaşınla senkron başlar.'
+          : 'Sonuç bulunamadı. İngilizce oyun adıyla denemek (ör. "boxhead", "fireboy") daha çok sonuç verir.';
+
+      this.renderFlashCards();
+
+      const hasMore = this.flibItems.length < this.flibTotal && items.length > 0;
+      moreBtn.classList.toggle('hidden', !hasMore);
+      moreBtn.disabled = false;
+      moreBtn.textContent = 'Daha fazla yükle';
+    } catch (err: any) {
+      statusEl.textContent = `Arşiv bağlantı hatası: ${err?.message ?? err}`;
+      if (!append) {
+        $('flib-grid').innerHTML =
+          mode === 'nes'
+            ? '<div class="flib-empty">Homebrew Hub bağlantısı kurulamadı. İnternet bağlantını kontrol et veya kendi .nes dosyanı yükle.</div>'
+            : '<div class="flib-empty">Internet Archive bağlantısı kurulamadı. İnternet bağlantını kontrol et veya Önbellek sekmesine bak.</div>';
+      }
+      moreBtn.disabled = false;
+      moreBtn.textContent = 'Tekrar dene';
+    } finally {
+      this.flibBusy = false;
+    }
+  }
+
+  private renderNesCards(): void {
+    const grid = $('flib-grid');
+    grid.innerHTML = '';
+
+    if (this.flibNesItems.length === 0) {
+      grid.innerHTML = '<div class="flib-empty">Gösterilecek NES oyunu bulunamadı.</div>';
+      return;
+    }
+
+    for (const item of this.flibNesItems) {
+      const card = document.createElement('button');
+      card.type = 'button';
+      card.className = 'fcard';
+
+      const thumb = document.createElement('div');
+      thumb.className = 'fcard-thumb';
+
+      const fallback = document.createElement('div');
+      fallback.className = 'fcard-fallback';
+      fallback.innerHTML = `<svg class="i" style="width:28px;height:28px;color:var(--signal)" viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 12h4M9 10v4"/></svg><span>NES</span>`;
+
+      if (item.thumbUrl) {
+        const img = document.createElement('img');
+        img.src = item.thumbUrl;
+        img.alt = item.title;
+        img.loading = 'lazy';
+        img.style.imageRendering = 'pixelated';
+        img.onerror = () => {
+          img.remove();
+          thumb.appendChild(fallback);
+        };
+        thumb.appendChild(img);
+      } else {
+        thumb.appendChild(fallback);
+      }
+
+      const badge = document.createElement('span');
+      badge.className = 'fcard-badge' + (item.cachedHash ? ' cached' : '');
+      badge.textContent = item.cachedHash ? 'ÖNBELLEK' : 'NES';
+      thumb.appendChild(badge);
+
+      if (!item.cachedHash && item.tags.length > 0) {
+        const tagEl = document.createElement('span');
+        tagEl.className = 'fcard-dl';
+        tagEl.textContent = item.tags[0];
+        thumb.appendChild(tagEl);
+      }
+
+      const veil = document.createElement('div');
+      veil.className = 'fcard-play-veil';
+      veil.innerHTML = '<span class="fcard-play-pill">▶ OYNAT</span>';
+      thumb.appendChild(veil);
+
+      const info = document.createElement('div');
+      info.className = 'fcard-info';
+      const titleEl = document.createElement('div');
+      titleEl.className = 'fcard-title';
+      titleEl.textContent = item.title;
+      const metaEl = document.createElement('div');
+      metaEl.className = 'fcard-meta';
+      const parts = [item.developer, item.year].filter(Boolean);
+      metaEl.textContent = parts.length > 0 ? parts.join(' · ') : item.id;
+      info.append(titleEl, metaEl);
+
+      card.append(thumb, info);
+      card.addEventListener('click', () => void this.launchNesArchiveItem(item, card, thumb));
+      grid.appendChild(card);
+    }
+  }
+
+  private async launchNesArchiveItem(
+    item: NesArchiveItem,
+    card: HTMLButtonElement,
+    thumb: HTMLDivElement
+  ): Promise<void> {
+    const statusEl = $('flib-status');
+
+    if (item.cachedHash) {
+      const cached = await romCache.get(item.cachedHash);
+      if (cached) {
+        this.flashLibDialog.close();
+        this.roomSignaler.updateActiveGame(cached.name, cached.consoleType);
+        await this.selectAndSyncRom(cached);
+        return;
+      }
+    }
+
+    card.classList.add('loading');
+    const prog = document.createElement('div');
+    prog.className = 'fcard-prog';
+    prog.innerHTML = `<span class="fcard-prog-txt">İndiriliyor %0</span><div class="fcard-prog-bar"><div class="fcard-prog-fill"></div></div>`;
+    thumb.appendChild(prog);
+    const txtEl = prog.querySelector('.fcard-prog-txt') as HTMLElement;
+    const fillEl = prog.querySelector('.fcard-prog-fill') as HTMLElement;
+
+    try {
+      statusEl.textContent = `"${item.title}" Homebrew Hub üzerinden indiriliyor…`;
+      const romBytes = await downloadNesRom(item.downloadUrl, (pct) => {
+        txtEl.textContent = `İndiriliyor %${pct}`;
+        fillEl.style.width = `${Math.max(10, pct)}%`;
+      });
+
+      txtEl.textContent = 'Hazırlanıyor…';
+      const sha256 = await computeSha256Hex(romBytes);
+      const safeName = `${item.title.replace(/[\\/:*?"<>|]+/g, '').trim() || item.id}.nes`;
+      const rom: RomInfo = {
+        name: safeName,
+        size: romBytes.byteLength,
+        hash: sha256,
+        consoleType: 'nes',
+        data: romBytes,
+        archiveSource: {
+          kind: 'nes-hh',
+          id: item.id,
+          fileName: item.fileName,
+          size: romBytes.byteLength,
+          title: item.title,
+          downloadUrl: item.downloadUrl,
+        },
+      };
+
+      void romCache.put(rom);
+      this.flashLibDialog.close();
+      this.roomSignaler.updateActiveGame(rom.name, rom.consoleType);
+      await this.selectAndSyncRom(rom);
+    } catch (err: any) {
+      statusEl.textContent = `"${item.title}" açılamadı: ${err?.message ?? err}`;
+      prog.remove();
+      card.classList.remove('loading');
+    }
+  }
+
+  private renderFlashCards(): void {
+    const grid = $('flib-grid');
+    grid.innerHTML = '';
+
+    if (this.flibItems.length === 0) {
+      grid.innerHTML = '<div class="flib-empty">Gösterilecek Flash oyunu bulunamadı.</div>';
+      return;
+    }
+
+    for (const item of this.flibItems) {
+      const card = document.createElement('button');
+      card.type = 'button';
+      card.className = 'fcard';
+
+      const thumb = document.createElement('div');
+      thumb.className = 'fcard-thumb';
+
+      const fallback = document.createElement('div');
+      fallback.className = 'fcard-fallback';
+      fallback.innerHTML = `<svg class="i" style="width:28px;height:28px;color:var(--signal)" viewBox="0 0 24 24"><path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z"/></svg><span>SWF</span>`;
+
+      if (item.thumbUrl) {
+        const img = document.createElement('img');
+        img.src = item.thumbUrl;
+        img.alt = item.title;
+        img.loading = 'lazy';
+        img.onerror = () => {
+          img.remove();
+          thumb.appendChild(fallback);
+        };
+        thumb.appendChild(img);
+      } else {
+        thumb.appendChild(fallback);
+      }
+
+      const badge = document.createElement('span');
+      badge.className = 'fcard-badge' + (item.cachedHash ? ' cached' : '');
+      badge.textContent = item.cachedHash ? 'ÖNBELLEK' : 'SWF';
+      thumb.appendChild(badge);
+
+      if (!item.cachedHash && item.downloads > 0) {
+        const dl = document.createElement('span');
+        dl.className = 'fcard-dl';
+        dl.textContent = `↓ ${formatDownloadCount(item.downloads)}`;
+        thumb.appendChild(dl);
+      }
+
+      const veil = document.createElement('div');
+      veil.className = 'fcard-play-veil';
+      veil.innerHTML = '<span class="fcard-play-pill">▶ OYNAT</span>';
+      thumb.appendChild(veil);
+
+      const info = document.createElement('div');
+      info.className = 'fcard-info';
+      const titleEl = document.createElement('div');
+      titleEl.className = 'fcard-title';
+      titleEl.textContent = item.title;
+      const metaEl = document.createElement('div');
+      metaEl.className = 'fcard-meta';
+      const parts = [item.creator, item.year].filter(Boolean);
+      metaEl.textContent = parts.length > 0 ? parts.join(' · ') : item.id;
+      info.append(titleEl, metaEl);
+
+      card.append(thumb, info);
+      card.addEventListener('click', () => void this.launchFlashArchiveItem(item, card, thumb));
+      grid.appendChild(card);
+    }
+  }
+
+  private async launchFlashArchiveItem(
+    item: FlashArchiveItem,
+    card: HTMLButtonElement,
+    thumb: HTMLDivElement
+  ): Promise<void> {
+    const statusEl = $('flib-status');
+
+    // Fast path: load straight from local IndexedDB cache
+    if (item.cachedHash) {
+      const cached = await romCache.get(item.cachedHash);
+      if (cached) {
+        this.flashLibDialog.close();
+        this.roomSignaler.updateActiveGame(cached.name, cached.consoleType);
+        await this.selectAndSyncRom(cached);
+        return;
+      }
+    }
+
+    card.classList.add('loading');
+    const prog = document.createElement('div');
+    prog.className = 'fcard-prog';
+    prog.innerHTML = `<span class="fcard-prog-txt">SWF bulunuyor…</span><div class="fcard-prog-bar"><div class="fcard-prog-fill"></div></div>`;
+    thumb.appendChild(prog);
+    const txtEl = prog.querySelector('.fcard-prog-txt') as HTMLElement;
+    const fillEl = prog.querySelector('.fcard-prog-fill') as HTMLElement;
+
+    try {
+      statusEl.textContent = `"${item.title}" için SWF dosyası aranıyor…`;
+      const { fileName, size } = await resolvePrimarySwfFile(item.id);
+
+      txtEl.textContent = 'İndiriliyor %0';
+      statusEl.textContent = `"${item.title}" indiriliyor (${(size / 1024).toFixed(0)} KB)…`;
+
+      const swfBytes = await downloadFlashSwf(item.id, fileName, size, (pct) => {
+        txtEl.textContent = `İndiriliyor %${pct}`;
+        fillEl.style.width = `${Math.max(8, pct)}%`;
+      });
+
+      txtEl.textContent = 'Hazırlanıyor…';
+      const sha256 = await computeSha256Hex(swfBytes);
+      const safeName = `${item.title.replace(/[\\/:*?"<>|]+/g, '').trim() || item.id}.swf`;
+      const rom: RomInfo = {
+        name: safeName,
+        size: swfBytes.byteLength,
+        hash: sha256,
+        consoleType: 'flash',
+        data: swfBytes,
+        archiveSource: {
+          kind: 'flash-ia',
+          id: item.id,
+          fileName,
+          size: swfBytes.byteLength,
+          title: item.title,
+        },
+      };
+
+      void romCache.put(rom);
+      this.flashLibDialog.close();
+      this.roomSignaler.updateActiveGame(rom.name, rom.consoleType);
+      await this.selectAndSyncRom(rom);
+    } catch (err: any) {
+      statusEl.textContent = `"${item.title}" açılamadı: ${err?.message ?? err}`;
+      prog.remove();
+      card.classList.remove('loading');
+    }
+  }
+
+  private bindThemeControls(): void {
+    const fileInput = $<HTMLInputElement>('theme-file-input');
+    const statusEl = $('theme-status');
+
+    $('btn-import-theme').addEventListener('click', () => fileInput.click());
+    fileInput.addEventListener('change', async () => {
+      const file = fileInput.files?.[0];
+      fileInput.value = '';
+      if (!file) return;
+      const text = await file.text();
+      const res = parseAndInstallCustomTheme(file.name, text);
+      if (!res.ok || !res.theme) {
+        statusEl.textContent = res.error || 'Tema yüklenemedi.';
+        return;
+      }
+      this.settings.theme = res.theme.id;
+      saveSettings(this.settings);
+      applyTheme(res.theme.id);
+      this.populateThemeSelect();
+      statusEl.textContent = `"${res.theme.name}" yüklendi ve uygulandı!`;
+    });
+
+    $('btn-export-theme-tpl').addEventListener('click', () => {
+      const json = buildThemeTemplateJson();
+      const blob = new Blob([json], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'my-retro-skin.theme.json';
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      statusEl.textContent = 'Tema şablonu indirildi (en fazla 64 KB saf CSS/JSON).';
+    });
+
+    $('btn-delete-theme').addEventListener('click', () => {
+      if (!this.settings.theme.startsWith('custom-')) return;
+      removeCustomTheme(this.settings.theme);
+      this.settings.theme = 'classic';
+      saveSettings(this.settings);
+      applyTheme('classic');
+      this.populateThemeSelect();
+      statusEl.textContent = 'Özel tema silindi, Classic temaya dönüldü.';
+    });
+  }
+
+  private populateThemeSelect(): void {
+    const sel = $<HTMLSelectElement>('s-theme');
+    sel.innerHTML = '';
+    for (const t of listAllThemes()) {
+      sel.add(new Option(t.name, t.id));
+    }
+    sel.value = this.settings.theme;
+    $('btn-delete-theme').classList.toggle('hidden', !this.settings.theme.startsWith('custom-'));
+  }
+
+  private togglePause(): void {
+    if (!this.engine) return;
+    this.setPaused(!this.engine.isPaused(), true);
+  }
+
+  private setPaused(paused: boolean, broadcast: boolean): void {
+    this.engine?.setPaused(paused);
+    this.screen.classList.toggle('paused', paused);
+    if (broadcast && this.connected) {
+      this.transport.sendControl({ type: 'PAUSE_TOGGLE', payload: { paused } });
+    }
+  }
+
+  private fpsNote(): string {
+    const c = this.core as any;
+    if (!c || typeof c.targetFps !== 'number') return '';
+    const info = c.timingInfo;
+    const fps = Math.round(c.targetFps * 100) / 100;
+    return info ? ` · ${info.region} ${fps} fps (${info.source})` : ` · ${fps} fps`;
+  }
+
+  private applyDisplay(): void {
+    const s = this.settings;
+    this.screen.classList.toggle('crt', s.scanlines);
+    this.screen.style.setProperty('--scan', String((s.scanlineStrength / 100) * 0.6));
+    this.screen.classList.toggle('smooth', s.smoothing);
+    this.screen.classList.toggle('stretch', s.aspect === 'stretch');
+    const webAuto = (this.consoleType === 'web' || this.consoleType === 'flash') && s.aspect !== 'stretch';
+    const ar = webAuto ? this.webAspect : s.aspect === 'native' && this.consoleType === 'nes' ? 256 / 240 : 4 / 3;
+    this.screen.classList.toggle('auto-ar', webAuto);
+    this.screen.style.setProperty('--screen-ar', String(ar));
+    this.screen.style.setProperty('--ar-num', String(ar));
+    $('readout').classList.toggle('hidden', !s.showStats);
+    $('vpad').classList.toggle('hidden', !s.showPad);
+  }
+
+  private bindVirtualPad(): void {
+    document.querySelectorAll<HTMLButtonElement>('.vb').forEach((btn) => {
+      const bit = Number(btn.dataset.bit || 0);
+      const down = (e: Event) => {
+        e.preventDefault();
+        btn.classList.add('pressed');
+        this.input.setVirtualButton(bit, true);
+      };
+      const up = (e: Event) => {
+        e.preventDefault();
+        btn.classList.remove('pressed');
+        this.input.setVirtualButton(bit, false);
+      };
+      btn.addEventListener('pointerdown', down);
+      btn.addEventListener('pointerup', up);
+      btn.addEventListener('pointerleave', up);
+      btn.addEventListener('pointercancel', up);
+    });
+  }
+
+  // =====================================================================
+  // Ayarlar
+  // =====================================================================
+
+  private bindSettingsDialog(): void {
+    $('btn-settings').addEventListener('click', () => this.openSettings());
+    $('btn-open-controls').addEventListener('click', () => this.openSettings('keys'));
+    $('btn-close-settings').addEventListener('click', () => this.dialog.close());
+
+    this.dialog.addEventListener('click', (e) => {
+      if (e.target === this.dialog) this.dialog.close();
+    });
+    this.dialog.addEventListener('close', () => {
+      this.stopListening();
+      this.stopPadTest();
+    });
+
+    this.dialog.querySelectorAll<HTMLButtonElement>('[data-tab]').forEach((tab) => {
+      tab.addEventListener('click', () => this.showTab(tab.dataset.tab!));
+    });
+
+    $('btn-audio-test').addEventListener('click', () => this.playTestTone());
+    $('btn-resync').addEventListener('click', () => void this.resync());
+    $('btn-reset-keys').addEventListener('click', () => {
+      this.input.resetKeys();
+      this.renderBindings();
+      this.renderKeyLegend();
+    });
+    $('btn-reset-pad').addEventListener('click', () => {
+      this.input.resetPad();
+      this.renderBindings();
+    });
+
+    document.addEventListener(
+      'mousedown',
+      (e) => {
+        if (this.listeningSlot && !this.listeningSlot.contains(e.target as Node)) {
+          this.stopListening();
+          this.renderBindings();
+        }
+      },
+      true
+    );
+  }
+
+  private openSettings(tab?: string): void {
+    this.populateThemeSelect();
+    this.populatePadSelect();
+    this.syncSettingInputs();
+    if (tab) this.showTab(tab);
+    if (!this.dialog.open) this.dialog.showModal();
+    this.startPadTest();
+  }
+
+  private showTab(name: string): void {
+    this.stopListening();
+    this.dialog.querySelectorAll<HTMLElement>('[data-tab]').forEach((t) =>
+      t.classList.toggle('active', t.dataset.tab === name)
+    );
+    this.dialog.querySelectorAll<HTMLElement>('[data-panel]').forEach((p) =>
+      p.classList.toggle('active', p.dataset.panel === name)
+    );
+  }
+
+  private bindSettingInputs(): void {
+    document.querySelectorAll<HTMLInputElement | HTMLSelectElement>('[data-setting]').forEach((el) => {
+      const key = el.dataset.setting as keyof AppSettings;
+      const isLive = el instanceof HTMLInputElement && (el.type === 'range' || el.type === 'text');
+      el.addEventListener(isLive ? 'input' : 'change', () => {
+        let value: unknown;
+        if (el instanceof HTMLInputElement && el.type === 'checkbox') value = el.checked;
+        else if (el instanceof HTMLInputElement && el.type === 'range') value = Number(el.value);
+        else if (el.dataset.type === 'number') value = Number(el.value);
+        else value = el.value;
+
+        (this.settings as unknown as Record<string, unknown>)[key] = value;
+        saveSettings(this.settings);
+        this.onSettingChanged(key);
+        this.refreshOutputs();
+      });
+    });
+    this.syncSettingInputs();
+  }
+
+  private syncSettingInputs(): void {
+    const s = this.settings as unknown as Record<string, unknown>;
+    document.querySelectorAll<HTMLInputElement | HTMLSelectElement>('[data-setting]').forEach((el) => {
+      const value = s[el.dataset.setting!];
+      if (el instanceof HTMLInputElement && el.type === 'checkbox') el.checked = Boolean(value);
+      else if (value !== undefined) el.value = String(value);
+    });
+    if (this.consoleType !== 'nes') $<HTMLSelectElement>('s-netcode').value = 'lockstep';
+    this.refreshOutputs();
+  }
+
+  private refreshOutputs(): void {
+    const s = this.settings;
+    const text: Record<string, string> = {
+      volume: s.muted ? 'kapalı' : `%${s.volume}`,
+      scanlineStrength: `%${s.scanlineStrength}`,
+      deadzone: `%${s.deadzone}`,
+      frameDelay: `${s.frameDelay} kare · ${Math.round(s.frameDelay * 16.67)} ms`,
+    };
+    document.querySelectorAll<HTMLElement>('[data-out]').forEach((el) => {
+      el.textContent = text[el.dataset.out!] ?? '';
+    });
+  }
+
+  private onSettingChanged(key: keyof AppSettings): void {
+    const s = this.settings;
+    switch (key) {
+      case 'theme':
+        applyTheme(s.theme);
+        $('btn-delete-theme').classList.toggle('hidden', !s.theme.startsWith('custom-'));
+        break;
+      case 'volume':
+      case 'muted':
+        this.core?.setVolume?.(this.effectiveVolume());
+        this.remoteVideo.volume = this.effectiveVolume();
+        this.remoteVideo.muted = s.muted;
+        break;
+      case 'scanlines':
+      case 'scanlineStrength':
+      case 'smoothing':
+      case 'aspect':
+      case 'showStats':
+      case 'showPad':
+        this.applyDisplay();
+        break;
+      case 'mouseSteer':
+      case 'deadzone':
+      case 'padIndex':
+      case 'analogAsDpad':
+        this.applyInputSettings();
+        break;
+      case 'webKeyLayout':
+        if (this.core instanceof WebGameCore) {
+          this.core.setKeyLayout(s.webKeyLayout);
+        }
+        this.renderKeyLegend();
+        break;
+      case 'netcode':
+        this.engine?.setNetcodeMode(s.netcode);
+        this.transport.sendControl({ type: 'CHANGE_NETCODE', payload: { mode: s.netcode } });
+        break;
+      case 'frameDelay':
+        this.engine?.setFrameDelay(s.frameDelay);
+        this.transport.sendControl({ type: 'SET_FRAME_DELAY', payload: { delay: s.frameDelay } });
+        break;
+      case 'autoDelay':
+        this.engine?.setAutoDelay(s.autoDelay);
+        break;
+      case 'bypassServerDirectP2P':
+      case 'serverUrl':
+      case 'privacyMode':
+        void this.applyNetworkMode(key === 'bypassServerDirectP2P');
+        break;
+      case 'nick':
+        if (this.connected) {
+          this.transport.sendControl({
+            type: 'HELLO',
+            payload: {
+              nick: s.nick,
+              fakeIp: this.localFakeIp,
+              romHash: this.currentRom?.hash ?? '',
+            },
+          });
+        }
+        break;
+    }
+  }
+
+  private applyInputSettings(): void {
+    this.input.mouseSteerEnabled = this.settings.mouseSteer;
+    this.input.configurePad({
+      deadzone: this.settings.deadzone / 100,
+      padIndex: this.settings.padIndex,
+      analogAsDpad: this.settings.analogAsDpad,
+    });
+  }
+
+  private playTestTone(): void {
+    const vol = this.effectiveVolume();
+    const ctx = new AudioContext();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'square';
+    osc.frequency.setValueAtTime(660, ctx.currentTime);
+    osc.frequency.setValueAtTime(990, ctx.currentTime + 0.1);
+    gain.gain.value = 0.12 * vol;
+    osc.connect(gain).connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.22);
+    osc.onended = () => void ctx.close();
+  }
+
+  // ---------- Tuş atama tabloları ----------
+
+  private renderBindings(): void {
+    const keyBody = $('key-binds');
+    keyBody.innerHTML = '';
+    for (const btn of BUTTONS) {
+      const codes = this.input.getCodesForButton(btn.bit);
+      const tr = document.createElement('tr');
+      const name = document.createElement('td');
+      name.textContent = btn.label;
+      const cell = document.createElement('td');
+      for (let i = 0; i < 2; i++) {
+        cell.appendChild(this.makeKeySlot(btn.bit, codes[i]));
+      }
+      tr.append(name, cell);
+      keyBody.appendChild(tr);
+    }
+
+    const padBody = $('pad-binds');
+    padBody.innerHTML = '';
+    for (const btn of BUTTONS) {
+      const idx = this.input.getPadButtonForBit(btn.bit);
+      const tr = document.createElement('tr');
+      const name = document.createElement('td');
+      name.textContent = btn.label;
+      const cell = document.createElement('td');
+      const slot = document.createElement('button');
+      slot.type = 'button';
+      slot.className = 'bind-slot' + (idx === undefined ? ' empty' : '');
+      slot.textContent = idx === undefined ? '—' : PAD_BUTTON_NAMES[idx] ?? `Tuş ${idx}`;
+      slot.addEventListener('click', () => this.startPadListen(slot, btn.bit));
+      cell.appendChild(slot);
+      tr.append(name, cell);
+      padBody.appendChild(tr);
+    }
+  }
+
+  private makeKeySlot(bit: number, code: string | undefined): HTMLButtonElement {
+    const slot = document.createElement('button');
+    slot.type = 'button';
+    slot.className = 'bind-slot' + (code ? '' : ' empty');
+    slot.textContent = code ? formatCodeLabel(code) : 'boş';
+
+    slot.addEventListener('click', () => {
+      if (this.suppressSlotClick) {
+        this.suppressSlotClick = false;
+        return;
+      }
+      this.stopListening();
+      this.listeningSlot = slot;
+      slot.classList.add('listening');
+      slot.textContent = 'tuşa bas';
+      this.input.listenForNextKey((newCode) => {
+        this.listeningSlot = null;
+        if (newCode) this.input.rebindKey(bit, code, newCode);
+        this.renderBindings();
+        this.renderKeyLegend();
+      });
+    });
+
+    slot.addEventListener('mousedown', (e) => {
+      if (this.listeningSlot !== slot) return;
+      e.preventDefault();
+      this.suppressSlotClick = e.button === 0;
+      this.input.cancelListen();
+      this.listeningSlot = null;
+      this.input.rebindKey(bit, code, `Mouse${e.button}`);
+      this.renderBindings();
+      this.renderKeyLegend();
+    });
+    slot.addEventListener('contextmenu', (e) => e.preventDefault());
+    return slot;
+  }
+
+  private startPadListen(slot: HTMLButtonElement, bit: number): void {
+    this.stopListening();
+    if (this.input.getConnectedPads().length === 0) {
+      slot.textContent = 'kol bulunamadı';
+      setTimeout(() => this.renderBindings(), 1400);
+      return;
+    }
+    this.listeningSlot = slot;
+    slot.classList.add('listening');
+    slot.textContent = 'kolda bas';
+    this.input.listenForPadButton((index) => {
+      this.listeningSlot = null;
+      if (index !== null) this.input.bindPadButton(index, bit);
+      this.renderBindings();
+    });
+  }
+
+  private stopListening(): void {
+    if (this.listeningSlot) {
+      this.input.cancelListen();
+      this.listeningSlot = null;
+    }
+  }
+
+  private renderKeyLegend(): void {
+    const kbd = (labels: string[]) => labels.map((l) => `<kbd>${l}</kbd>`).join('');
+    if (this.consoleType === 'web' || this.consoleType === 'flash') {
+      const p1First = this.settings.webKeyLayout !== 'auto-p1-arrows';
+      const rows: [string, string[]][] = [
+        ['1. Oyuncu (Yön)', p1First ? ['W', 'A', 'S', 'D'] : ['↑', '←', '↓', '→']],
+        ['1. Oyuncu (Eylem)', p1First ? ['Boşluk', 'F', 'G'] : ['Enter', 'K', 'L']],
+        ['2. Oyuncu (Yön)', p1First ? ['↑', '←', '↓', '→'] : ['W', 'A', 'S', 'D']],
+        ['2. Oyuncu (Eylem)', p1First ? ['Enter', 'K', 'L'] : ['Boşluk', 'F', 'G']],
+        ['Fare & Arayüz', ['Tek yetkili (Host devredebilir)']],
+      ];
+      $('key-legend').innerHTML = rows.map(([k, v]) => `<dt>${k}</dt><dd>${kbd(v)}</dd>`).join('');
+      return;
+    }
+
+    const first = (bit: number) => {
+      const codes = this.input.getCodesForButton(bit).filter((c) => !c.startsWith('Mouse'));
+      return codes[0] ? formatCodeLabel(codes[0]) : '—';
+    };
+    const rows: [string, string[]][] = [
+      ['Yön', [first(RETRO_BUTTON.UP), first(RETRO_BUTTON.LEFT), first(RETRO_BUTTON.DOWN), first(RETRO_BUTTON.RIGHT)]],
+      ['A / B', [first(RETRO_BUTTON.A), first(RETRO_BUTTON.B)]],
+      ['X / Y', [first(RETRO_BUTTON.X), first(RETRO_BUTTON.Y)]],
+      ['L1 / R1', [first(RETRO_BUTTON.L1), first(RETRO_BUTTON.R1)]],
+      ['Start / Select', [first(RETRO_BUTTON.START), first(RETRO_BUTTON.SELECT)]],
+      ['Fare', ['Sol tık', 'Sağ tık']],
+    ];
+    $('key-legend').innerHTML = rows.map(([k, v]) => `<dt>${k}</dt><dd>${kbd(v)}</dd>`).join('');
+  }
+
+  private populatePadSelect(): void {
+    const sel = $<HTMLSelectElement>('s-padindex');
+    const pads = this.input.getConnectedPads();
+    sel.innerHTML = '';
+    sel.add(new Option('Bağlı olan tüm kollar', '-1'));
+    for (const p of pads) {
+      sel.add(new Option(`${p.index + 1}. ${p.id.split('(')[0].trim()}`, String(p.index)));
+    }
+    if (this.settings.padIndex >= 0 && !pads.some((p) => p.index === this.settings.padIndex)) {
+      sel.add(new Option(`${this.settings.padIndex + 1}. kol (bağlı değil)`, String(this.settings.padIndex)));
+    }
+    sel.value = String(this.settings.padIndex);
+  }
+
+  private startPadTest(): void {
+    const host = $('pad-test');
+    host.innerHTML = BUTTONS.map((b) => `<span class="chip" data-bit="${b.bit}">${b.short}</span>`).join('');
+    const chips = Array.from(host.querySelectorAll<HTMLElement>('.chip'));
+    const loop = () => {
+      if (!this.dialog.open) return;
+      const mask = this.input.samplePhysicalGamepadMask();
+      for (const chip of chips) chip.classList.toggle('on', (mask & Number(chip.dataset.bit)) !== 0);
+      this.padTestRaf = requestAnimationFrame(loop);
+    };
+    this.stopPadTest();
+    this.padTestRaf = requestAnimationFrame(loop);
+  }
+
+  private stopPadTest(): void {
+    if (this.padTestRaf !== null) cancelAnimationFrame(this.padTestRaf);
+    this.padTestRaf = null;
+  }
+
+  private watchGamepads(): void {
+    const update = () => {
+      const pads = this.input.getConnectedPads();
+      const led = $('pad-led');
+      const label = $('pad-text');
+      if (pads.length > 0) {
+        led.className = 'led on';
+        label.textContent = pads[0].id.split('(')[0].trim().toLowerCase().slice(0, 30) || 'kol bağlı';
+      } else {
+        led.className = 'led';
+        label.textContent = this.settings.mouseSteer ? 'klavye + fare (yön)' : 'klavye + fare';
+      }
+      if (this.dialog.open) this.populatePadSelect();
+    };
+    window.addEventListener('gamepadconnected', update);
+    window.addEventListener('gamepaddisconnected', update);
+    window.setInterval(update, 1500);
+    update();
+  }
+
+  private setStatus(text: string, tone: Tone = 'info'): void {
+    const el = $('signal-status');
+    el.textContent = text;
+    el.className = 'status-line' + (tone === 'info' ? '' : ` ${tone}`);
+  }
+
+  private setConnLed(state: '' | 'on' | 'wait' | 'err', text: string): void {
+    $('conn-led').className = 'led' + (state ? ` ${state}` : '');
+    $('conn-text').textContent = text;
+  }
+
+  private renderStats(stats: NetplayStats): void {
+    const set = (id: string, text: string, tone = '') => {
+      const el = $(id);
+      el.textContent = text;
+      el.className = tone;
+    };
+
+    if (stats.connected) {
+      const pingTone = stats.pingMs < 60 ? 'good' : stats.pingMs < 120 ? 'warn' : 'bad';
+      set('ro-ping', `${stats.pingMs} ms`, pingTone);
+      set('ro-jitter', `${stats.jitterMs} ms`);
+      const kb = ((stats.bytesSentPerSec + stats.bytesRecvPerSec) / 1024).toFixed(1);
+      set('ro-traffic', `${kb} KB/s`);
+      if (stats.syncStatus === 'desynced') set('ro-sync', 'kaydı', 'bad');
+      else if (stats.syncStatus === 'resyncing') set('ro-sync', 'eşitleniyor', 'warn');
+      else set('ro-sync', stats.lastVerifiedFrame > 0 ? 'tamam' : 'bekliyor', stats.lastVerifiedFrame > 0 ? 'good' : '');
+    } else {
+      set('ro-ping', '—');
+      set('ro-jitter', '—');
+      set('ro-traffic', '—');
+      set('ro-sync', 'tek kişilik');
+    }
+    set('ro-fps', String(stats.fps), stats.fps < 55 ? 'warn' : '');
+    set('ro-frame', String(stats.currentFrame));
+    set('ro-delay', `${stats.frameDelay}f`);
+    set('ro-rollback', stats.rollbackCount > 0 ? `${stats.rollbackCount} · son ${stats.lastRollbackDepth}f` : '0');
+  }
+}
+
+window.addEventListener('DOMContentLoaded', () => {
+  new Mrtcade();
+});

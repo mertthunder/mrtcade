@@ -1,0 +1,8 @@
+{
+  "id": "bios95",
+  "name": "PS1 BIOS '95",
+  "author": "mrtcade community",
+  "version": "1.0.0",
+  "description": "1995 SCPH-1000 Memory Card & CD Player mavi ızgara BIOS teması.",
+  "css": ":root[data-theme=\"custom\"] {\n  --ink: #0f1c4d;\n  --panel: #162663;\n  --panel-2: #1f3480;\n  --line: #3b58b8;\n  --line-2: #5b7be6;\n  --paper: #eef4ff;\n  --mute: #a9c2ff;\n  --dim: #7392e0;\n  --signal: #f7d547;\n  --signal-ink: #0c1642;\n  --phos: #7ef7b4;\n  --warn: #fcd34d;\n  --bad: #f87171;\n}\n:root[data-theme=\"custom\"] body {\n  background-image: linear-gradient(rgba(255,255,255,0.05) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,0.05) 1px, transparent 1px);\n  background-size: 26px 26px;\n}\n:root[data-theme=\"custom\"] .bar {\n  background: rgba(12, 22, 66, 0.92);\n}\n:root[data-theme=\"custom\"] .tv {\n  background: linear-gradient(180deg, #1d3178, #122056);\n  border-color: #6e8be8;\n}\n"
+}
