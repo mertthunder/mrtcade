@@ -2268,3 +2268,22 @@ dialog.onboarding::backdrop {
 .screen.filter-gb-lcd canvas {
   filter: sepia(1) hue-rotate(48deg) saturate(1.6) contrast(1.1) brightness(0.92);
 }
+
+.update-pill {
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid var(--signal);
+  background: var(--signal);
+  color: var(--signal-ink, #1a0b03);
+  font: 700 11.5px/1 var(--mono);
+  cursor: pointer;
+  animation: updPulse 1.8s ease-in-out infinite;
+}
+.update-pill.hidden {
+  display: none;
+}
+@keyframes updPulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(255, 106, 43, 0.55); }
+  50% { box-shadow: 0 0 0 6px rgba(255, 106, 43, 0); }
+}

@@ -41,15 +41,14 @@
           <span id="conn-text" data-i18n="connOffline">çevrimdışı</span>
         </div>
 
+        <button id="btn-update-pill" class="update-pill hidden" type="button" data-i18n="updTopPill">
+          ⬇ Güncelle
+        </button>
+
         <button id="btn-profile-pill" class="profile-pill" type="button" data-i18n-title="profileTooltip">
           <span class="profile-dot"></span>
           <span id="top-nick-label">Oyuncu</span>
         </button>
-
-        <div class="lang-switch" role="group" aria-label="Language">
-          <button type="button" data-app-lang="tr" class="active">TR</button>
-          <button type="button" data-app-lang="en">EN</button>
-        </div>
 
         <button id="btn-settings" class="btn" type="button">
           <svg class="i" viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h4M12 17h8" /><circle cx="16" cy="7" r="2" /><circle cx="10" cy="17" r="2" /></svg>
@@ -303,11 +302,15 @@
         <p class="ob-lead" data-i18n="obLead">Canlı lobide arkadaşlarının seni tanıyabilmesi için bir kullanıcı adı ve dil seç.</p>
 
         <div class="ob-field">
-          <label data-i18n="obLangLbl">Dil / Language</label>
-          <div class="segmented" id="ob-lang-group">
-            <button type="button" data-ob-lang="tr" class="active">Türkçe</button>
-            <button type="button" data-ob-lang="en">English</button>
-          </div>
+          <label for="ob-lang" data-i18n="obLangLbl">Dil / Language</label>
+          <select id="ob-lang" class="text-input ob-input">
+            <option value="tr">Türkçe (TR)</option>
+            <option value="en">English (EN)</option>
+            <option value="de">Deutsch (DE)</option>
+            <option value="es">Español (ES)</option>
+            <option value="fr">Français (FR)</option>
+            <option value="ru">Русский (RU)</option>
+          </select>
         </div>
 
         <div class="ob-field">
@@ -438,6 +441,14 @@
                 <option value="safe" data-i18n="optLatSafe">Kararlı (2048)</option>
               </select>
               <span class="hint" data-i18n="hintAudioLat">Cızırtı ya da kesilme duyarsan büyüt. Oyun yeniden açılınca uygulanır.</span>
+            </div>
+            <div class="field">
+              <label for="s-audio-out" data-i18n="lblAudioOut">Ses çıkış cihazı</label>
+              <div style="display:flex;gap:8px;align-items:center;">
+                <select id="s-audio-out" data-setting="audioOutputId" style="flex:1;"></select>
+                <button id="btn-refresh-audio-out" class="btn btn-sm" type="button" data-i18n="btnRefreshAudioOut">Yenile</button>
+              </div>
+              <span class="hint" data-i18n="hintAudioOut">Kulaklık veya hoparlör arasında canlı geçiş yap (oyunu kapatmadan uygulanır).</span>
             </div>
             <div class="field">
               <span class="lbl" data-i18n="lblAudioTest">Hoparlör testi</span>
@@ -626,6 +637,10 @@
               <select id="s-lang" data-setting="lang">
                 <option value="tr">Türkçe (TR)</option>
                 <option value="en">English (EN)</option>
+                <option value="de">Deutsch (DE)</option>
+                <option value="es">Español (ES)</option>
+                <option value="fr">Français (FR)</option>
+                <option value="ru">Русский (RU)</option>
               </select>
               <span class="hint" data-i18n="hintLang">Arayüz dili anında değişir ve kaydedilir.</span>
             </div>

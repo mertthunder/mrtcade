@@ -18,8 +18,8 @@ using Microsoft.Win32;
 [assembly: AssemblyTitle("mrtcade")]
 [assembly: AssemblyDescription("mrtcade — Hibrit Retro & Tarayıcı Oyun İstasyonu")]
 [assembly: AssemblyProduct("mrtcade")]
-[assembly: AssemblyVersion("2.3.0.0")]
-[assembly: AssemblyFileVersion("2.3.0.0")]
+[assembly: AssemblyVersion("2.3.1.0")]
+[assembly: AssemblyFileVersion("2.3.1.0")]
 
 namespace MrtcadeHost
 {
@@ -419,7 +419,7 @@ namespace MrtcadeHost
             {
                 Thread updThread = new Thread(() =>
                 {
-                    Thread.Sleep(2000);
+                    Thread.Sleep(400);
                     if (_running) RunUpdateCheckAndStage();
                 });
                 updThread.IsBackground = true;
@@ -1034,7 +1034,8 @@ namespace MrtcadeHost
 
             try
             {
-                ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072 | SecurityProtocolType.Tls12;
+                try { ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12 | (SecurityProtocolType)12288; }
+                catch { ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072 | SecurityProtocolType.Tls12; }
                 string baseUrl = ResolveUpdateServerBaseUrl();
                 string json;
                 using (TimeoutWebClient wc = new TimeoutWebClient(10000))

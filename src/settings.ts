@@ -1,5 +1,5 @@
 import type { NetcodeMode, NetworkPrivacyMode } from './types';
-import { AppLang, detectDefaultLang, SHARED_LANG_KEY } from './i18n';
+import { AppLang, detectDefaultLang, isAppLang, SHARED_LANG_KEY } from './i18n';
 
 export type WebKeyLayout = 'full-passthrough' | 'auto-p1-wasd' | 'auto-p1-arrows' | 'split-shared';
 export type NesCoreEngine = 'libretro' | 'jsnes';
@@ -55,6 +55,7 @@ export interface AppSettings {
   volume: number; // 0-100
   muted: boolean;
   audioLatency: 'low' | 'normal' | 'safe';
+  audioOutputId: string; // '' = system default speaker/headphones
   // Kontrol
   mouseSteer: boolean;
   pointerLock: boolean;
@@ -88,6 +89,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   volume: 70,
   muted: false,
   audioLatency: 'normal',
+  audioOutputId: '',
   scanlines: false,
   scanlineStrength: 40,
   videoFilter: 'none',
@@ -133,7 +135,7 @@ function normalizeSettings(raw: Partial<AppSettings>): AppSettings {
       ? raw.webKeyRemaps.filter((r) => r && typeof r.from === 'string' && typeof r.to === 'string')
       : [],
   };
-  if (merged.lang !== 'en' && merged.lang !== 'tr') {
+  if (!isAppLang(merged.lang)) {
     merged.lang = detectDefaultLang();
   }
   return merged;
@@ -150,7 +152,7 @@ export function loadSettings(): AppSettings {
     const sharedTheme = localStorage.getItem(SHARED_THEME_KEY);
     if (sharedTheme) merged.theme = sharedTheme;
     const sharedLang = localStorage.getItem(SHARED_LANG_KEY);
-    if (sharedLang === 'en' || sharedLang === 'tr') merged.lang = sharedLang;
+    if (isAppLang(sharedLang)) merged.lang = sharedLang;
   } catch {}
   return merged;
 }

@@ -2,6 +2,16 @@
 
 All notable changes to **mrtcade** are documented in this file.
 
+## [v2.3.1] — 2026-12-03
+
+### Added
+- **Live Audio Output Device Selector:** Switch between headphones and speakers live under **Settings → Audio** (`setSinkId` across WebAudio `AudioContext` cores + Remote Play `<video>` without restarting the game).
+- **6-Language Localization (TR / EN / DE / ES / FR / RU):** Added German, Spanish, French, and Russian across both the desktop client (inside **Settings → Profile** and first-launch setup) and the web portal.
+- **Topbar Update Pill (`⬇ Update`):** Persistent pulsing indicator in the app top bar whenever a SHA-256 verified update is ready to apply.
+
+### Fixed
+- **EXE Auto-Updater Launch Timing:** Fixed an early polling race where `pollStatus` could stop polling while the host updater thread was still in `idle` state, and accelerated background update checks on launch.
+
 ## [v2.3.0] — 2026-12-03
 
 ### Added

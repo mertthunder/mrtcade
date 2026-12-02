@@ -39,7 +39,7 @@ import {
   removeCustomTheme,
 } from './themes/theme-manager';
 import { codeToKeyDescriptor, formatCodeLabel, InputManager, PAD_BUTTON_NAMES } from './input/input-manager';
-import { AppLang, tr } from './i18n';
+import { AppLang, isAppLang, tr } from './i18n';
 import {
   ControlMessage,
   decodeInviteCode,
@@ -60,6 +60,32 @@ import {
 } from './settings';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string): T => document.getElementById(id) as T;
+
+// Global AudioContext tracker so switching Audio Output Device routes NES/SNES/GBA/PS1/Flash audio live!
+const trackedAudioContexts = new Set<AudioContext>();
+let activeAudioSinkId = '';
+
+(function installAudioContextSinkProxy() {
+  if (typeof window === 'undefined' || typeof window.AudioContext !== 'function') return;
+  const NativeAudioContext = window.AudioContext;
+  class TrackedAudioContext extends NativeAudioContext {
+    constructor(options?: AudioContextOptions) {
+      super(options);
+      trackedAudioContexts.add(this);
+      if (activeAudioSinkId && typeof (this as any).setSinkId === 'function') {
+        try {
+          void (this as any).setSinkId(activeAudioSinkId);
+        } catch {}
+      }
+      const origClose = this.close.bind(this);
+      this.close = () => {
+        trackedAudioContexts.delete(this);
+        return origClose();
+      };
+    }
+  }
+  (window as any).AudioContext = TrackedAudioContext;
+})();
 
 const BUTTONS: { label: string; i18nKey?: string; short: string; bit: number }[] = [
   { label: 'Yukarı', i18nKey: 'btnUp', short: '↑', bit: RETRO_BUTTON.UP },
@@ -269,6 +295,7 @@ class Mrtcade {
     this.bindCaptureControls();
     this.bindChat();
     this.bindSpectatorHostHooks();
+    this.bindAudioOutputDevices();
 
     this.populateThemeSelect();
     this.applyLanguage();
@@ -2580,6 +2607,7 @@ class Mrtcade {
   private openSettings(tab?: string): void {
     this.populateThemeSelect();
     this.populatePadSelect();
+    void this.populateAudioOutputSelect(false);
     this.syncSettingInputs();
     if (tab) this.showTab(tab);
     if (!this.dialog.open) this.dialog.showModal();
@@ -2656,6 +2684,9 @@ class Mrtcade {
         this.core?.setVolume?.(this.effectiveVolume());
         this.remoteVideo.volume = this.effectiveVolume();
         this.remoteVideo.muted = s.muted;
+        break;
+      case 'audioOutputId':
+        void this.applyAudioOutputDevice(s.audioOutputId);
         break;
       case 'scanlines':
       case 'scanlineStrength':
@@ -3326,6 +3357,78 @@ class Mrtcade {
   }
 
   // =====================================================================
+  // Ses Çıkış Cihazı Seçici (Canlı Kulaklık / Hoparlör Değiştirme)
+  // =====================================================================
+
+  private bindAudioOutputDevices(): void {
+    activeAudioSinkId = this.settings.audioOutputId || '';
+    void this.applyAudioOutputDevice(activeAudioSinkId);
+    void this.populateAudioOutputSelect(false);
+
+    $('btn-refresh-audio-out').addEventListener('click', () => void this.populateAudioOutputSelect(true));
+
+    try {
+      navigator.mediaDevices?.addEventListener?.('devicechange', () => {
+        void this.populateAudioOutputSelect(false);
+      });
+    } catch {}
+  }
+
+  private async populateAudioOutputSelect(requestLabels: boolean): Promise<void> {
+    const sel = $<HTMLSelectElement>('s-audio-out');
+    if (!sel) return;
+    const lang = this.settings.lang;
+    sel.innerHTML = '';
+    sel.add(new Option(tr(lang, 'optAudioDefault'), ''));
+
+    if (!navigator.mediaDevices || typeof navigator.mediaDevices.enumerateDevices !== 'function') {
+      sel.value = '';
+      return;
+    }
+
+    try {
+      let devices = await navigator.mediaDevices.enumerateDevices();
+      let outputs = devices.filter((d) => d.kind === 'audiooutput');
+      const hasLabels = outputs.some((d) => Boolean(d.label));
+      if (requestLabels && !hasLabels && typeof navigator.mediaDevices.getUserMedia === 'function') {
+        try {
+          const tmp = await navigator.mediaDevices.getUserMedia({ audio: true });
+          tmp.getTracks().forEach((t) => t.stop());
+          devices = await navigator.mediaDevices.enumerateDevices();
+          outputs = devices.filter((d) => d.kind === 'audiooutput');
+        } catch {}
+      }
+
+      let idx = 1;
+      for (const dev of outputs) {
+        if (!dev.deviceId || dev.deviceId === 'default' || dev.deviceId === 'communications') continue;
+        const label = dev.label || `${tr(lang, 'lblAudioOut')} #${idx++}`;
+        sel.add(new Option(label, dev.deviceId));
+      }
+    } catch {}
+
+    const target = this.settings.audioOutputId || '';
+    const exists = Array.from(sel.options).some((o) => o.value === target);
+    sel.value = exists ? target : '';
+  }
+
+  private async applyAudioOutputDevice(sinkId: string): Promise<void> {
+    activeAudioSinkId = sinkId || '';
+    try {
+      if (typeof (this.remoteVideo as any).setSinkId === 'function') {
+        await (this.remoteVideo as any).setSinkId(activeAudioSinkId);
+      }
+    } catch {}
+    for (const ctx of Array.from(trackedAudioContexts)) {
+      try {
+        if (ctx.state !== 'closed' && typeof (ctx as any).setSinkId === 'function') {
+          await (ctx as any).setSinkId(activeAudioSinkId);
+        }
+      } catch {}
+    }
+  }
+
+  // =====================================================================
   // EXE Otomatik Güncelleyici (SHA-256 Doğrulamalı)
   // =====================================================================
 
@@ -3338,6 +3441,7 @@ class Mrtcade {
     const checkBtn = $<HTMLButtonElement>('btn-check-update');
     const nowBtn = $<HTMLButtonElement>('btn-update-now');
     const laterBtn = $<HTMLButtonElement>('btn-update-later');
+    const topPill = $<HTMLButtonElement>('btn-update-pill');
     const statusEl = $('update-settings-status');
 
     const applyUpdateNow = async () => {
@@ -3348,10 +3452,12 @@ class Mrtcade {
         this.updateCountdownTimer = null;
       }
       const lang = this.settings.lang;
+      $('update-toast').classList.remove('hidden');
       $('update-toast-desc').textContent = tr(lang, 'updApplying');
       statusEl.textContent = tr(lang, 'updApplying');
       nowBtn.disabled = true;
       laterBtn.disabled = true;
+      topPill.disabled = true;
       try {
         const res = await fetch('/api/update/apply', { method: 'POST' });
         if (res.ok) {
@@ -3364,9 +3470,11 @@ class Mrtcade {
       this.updateApplying = false;
       nowBtn.disabled = false;
       laterBtn.disabled = false;
+      topPill.disabled = false;
     };
 
     nowBtn.addEventListener('click', () => void applyUpdateNow());
+    topPill.addEventListener('click', () => void applyUpdateNow());
     laterBtn.addEventListener('click', () => {
       this.updateDismissed = true;
       if (this.updateCountdownTimer !== null) {
@@ -3413,6 +3521,7 @@ class Mrtcade {
       }, 1000);
     };
 
+    let kickedIdleCheck = false;
     const pollStatus = async (showUpToDateToast = false) => {
       try {
         const res = await fetch('/api/update/status', { cache: 'no-store' });
@@ -3422,6 +3531,14 @@ class Mrtcade {
 
         if (st.localSha) {
           $('update-build-hash').textContent = `SHA-256: ${String(st.localSha).slice(0, 14)}…`;
+        }
+
+        if (st.state === 'idle') {
+          if (!kickedIdleCheck && this.settings.autoUpdate) {
+            kickedIdleCheck = true;
+            void fetch('/api/update/check', { method: 'POST' }).catch(() => {});
+          }
+          return;
         }
 
         if (st.state === 'checking') {
@@ -3436,6 +3553,10 @@ class Mrtcade {
         } else if (st.state === 'ready' && st.canApply) {
           statusEl.textContent = tr(lang, 'updTitle');
           nowBtn.classList.remove('hidden');
+          topPill.classList.remove('hidden');
+          if (st.remoteVersion) {
+            topPill.textContent = `${tr(lang, 'updTopPill')} v${st.remoteVersion}`;
+          }
           if (!this.updateDismissed) {
             $('update-toast').classList.remove('hidden');
             startCountdownIfIdle();
@@ -3449,12 +3570,18 @@ class Mrtcade {
           statusEl.textContent = st.error ? `${tr(lang, 'updErr')} (${st.error})` : tr(lang, 'updErr');
         }
 
-        if (st.state !== 'checking' && st.state !== 'downloading' && this.updatePollTimer !== null) {
+        if ((st.state === 'ready' || st.state === 'up-to-date' || st.state === 'error') && this.updatePollTimer !== null) {
           clearInterval(this.updatePollTimer);
           this.updatePollTimer = null;
           checkBtn.disabled = false;
         }
       } catch {}
+    };
+
+    const startPolling = (showUpToDateToast: boolean) => {
+      if (this.updatePollTimer !== null) clearInterval(this.updatePollTimer);
+      void pollStatus(showUpToDateToast);
+      this.updatePollTimer = window.setInterval(() => void pollStatus(showUpToDateToast), 1200);
     };
 
     checkBtn.addEventListener('click', async () => {
@@ -3464,22 +3591,18 @@ class Mrtcade {
       try {
         await fetch('/api/update/check', { method: 'POST' });
       } catch {}
-      if (this.updatePollTimer !== null) clearInterval(this.updatePollTimer);
-      this.updatePollTimer = window.setInterval(() => void pollStatus(true), 700);
-      void pollStatus(true);
+      startPolling(true);
     });
 
-    // Poll automatically on boot to pick up background check & stage from MrtcadeHost.cs
-    setTimeout(() => {
-      void pollStatus(false);
-      this.updatePollTimer = window.setInterval(() => void pollStatus(false), 1500);
-      setTimeout(() => {
-        if (this.updatePollTimer !== null) {
-          clearInterval(this.updatePollTimer);
-          this.updatePollTimer = null;
-        }
-      }, 25000);
-    }, 2600);
+    // Check promptly after boot (600ms) and keep polling until check settles!
+    setTimeout(() => startPolling(false), 600);
+    // Periodic check every 10 minutes during long sessions
+    window.setInterval(() => {
+      if (!this.settings.autoUpdate || this.updateApplying) return;
+      void fetch('/api/update/check', { method: 'POST' })
+        .then(() => startPolling(false))
+        .catch(() => {});
+    }, 600_000);
   }
 
   // =====================================================================
@@ -3521,17 +3644,6 @@ class Mrtcade {
   }
 
   private bindLanguageSwitch(): void {
-    document.querySelectorAll<HTMLButtonElement>('[data-app-lang]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const nextLang: AppLang = btn.dataset.appLang === 'en' ? 'en' : 'tr';
-        if (this.settings.lang === nextLang) return;
-        this.settings.lang = nextLang;
-        saveSettings(this.settings);
-        this.syncSettingInputs();
-        this.applyLanguage();
-      });
-    });
-
     $('btn-profile-pill').addEventListener('click', () => this.openSettings('profile'));
   }
 
@@ -3617,16 +3729,18 @@ class Mrtcade {
       updatePreview();
     });
 
-    this.onboardingDialog.querySelectorAll<HTMLButtonElement>('[data-ob-lang]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const nextLang: AppLang = btn.dataset.obLang === 'en' ? 'en' : 'tr';
-        this.settings.lang = nextLang;
+    const obLangSel = document.getElementById('ob-lang') as HTMLSelectElement | null;
+    if (obLangSel) {
+      obLangSel.value = this.settings.lang;
+      obLangSel.addEventListener('change', () => {
+        if (!isAppLang(obLangSel.value)) return;
+        this.settings.lang = obLangSel.value;
         saveSettings(this.settings);
         this.syncSettingInputs();
         this.applyLanguage();
         updatePreview();
       });
-    });
+    }
 
     this.onboardingDialog.querySelectorAll<HTMLButtonElement>('[data-ob-theme]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -3674,9 +3788,8 @@ class Mrtcade {
     nickInput.value = defNick;
     previewChip.textContent = `👤 ${defNick || (this.settings.lang === 'en' ? 'Player' : 'Oyuncu')} · ${this.localFakeIp || '10.64.x.y'}`;
 
-    this.onboardingDialog.querySelectorAll<HTMLElement>('[data-ob-lang]').forEach((b) => {
-      b.classList.toggle('active', b.dataset.obLang === this.settings.lang);
-    });
+    const obLangSel = document.getElementById('ob-lang') as HTMLSelectElement | null;
+    if (obLangSel) obLangSel.value = this.settings.lang;
     this.onboardingDialog.querySelectorAll<HTMLElement>('[data-ob-theme]').forEach((b) => {
       b.classList.toggle('active', b.dataset.obTheme === this.settings.theme);
     });

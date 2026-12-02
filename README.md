@@ -4,7 +4,7 @@
 
 <p align="center">
   <a href="https://mrtcade.online"><img src="https://img.shields.io/badge/website-mrtcade.online-ff6a2b?style=flat-square" alt="Website" /></a>
-  <a href="./CHANGELOG.md"><img src="https://img.shields.io/badge/release-v2.3.0-a3e36b?style=flat-square&labelColor=1e1d1b" alt="Release v2.3.0" /></a>
+  <a href="./CHANGELOG.md"><img src="https://img.shields.io/badge/release-v2.3.1-a3e36b?style=flat-square&labelColor=1e1d1b" alt="Release v2.3.1" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-1e1d1b?style=flat-square" alt="MIT License" /></a>
   <img src="https://img.shields.io/badge/platform-Windows%20(.exe)-1e1d1b?style=flat-square" alt="Windows Desktop" />
   <img src="https://img.shields.io/badge/consoles-NES%20%C2%B7%20SNES%20%C2%B7%20GBA%20%C2%B7%20PS1%20%C2%B7%20Flash-2b2926?style=flat-square" alt="Consoles" />
