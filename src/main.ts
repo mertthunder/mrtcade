@@ -219,7 +219,6 @@ class Mrtcade {
     const params = new URLSearchParams(window.location.search);
     const paramServer = params.get('server')?.trim();
     if (paramServer) return paramServer;
-    // If hosted directly on the Ubuntu/Docker demo server (not local C# exe loopback)
     if (
       window.location.protocol.startsWith('http') &&
       window.location.hostname !== '127.0.0.1' &&
@@ -227,7 +226,7 @@ class Mrtcade {
     ) {
       return window.location.origin;
     }
-    return '';
+    return 'https://mrtcade.online';
   }
 
   private async applyNetworkMode(announce = false): Promise<void> {
