@@ -4,6 +4,7 @@ import { AppLang, detectDefaultLang, SHARED_LANG_KEY } from './i18n';
 export type WebKeyLayout = 'full-passthrough' | 'auto-p1-wasd' | 'auto-p1-arrows' | 'split-shared';
 export type NesCoreEngine = 'libretro' | 'jsnes';
 export type WebSyncMode = 'remote-play' | 'lockstep-seed';
+export type VideoFilterMode = 'none' | 'crt-curve' | 'phosphor' | 'gb-lcd';
 
 export interface KeyRemapRule {
   from: string; // Physical KeyboardEvent.code pressed locally
@@ -16,6 +17,11 @@ export interface AppHotkeys {
   fullscreen: string;
   capture: string;
   mouseAuth: string;
+  quickSave: string;
+  quickLoad: string;
+  screenshot: string;
+  fastForward: string;
+  chat: string;
 }
 
 export const DEFAULT_HOTKEYS: AppHotkeys = {
@@ -24,6 +30,11 @@ export const DEFAULT_HOTKEYS: AppHotkeys = {
   fullscreen: 'F11',
   capture: 'F8',
   mouseAuth: 'F9',
+  quickSave: 'F5',
+  quickLoad: 'F7',
+  screenshot: 'F12',
+  fastForward: 'Tab',
+  chat: 'KeyT',
 };
 
 export interface AppSettings {
@@ -35,6 +46,7 @@ export interface AppSettings {
   theme: string; // 'classic' | 'dualshock-gray' | 'metal-tactical' | 'custom-*'
   scanlines: boolean;
   scanlineStrength: number; // 0-100
+  videoFilter: VideoFilterMode;
   smoothing: boolean;
   aspect: '4:3' | 'native' | 'stretch';
   showStats: boolean;
@@ -49,6 +61,7 @@ export interface AppSettings {
   padIndex: number; // -1 = tüm kollar
   deadzone: number; // 5-90 (%)
   analogAsDpad: boolean;
+  rumble: boolean;
   webKeyLayout: WebKeyLayout;
   webKeyRemaps: KeyRemapRule[];
   hotkeys: AppHotkeys;
@@ -77,6 +90,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   audioLatency: 'normal',
   scanlines: false,
   scanlineStrength: 40,
+  videoFilter: 'none',
   smoothing: false,
   aspect: '4:3',
   showStats: true,
@@ -86,6 +100,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   padIndex: -1,
   deadzone: 35,
   analogAsDpad: true,
+  rumble: true,
   webKeyLayout: 'full-passthrough',
   webKeyRemaps: [],
   hotkeys: { ...DEFAULT_HOTKEYS },

@@ -1974,3 +1974,297 @@ dialog.onboarding::backdrop {
   align-items: center;
   gap: 8px;
 }
+
+/* ---------- v2.3.0: 5-Tab Consoles, Recent Shelf, In-App Lobby, Chat, Save Slots, Filters ---------- */
+
+.segmented.seg-5 {
+  grid-template-columns: repeat(5, 1fr);
+}
+.segmented.seg-5 button {
+  padding: 0 4px;
+  font-size: 11px;
+}
+
+.pw-input {
+  width: 100%;
+  height: 32px;
+  font-size: 12px;
+}
+
+.recent-shelf {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+.recent-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font: 600 11px var(--mono);
+  color: var(--mute);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  margin-bottom: 6px;
+}
+.recent-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 150px;
+  overflow-y: auto;
+}
+.recent-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 7px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--ink);
+}
+.recent-row:hover {
+  border-color: var(--line-2);
+}
+.recent-star {
+  border: 0;
+  background: transparent;
+  color: var(--dim);
+  cursor: pointer;
+  font-size: 13px;
+  line-height: 1;
+  padding: 0 2px;
+}
+.recent-star.on {
+  color: #f0bf4c;
+}
+.recent-open {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border: 0;
+  background: transparent;
+  color: var(--paper);
+  cursor: pointer;
+  text-align: left;
+  font: 500 12px var(--sans);
+}
+.recent-open span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.recent-tag {
+  flex: none;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: var(--panel-2);
+  color: var(--signal);
+  font: 700 9.5px var(--mono);
+  text-transform: uppercase;
+}
+
+/* In-App Live Lobby */
+.inapp-lobby-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 6px;
+}
+.inapp-lobby-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+.ilob-card {
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--ink);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.ilob-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.ilob-title {
+  font: 600 12px var(--sans);
+  color: var(--paper);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ilob-meta {
+  font: 11px var(--mono);
+  color: var(--mute);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.ilob-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+/* In-Game P2P Chat Overlay */
+.chat-overlay {
+  position: absolute;
+  left: 12px;
+  bottom: 12px;
+  z-index: 35;
+  width: min(320px, calc(100% - 24px));
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  pointer-events: none;
+}
+.chat-overlay.open {
+  pointer-events: auto;
+}
+.chat-log {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 150px;
+  overflow-y: auto;
+}
+.chat-msg {
+  align-self: flex-start;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: rgba(14, 13, 12, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: #f3efe6;
+  font: 12px/1.35 var(--sans);
+  backdrop-filter: blur(4px);
+  transition: opacity 0.4s ease;
+}
+.chat-msg.faded {
+  opacity: 0;
+}
+.chat-overlay.open .chat-msg.faded {
+  opacity: 0.75;
+}
+.chat-msg b {
+  color: var(--signal);
+  margin-right: 4px;
+}
+.chat-input-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 7px;
+  border-radius: 8px;
+  background: rgba(18, 17, 16, 0.92);
+  border: 1px solid var(--line-2);
+}
+.chat-quick {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.chat-quick button {
+  padding: 2px 7px;
+  border-radius: 4px;
+  border: 1px solid var(--line-2);
+  background: var(--panel-2);
+  color: var(--paper);
+  font: 600 10.5px var(--mono);
+  cursor: pointer;
+}
+.chat-quick button:hover {
+  border-color: var(--signal);
+  color: var(--signal);
+}
+.chat-form input {
+  width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 5px;
+  border: 1px solid var(--line-2);
+  background: var(--ink);
+  color: var(--paper);
+  font: 12px var(--sans);
+}
+.chat-form input:focus {
+  outline: none;
+  border-color: var(--signal);
+}
+
+/* Save State Slots Dialog */
+.save-slots-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.save-slot-row {
+  display: grid;
+  grid-template-columns: 76px 1fr auto;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--ink);
+}
+.save-slot-thumb {
+  width: 76px;
+  height: 54px;
+  border-radius: 5px;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+  font: 700 11px var(--mono);
+  color: var(--dim);
+}
+.save-slot-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  image-rendering: pixelated;
+}
+.save-slot-info strong {
+  display: block;
+  font: 700 12.5px var(--mono);
+  color: var(--paper);
+}
+.save-slot-info small {
+  font: 11px var(--mono);
+  color: var(--mute);
+}
+.save-slot-btns {
+  display: flex;
+  gap: 5px;
+}
+
+/* Recording indicator & Retro Video Filters */
+#btn-record-clip.recording {
+  color: #ff4545;
+  animation: recPulse 1s ease-in-out infinite;
+}
+@keyframes recPulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+
+.screen.filter-crt-curve {
+  border-radius: 18px;
+  box-shadow: inset 0 0 42px rgba(0, 0, 0, 0.72), 0 0 0 2px rgba(255, 255, 255, 0.05);
+}
+.screen.filter-phosphor canvas {
+  filter: contrast(1.12) saturate(1.22) drop-shadow(0 0 4px rgba(120, 220, 255, 0.25));
+}
+.screen.filter-gb-lcd canvas {
+  filter: sepia(1) hue-rotate(48deg) saturate(1.6) contrast(1.1) brightness(0.92);
+}

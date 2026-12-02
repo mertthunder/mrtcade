@@ -64,17 +64,53 @@
             <video id="remote-video" class="remote-video hidden" autoplay playsinline></video>
             <div class="scanlines"></div>
             <div class="pause-veil" data-i18n="pausedVeil">DURAKLATILDI</div>
+            <!-- P2P Oyun İçi Sohbet Katmanı -->
+            <div id="chat-overlay" class="chat-overlay hidden">
+              <div id="chat-log" class="chat-log"></div>
+              <div id="chat-input-wrap" class="chat-input-wrap hidden">
+                <div class="chat-quick">
+                  <button type="button" data-qchat="GG!">GG!</button>
+                  <button type="button" data-qchat="Hazırım">Hazırım</button>
+                  <button type="button" data-qchat="1 dk">1 dk</button>
+                  <button type="button" data-qchat="Tekrar!">Tekrar!</button>
+                </div>
+                <form id="chat-form" class="chat-form">
+                  <input id="chat-input" type="text" maxlength="160" autocomplete="off" data-i18n-ph="chatPh" placeholder="Mesaj yaz (Enter)…" />
+                </form>
+              </div>
+            </div>
           </div>
 
           <div class="tv-foot">
             <span class="plate">mrtcade · <span id="console-plate">NES</span></span>
             <span class="now-playing"><strong id="rom-name-label">—</strong></span>
             <div class="tv-actions">
+              <button id="btn-stop-spectate" class="btn mouse-auth-btn hidden" type="button" data-i18n="btnStopSpectate">
+                👁 İzlemeyi Durdur
+              </button>
+              <button id="btn-swap-players" class="btn mouse-auth-btn hidden" type="button" data-i18n-title="swapTitle">
+                1P ↔ 2P
+              </button>
+              <button id="btn-fast-forward" class="btn mouse-auth-btn hidden" type="button" data-i18n-title="ffTitle">
+                ⚡ 2x
+              </button>
               <button id="btn-mouse-auth" class="btn mouse-auth-btn hidden" type="button">
                 Fare: 1P
               </button>
               <button id="btn-pointer-lock" class="btn mouse-auth-btn hidden" type="button">
                 Capture
+              </button>
+              <button id="btn-save-slots" class="btn btn-ghost icon-btn hidden" type="button" data-i18n-title="saveSlotsTitle">
+                <svg class="i" viewBox="0 0 24 24"><path d="M5 4h11l3 3v13H5z"/><path d="M8 4v5h7V4M8 20v-6h8v6"/></svg>
+              </button>
+              <button id="btn-screenshot" class="btn btn-ghost icon-btn" type="button" data-i18n-title="screenshotTitle">
+                <svg class="i" viewBox="0 0 24 24"><path d="M4 7h4l2-2h4l2 2h4v12H4z"/><circle cx="12" cy="13" r="3"/></svg>
+              </button>
+              <button id="btn-record-clip" class="btn btn-ghost icon-btn" type="button" data-i18n-title="recordTitle">
+                <svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="12" r="5" fill="currentColor" stroke="none"/></svg>
+              </button>
+              <button id="btn-chat-toggle" class="btn btn-ghost icon-btn hidden" type="button" data-i18n-title="chatTitle">
+                <svg class="i" viewBox="0 0 24 24"><path d="M4 5h16v11H8l-4 3z"/></svg>
               </button>
               <button id="btn-pause" class="btn btn-ghost icon-btn" type="button" data-i18n-title="pauseTitle">
                 <svg class="i" viewBox="0 0 24 24"><path d="M9 6v12M15 6v12" /></svg>
@@ -134,14 +170,16 @@
             <h2 data-i18n="secGame">Oyun</h2>
           </div>
 
-          <div class="segmented seg-3" id="console-switch">
+          <div class="segmented seg-5" id="console-switch">
             <button id="console-nes" class="active" type="button" data-i18n="tabNes">NES</button>
-            <button id="console-ps1" type="button" data-i18n="tabPs1">PlayStation</button>
-            <button id="console-web" type="button" data-i18n="tabWeb">Flash / Web</button>
+            <button id="console-snes" type="button">SNES</button>
+            <button id="console-gba" type="button">GBA</button>
+            <button id="console-ps1" type="button">PS1</button>
+            <button id="console-web" type="button" data-i18n="tabWeb">Flash</button>
           </div>
 
           <label id="rom-slot" class="slot">
-            <input type="file" id="rom-file-input" accept=".nes,.bin,.cue,.iso,.chd,.pbp,.img,.zip,.html,.htm,.swf" hidden />
+            <input type="file" id="rom-file-input" accept=".nes,.sfc,.smc,.gba,.gb,.gbc,.bin,.cue,.iso,.chd,.pbp,.img,.zip,.html,.htm,.swf" hidden />
             <strong id="rom-slot-title" data-i18n="slotNesTitle">NES ROM dosyasını seç</strong>
             <small id="rom-slot-sub" data-i18n="slotNesSub">SHA-256 doğrulama + Libretro/Rollback · .nes</small>
           </label>
@@ -174,18 +212,28 @@
             <dt data-i18n="metaHash">Oyun kodu</dt>
             <dd><code id="rom-hash-label">—</code></dd>
           </dl>
+
+          <!-- Son Oynananlar & Favoriler Rafı -->
+          <div id="recent-shelf" class="recent-shelf hidden">
+            <div class="recent-head">
+              <span data-i18n="recentTitle">Son Oynananlar &amp; Favoriler</span>
+              <button id="btn-clear-cache" class="link" type="button" data-i18n="clearCacheBtn">temizle</button>
+            </div>
+            <div id="recent-list" class="recent-list"></div>
+          </div>
         </section>
 
-        <!-- 02 Bağlantı (nanoid) -->
+        <!-- 02 Bağlantı (nanoid + Canlı Lobi) -->
         <section class="sec">
           <div class="sec-head">
             <span class="sec-no">02</span>
             <h2 data-i18n="secPlay">Arkadaşınla oyna</h2>
           </div>
 
-          <div class="segmented">
+          <div class="segmented seg-3">
             <button id="role-host" class="active" type="button" data-i18n="roleHost">Oda kur</button>
             <button id="role-guest" type="button" data-i18n="roleGuest">Katıl</button>
+            <button id="role-lobby" type="button" data-i18n="roleLobby">Canlı Lobi</button>
           </div>
 
           <label class="quick-toggle">
@@ -193,27 +241,42 @@
             <input id="chk-direct-p2p-quick" class="switch" type="checkbox" />
           </label>
 
-          <!-- HOST (nanoid) -->
+          <!-- HOST (nanoid + isteğe bağlı oda şifresi) -->
           <div id="panel-host" class="nanoid-panel">
             <p class="panel-desc" data-i18n="hostDesc">Davet kodunu oluşturup arkadaşına gönder. O kodu girdiğinde otomatik bağlanırsınız.</p>
             <div class="nanoid-box">
               <input id="txt-host-offer" class="nanoid-input" type="text" readonly placeholder="--------" />
               <button id="btn-copy-offer" class="btn" type="button" disabled data-i18n="copyBtn">Kopyala</button>
             </div>
+            <div class="nanoid-box">
+              <input id="txt-host-password" class="text-input pw-input" type="password" maxlength="32" autocomplete="off" data-i18n-ph="roomPwOptPh" placeholder="🔒 Oda şifresi (isteğe bağlı)" />
+            </div>
             <div class="row">
               <button id="btn-create-offer" class="btn btn-accent" type="button" data-i18n="createOfferBtn">Davet kodu oluştur</button>
             </div>
           </div>
 
-          <!-- GUEST (nanoid) -->
+          <!-- GUEST (nanoid + şifre) -->
           <div id="panel-guest" class="nanoid-panel hidden">
             <p class="panel-desc" data-i18n="guestDesc">Arkadaşından gelen 8 haneli davet kodunu gir ve odaya katıl.</p>
             <div class="nanoid-box">
               <input id="txt-guest-offer-input" class="nanoid-input" type="text" maxlength="64" data-i18n-ph="guestPlaceholder" placeholder="Kodu yapıştır" />
             </div>
+            <div class="nanoid-box">
+              <input id="txt-guest-password" class="text-input pw-input" type="password" maxlength="32" autocomplete="off" data-i18n-ph="roomPwPh" placeholder="🔒 Oda şifresi (varsa)" />
+            </div>
             <div class="row">
               <button id="btn-create-answer" class="btn btn-accent" type="button" data-i18n="joinBtn">Odaya katıl</button>
             </div>
+          </div>
+
+          <!-- UYGULAMA İÇİ CANLI LOBİ -->
+          <div id="panel-lobby" class="nanoid-panel hidden">
+            <div class="inapp-lobby-head">
+              <span id="inapp-lobby-count" class="hint" style="margin:0;">—</span>
+              <button id="btn-refresh-lobby" class="link" type="button" data-i18n="refreshBtn">yenile</button>
+            </div>
+            <div id="inapp-lobby-list" class="inapp-lobby-list"></div>
           </div>
 
           <p id="signal-status" class="status-line" data-i18n="defaultStatus">10 MB altı oyunları sadece oda sahibinin seçmesi yeterlidir.</p>
@@ -318,6 +381,16 @@
                 <input id="s-scan-strength" type="range" min="0" max="100" data-setting="scanlineStrength" />
                 <output data-out="scanlineStrength"></output>
               </div>
+            </div>
+            <div class="field">
+              <label for="s-video-filter" data-i18n="lblVideoFilter">Retro ekran filtresi</label>
+              <select id="s-video-filter" data-setting="videoFilter">
+                <option value="none" data-i18n="optFilterNone">Yok (Ham görüntü)</option>
+                <option value="crt-curve" data-i18n="optFilterCrt">Kavisli CRT Çerçeve</option>
+                <option value="phosphor" data-i18n="optFilterPhosphor">Fosfor Parlaması</option>
+                <option value="gb-lcd" data-i18n="optFilterLcd">Klasik Yeşil LCD</option>
+              </select>
+              <span class="hint" data-i18n="hintVideoFilter">Performansı etkilemeyen saf CSS retro filtreleri.</span>
             </div>
             <div class="field">
               <label for="s-smoothing" data-i18n="lblSmoothing">Görüntü yumuşatma</label>
@@ -449,6 +522,13 @@
             <div class="field">
               <label for="s-analog" data-i18n="lblAnalog">Sol çubuk yön tuşu gibi çalışsın</label>
               <input id="s-analog" class="switch" type="checkbox" data-setting="analogAsDpad" />
+            </div>
+            <div class="field">
+              <label for="s-rumble" data-i18n="lblRumble">Kol titreşimi (Haptics)</label>
+              <div style="display:flex;align-items:center;gap:10px;">
+                <input id="s-rumble" class="switch" type="checkbox" data-setting="rumble" />
+                <button id="btn-rumble-test" class="btn btn-sm" type="button" data-i18n="btnRumbleTest">Test et</button>
+              </div>
             </div>
             <div class="field stack">
               <span class="lbl" data-i18n="lblPadTest">Canlı test</span>
@@ -599,6 +679,22 @@
         <div class="flib-foot">
           <span id="flib-status" class="flib-status" data-i18n="archDefaultStatus">Bir oyuna tıkla — otomatik indirilip önbelleklenir ve anında başlar.</span>
           <button id="btn-flib-more" class="btn hidden" type="button" data-i18n="archMoreBtn">Daha fazla yükle</button>
+        </div>
+      </div>
+    </dialog>
+
+    <!-- Save State Yuvaları (Slot 1-5) -->
+    <dialog id="save-slots-dialog" class="settings">
+      <div class="dlg" style="max-width:520px;">
+        <div class="dlg-head">
+          <h3 data-i18n="saveSlotsHeading">Anlık Kayıt Yuvaları (Slot 1–5)</h3>
+          <button id="btn-close-saves" class="btn btn-ghost icon-btn" type="button" title="Close">
+            <svg class="i" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" /></svg>
+          </button>
+        </div>
+        <div class="dlg-body" style="padding:16px 20px;">
+          <p class="hint" style="margin:0 0 12px;" data-i18n="saveSlotsHint">F5 hızlı kaydet, F7 hızlı yükle. Online maçta oda sahibi yüklediğinde karşı tarafa otomatik eşitlenir.</p>
+          <div id="save-slots-grid" class="save-slots-grid"></div>
         </div>
       </div>
     </dialog>

@@ -705,6 +705,27 @@ export class InputManager {
     );
   }
 
+  public triggerRumble(durationMs = 120, strongMagnitude = 0.45, weakMagnitude = 0.65): boolean {
+    let pulsed = false;
+    try {
+      for (const pad of nativeGetGamepads()) {
+        if (!pad || !pad.connected || pad.id.includes('RetroP2P Virtual')) continue;
+        if (this.padIndex >= 0 && pad.index !== this.padIndex) continue;
+        const act = (pad as any).vibrationActuator;
+        if (act && typeof act.playEffect === 'function') {
+          void act.playEffect('dual-rumble', {
+            startDelay: 0,
+            duration: durationMs,
+            weakMagnitude,
+            strongMagnitude,
+          });
+          pulsed = true;
+        }
+      }
+    } catch {}
+    return pulsed;
+  }
+
   public destroy(): void {
     this.cancelListen();
     window.removeEventListener('keydown', this.onKeyDown);

@@ -4,9 +4,10 @@
 
 <p align="center">
   <a href="https://mrtcade.online"><img src="https://img.shields.io/badge/website-mrtcade.online-ff6a2b?style=flat-square" alt="Website" /></a>
+  <a href="./CHANGELOG.md"><img src="https://img.shields.io/badge/release-v2.3.0-a3e36b?style=flat-square&labelColor=1e1d1b" alt="Release v2.3.0" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-1e1d1b?style=flat-square" alt="MIT License" /></a>
   <img src="https://img.shields.io/badge/platform-Windows%20(.exe)-1e1d1b?style=flat-square" alt="Windows Desktop" />
-  <img src="https://img.shields.io/badge/consoles-NES%20%C2%B7%20PS1%20%C2%B7%20Flash%20%C2%B7%20HTML5-2b2926?style=flat-square" alt="Consoles" />
+  <img src="https://img.shields.io/badge/consoles-NES%20%C2%B7%20SNES%20%C2%B7%20GBA%20%C2%B7%20PS1%20%C2%B7%20Flash-2b2926?style=flat-square" alt="Consoles" />
   <img src="https://img.shields.io/badge/transport-WebRTC%20P2P%20%2B%20Relay-a3e36b?style=flat-square&labelColor=1e1d1b" alt="WebRTC P2P" />
   <img src="https://img.shields.io/badge/stack-TypeScript%20%C2%B7%20WASM%20%C2%B7%20C%23-3178c6?style=flat-square" alt="Stack" />
   <a href="https://buymeacoffee.com/mertthunder"><img src="https://img.shields.io/badge/Buy%20Me%20a%20Coffee-FFDD00?style=flat-square&logo=buy-me-a-coffee&logoColor=black" alt="Buy Me a Coffee" /></a>

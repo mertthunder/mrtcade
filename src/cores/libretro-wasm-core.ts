@@ -56,7 +56,7 @@ function createVirtualGamepad(index: number, mask: number, deterministicTimestam
   } as Gamepad;
 }
 
-export type LibretroSystem = 'nes' | 'ps1';
+export type LibretroSystem = 'nes' | 'snes' | 'gba' | 'ps1';
 
 export interface LibretroCoreOptions {
   system: LibretroSystem;
@@ -114,7 +114,12 @@ export class LibretroWasmCore implements EmulatorCore {
     this.consoleType = options.system;
     this.volume = options.volume ?? 0.7;
     this.coreBaseUrl = (options.coreBaseUrl ?? '').replace(/\/+$/, '');
-    this.targetFps = options.system === 'nes' ? 60.0988 : 59.94;
+    this.targetFps =
+      options.system === 'nes' || options.system === 'snes'
+        ? 60.0988
+        : options.system === 'gba'
+          ? 59.7275
+          : 59.94;
   }
 
   public async init(canvas: HTMLCanvasElement): Promise<void> {
@@ -174,7 +179,13 @@ export class LibretroWasmCore implements EmulatorCore {
       type: 'application/octet-stream',
     });
 
-    const coreName = this.consoleType === 'nes' ? 'fceumm' : 'pcsx_rearmed';
+    const coreMap: Record<LibretroSystem, string> = {
+      nes: 'fceumm',
+      snes: 'snes9x',
+      gba: 'mgba',
+      ps1: 'pcsx_rearmed',
+    };
+    const coreName = coreMap[this.consoleType];
     const launchOpts: any = {
       element: this.canvas,
       core: coreName,

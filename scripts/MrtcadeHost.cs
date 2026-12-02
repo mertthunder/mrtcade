@@ -18,8 +18,8 @@ using Microsoft.Win32;
 [assembly: AssemblyTitle("mrtcade")]
 [assembly: AssemblyDescription("mrtcade — Hibrit Retro & Tarayıcı Oyun İstasyonu")]
 [assembly: AssemblyProduct("mrtcade")]
-[assembly: AssemblyVersion("1.3.0.0")]
-[assembly: AssemblyFileVersion("1.3.0.0")]
+[assembly: AssemblyVersion("2.3.0.0")]
+[assembly: AssemblyFileVersion("2.3.0.0")]
 
 namespace MrtcadeHost
 {

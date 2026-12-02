@@ -2,6 +2,7 @@ import type { ArchiveSource, ConsoleType, RomInfo } from '../types';
 
 const DB_NAME = 'mrtcade-rom-cache-v1';
 const STORE_NAME = 'roms';
+const STATE_STORE = 'save_states';
 const MAX_CACHEABLE_BYTES = 512 * 1024 * 1024; // 512 MB cap per ROM entry
 
 interface CachedRomRecord {
@@ -11,7 +12,37 @@ interface CachedRomRecord {
   consoleType: ConsoleType;
   data: ArrayBuffer;
   savedAt: number;
+  lastPlayedAt?: number;
+  favorite?: boolean;
   archiveSource?: ArchiveSource;
+}
+
+export interface CachedRomMeta {
+  hash: string;
+  name: string;
+  size: number;
+  consoleType: ConsoleType;
+  savedAt: number;
+  lastPlayedAt: number;
+  favorite: boolean;
+}
+
+export interface SaveStateSlotRecord {
+  key: string; // `${romHash}:${slot}`
+  romHash: string;
+  slot: number;
+  frame: number;
+  savedAt: number;
+  thumbDataUrl: string;
+  data: ArrayBuffer;
+}
+
+export interface SaveStateSlotMeta {
+  slot: number;
+  frame: number;
+  savedAt: number;
+  size: number;
+  thumbDataUrl: string;
 }
 
 class RomCacheStore {
@@ -22,11 +53,14 @@ class RomCacheStore {
     if (!this.dbPromise) {
       this.dbPromise = new Promise((resolve) => {
         try {
-          const req = indexedDB.open(DB_NAME, 1);
+          const req = indexedDB.open(DB_NAME, 2);
           req.onupgradeneeded = () => {
             const db = req.result;
             if (!db.objectStoreNames.contains(STORE_NAME)) {
               db.createObjectStore(STORE_NAME, { keyPath: 'hash' });
+            }
+            if (!db.objectStoreNames.contains(STATE_STORE)) {
+              db.createObjectStore(STATE_STORE, { keyPath: 'key' });
             }
           };
           req.onsuccess = () => resolve(req.result);
@@ -92,17 +126,25 @@ class RomCacheStore {
     return new Promise((resolve) => {
       try {
         const tx = db.transaction(STORE_NAME, 'readwrite');
-        const buf = rom.data.buffer.slice(rom.data.byteOffset, rom.data.byteOffset + rom.data.byteLength);
-        const rec: CachedRomRecord = {
-          hash: rom.hash,
-          name: rom.name,
-          size: rom.data.byteLength,
-          consoleType: rom.consoleType,
-          data: buf as ArrayBuffer,
-          savedAt: Date.now(),
-          archiveSource: rom.archiveSource,
+        const store = tx.objectStore(STORE_NAME);
+        const getReq = store.get(rom.hash);
+        getReq.onsuccess = () => {
+          const existing = getReq.result as CachedRomRecord | undefined;
+          const buf = rom.data.buffer.slice(rom.data.byteOffset, rom.data.byteOffset + rom.data.byteLength);
+          const now = Date.now();
+          const rec: CachedRomRecord = {
+            hash: rom.hash,
+            name: rom.name,
+            size: rom.data.byteLength,
+            consoleType: rom.consoleType,
+            data: buf as ArrayBuffer,
+            savedAt: existing?.savedAt ?? now,
+            lastPlayedAt: now,
+            favorite: Boolean(existing?.favorite),
+            archiveSource: rom.archiveSource ?? existing?.archiveSource,
+          };
+          store.put(rec);
         };
-        tx.objectStore(STORE_NAME).put(rec);
         tx.oncomplete = () => resolve();
         tx.onerror = () => resolve();
       } catch {
@@ -111,9 +153,46 @@ class RomCacheStore {
     });
   }
 
-  public async listMeta(consoleFilter?: ConsoleType): Promise<
-    Array<{ hash: string; name: string; size: number; consoleType: ConsoleType; savedAt: number }>
-  > {
+  public async toggleFavorite(hash: string): Promise<boolean> {
+    const db = await this.open();
+    if (!db || !hash) return false;
+    return new Promise((resolve) => {
+      try {
+        let nextFav = false;
+        const tx = db.transaction(STORE_NAME, 'readwrite');
+        const store = tx.objectStore(STORE_NAME);
+        const req = store.get(hash);
+        req.onsuccess = () => {
+          const rec = req.result as CachedRomRecord | undefined;
+          if (!rec) return;
+          nextFav = !rec.favorite;
+          rec.favorite = nextFav;
+          store.put(rec);
+        };
+        tx.oncomplete = () => resolve(nextFav);
+        tx.onerror = () => resolve(false);
+      } catch {
+        resolve(false);
+      }
+    });
+  }
+
+  public async remove(hash: string): Promise<void> {
+    const db = await this.open();
+    if (!db || !hash) return;
+    return new Promise((resolve) => {
+      try {
+        const tx = db.transaction(STORE_NAME, 'readwrite');
+        tx.objectStore(STORE_NAME).delete(hash);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+      } catch {
+        resolve();
+      }
+    });
+  }
+
+  public async listMeta(consoleFilter?: ConsoleType): Promise<CachedRomMeta[]> {
     const db = await this.open();
     if (!db) return [];
     return new Promise((resolve) => {
@@ -130,13 +209,113 @@ class RomCacheStore {
               size: r.size,
               consoleType: r.consoleType,
               savedAt: r.savedAt || 0,
+              lastPlayedAt: r.lastPlayedAt || r.savedAt || 0,
+              favorite: Boolean(r.favorite),
             }))
-            .sort((a, b) => b.savedAt - a.savedAt);
+            .sort((a, b) => Number(b.favorite) - Number(a.favorite) || b.lastPlayedAt - a.lastPlayedAt);
           resolve(out);
         };
         req.onerror = () => resolve([]);
       } catch {
         resolve([]);
+      }
+    });
+  }
+
+  // ---------- Save State Slots (1..5 per ROM) ----------
+
+  public async saveStateSlot(
+    romHash: string,
+    slot: number,
+    bytes: Uint8Array,
+    thumbDataUrl: string,
+    frame: number
+  ): Promise<void> {
+    const db = await this.open();
+    if (!db || !romHash || bytes.byteLength === 0) return;
+    return new Promise((resolve) => {
+      try {
+        const tx = db.transaction(STATE_STORE, 'readwrite');
+        const buf = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+        const rec: SaveStateSlotRecord = {
+          key: `${romHash}:${slot}`,
+          romHash,
+          slot,
+          frame,
+          savedAt: Date.now(),
+          thumbDataUrl,
+          data: buf as ArrayBuffer,
+        };
+        tx.objectStore(STATE_STORE).put(rec);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+      } catch {
+        resolve();
+      }
+    });
+  }
+
+  public async loadStateSlot(romHash: string, slot: number): Promise<{ bytes: Uint8Array; frame: number } | null> {
+    const db = await this.open();
+    if (!db || !romHash) return null;
+    return new Promise((resolve) => {
+      try {
+        const tx = db.transaction(STATE_STORE, 'readonly');
+        const req = tx.objectStore(STATE_STORE).get(`${romHash}:${slot}`);
+        req.onsuccess = () => {
+          const rec = req.result as SaveStateSlotRecord | undefined;
+          if (!rec || !rec.data) {
+            resolve(null);
+            return;
+          }
+          resolve({ bytes: new Uint8Array(rec.data), frame: rec.frame || 0 });
+        };
+        req.onerror = () => resolve(null);
+      } catch {
+        resolve(null);
+      }
+    });
+  }
+
+  public async listStateSlots(romHash: string): Promise<SaveStateSlotMeta[]> {
+    const db = await this.open();
+    if (!db || !romHash) return [];
+    return new Promise((resolve) => {
+      try {
+        const tx = db.transaction(STATE_STORE, 'readonly');
+        const req = tx.objectStore(STATE_STORE).getAll();
+        req.onsuccess = () => {
+          const all = (req.result as SaveStateSlotRecord[]) || [];
+          const out = all
+            .filter((r) => r.romHash === romHash)
+            .map((r) => ({
+              slot: r.slot,
+              frame: r.frame || 0,
+              savedAt: r.savedAt || 0,
+              size: r.data ? r.data.byteLength : 0,
+              thumbDataUrl: r.thumbDataUrl || '',
+            }))
+            .sort((a, b) => a.slot - b.slot);
+          resolve(out);
+        };
+        req.onerror = () => resolve([]);
+      } catch {
+        resolve([]);
+      }
+    });
+  }
+
+  public async deleteStateSlot(romHash: string, slot: number): Promise<void> {
+    const db = await this.open();
+    if (!db || !romHash) return;
+    return new Promise((resolve) => {
+      try {
+        const tx = db.transaction(STATE_STORE, 'readwrite');
+        tx.objectStore(STATE_STORE).delete(`${romHash}:${slot}`);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+      } catch {
+        resolve();
       }
     });
   }

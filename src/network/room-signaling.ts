@@ -24,6 +24,21 @@ export interface RoomListingMeta {
   romName: string;
   consoleType: ConsoleType;
   isPublic: boolean;
+  password?: string;
+}
+
+export interface LobbyRoomItem {
+  roomCode: string;
+  hostNick: string;
+  guestNick: string;
+  hostFakeIp: string;
+  romName: string;
+  consoleType: string;
+  state: 'waiting' | 'playing';
+  players: number;
+  spectators?: number;
+  hasPassword?: boolean;
+  isDemo?: boolean;
 }
 
 export function createNanoidRoomCode(): string {
@@ -89,7 +104,11 @@ export class NanoidRoomSignaler {
 
   private serverUrl = '';
   private activeHostNick = 'Oyuncu';
+  private activeHostPassword = '';
   public sessionInfo: ServerSessionInfo | null = null;
+  public onSpectateJoin?: (spectatorId: string, nick: string) => void;
+  public onSpectateAnswer?: (spectatorId: string, sdp: string) => void;
+  public onSpectateLeave?: (spectatorId: string) => void;
 
   public setServerUrl(url: string): void {
     this.serverUrl = url.trim();
@@ -154,6 +173,7 @@ export class NanoidRoomSignaler {
     this.activeHostNick = meta?.nick ?? 'Oyuncu';
     const cleanCode = roomCode.trim();
     this.activeHostNick = meta?.nick ?? 'Oyuncu';
+    this.activeHostPassword = (meta?.password ?? '').trim().slice(0, 32);
     const offerJson = JSON.stringify(offerPayload);
 
     return new Promise(async (resolve) => {
@@ -189,6 +209,7 @@ export class NanoidRoomSignaler {
                   romName: meta?.romName ?? offerPayload.romName,
                   consoleType: meta?.consoleType ?? offerPayload.consoleType,
                   isPublic: meta?.isPublic ?? true,
+                  password: this.activeHostPassword,
                 })
               );
               if (this.serverPingTimer !== null) clearInterval(this.serverPingTimer);
@@ -217,6 +238,12 @@ export class NanoidRoomSignaler {
                   );
                 } else if (msg.type === 'GUEST_ANSWER' && msg.answer?.type === 'answer') {
                   finish(msg.answer as SignalingPayload);
+                } else if (msg.type === 'SPECTATE_JOIN' && msg.spectatorId) {
+                  this.onSpectateJoin?.(String(msg.spectatorId), String(msg.nick || 'Seyirci'));
+                } else if (msg.type === 'SPECTATE_ANSWER' && msg.spectatorId && msg.sdp) {
+                  this.onSpectateAnswer?.(String(msg.spectatorId), String(msg.sdp));
+                } else if (msg.type === 'SPECTATE_LEAVE' && msg.spectatorId) {
+                  this.onSpectateLeave?.(String(msg.spectatorId));
                 }
               } catch {}
             };
@@ -309,7 +336,8 @@ export class NanoidRoomSignaler {
     roomCode: string,
     createAnswerFn: (offer: SignalingPayload) => Promise<SignalingPayload>,
     onStatus?: (msg: string) => void,
-    guestNick = 'Oyuncu'
+    guestNick = 'Oyuncu',
+    password = ''
   ): Promise<SignalingPayload> {
     this.destroy();
     this.closed = false;
@@ -346,12 +374,26 @@ export class NanoidRoomSignaler {
           const sws = new WebSocket(wsUrl);
           this.serverWs = sws;
           sws.onopen = () => {
-            sws.send(JSON.stringify({ type: 'JOIN_ROOM', roomCode: cleanCode, nick: guestNick }));
+            sws.send(
+              JSON.stringify({
+                type: 'JOIN_ROOM',
+                roomCode: cleanCode,
+                nick: guestNick,
+                password: password.trim().slice(0, 32),
+              })
+            );
           };
           sws.onmessage = async (ev) => {
             if (handlingOffer || resolved) return;
             try {
               const msg = JSON.parse(String(ev.data));
+              if (msg.type === 'ROOM_ERROR' && msg.error) {
+                clearTimeout(timeoutId);
+                resolved = true;
+                this.destroy();
+                reject(new Error(String(msg.error)));
+                return;
+              }
               if (msg.type === 'HOST_OFFER' && msg.offer?.sdp) {
                 handlingOffer = true;
                 onStatus?.('Oda bulundu (Fake IP tüneli), bağlantı kuruluyor…');
@@ -461,6 +503,73 @@ export class NanoidRoomSignaler {
         this.serverWs.send(JSON.stringify({ type: 'UPDATE_GAME', romName, consoleType }));
       } catch {}
     }
+  }
+
+  public sendSpectateOffer(spectatorId: string, sdp: string): void {
+    if (this.serverWs && this.serverWs.readyState === WebSocket.OPEN) {
+      try {
+        this.serverWs.send(JSON.stringify({ type: 'SPECTATE_OFFER', spectatorId, sdp }));
+      } catch {}
+    }
+  }
+
+  public spectateRoom(
+    roomCode: string,
+    nick: string,
+    password: string,
+    onOffer: (sdp: string, romName: string, consoleType: ConsoleType) => Promise<string>,
+    onError: (err: string) => void
+  ): () => void {
+    const wsUrl = toWsUrl(this.serverUrl);
+    if (!wsUrl) {
+      onError('Seyirci modu için sunucu bağlantısı gerekli.');
+      return () => {};
+    }
+    const ws = new WebSocket(wsUrl);
+    let pingTimer: number | null = null;
+    ws.onopen = () => {
+      ws.send(
+        JSON.stringify({
+          type: 'SPECTATE_ROOM',
+          roomCode: roomCode.trim(),
+          nick: nick.trim().slice(0, 20) || 'Seyirci',
+          password: password.trim().slice(0, 32),
+        })
+      );
+      pingTimer = window.setInterval(() => {
+        if (ws.readyState === WebSocket.OPEN) {
+          try { ws.send(JSON.stringify({ type: 'PING' })); } catch {}
+        }
+      }, 25000);
+    };
+    ws.onmessage = async (ev) => {
+      try {
+        const msg = JSON.parse(String(ev.data));
+        if (msg.type === 'ROOM_ERROR' && msg.error) {
+          onError(String(msg.error));
+          ws.close();
+          return;
+        }
+        if (msg.type === 'SPECTATE_OFFER' && msg.sdp) {
+          const answerSdp = await onOffer(
+            String(msg.sdp),
+            String(msg.romName || 'Canlı Maç'),
+            (msg.consoleType || 'nes') as ConsoleType
+          );
+          ws.send(JSON.stringify({ type: 'SPECTATE_ANSWER', roomCode: roomCode.trim(), sdp: answerSdp }));
+        }
+      } catch (e: any) {
+        onError(e?.message || 'Seyirci bağlantısı kurulamadı.');
+      }
+    };
+    ws.onerror = () => onError('Seyirci sunucusuna bağlanılamadı.');
+    ws.onclose = () => {
+      if (pingTimer !== null) clearInterval(pingTimer);
+    };
+    return () => {
+      if (pingTimer !== null) clearInterval(pingTimer);
+      try { ws.close(); } catch {}
+    };
   }
 
   public updateNick(nick: string): void {

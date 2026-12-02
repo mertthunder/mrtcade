@@ -91,6 +91,13 @@ export function detectNesTiming(name: string, data: Uint8Array): GameTiming {
 
 export function detectGameTiming(consoleType: ConsoleType, name: string, data: Uint8Array): GameTiming {
   if (consoleType === 'nes') return detectNesTiming(name, data);
+  if (consoleType === 'snes') {
+    if (PAL_NAME_TAGS.test(name)) return { fps: FPS_PAL_NES, region: 'PAL', source: 'SNES dosya adı etiketi' };
+    return { fps: FPS_NTSC_NES, region: 'NTSC', source: 'SNES NTSC' };
+  }
+  if (consoleType === 'gba') {
+    return { fps: 59.7275, region: 'NTSC', source: 'GBA/GB donanım hızı' };
+  }
   if (consoleType === 'ps1') return detectPs1Timing(name, data);
   return { fps: 60, region: 'NTSC', source: 'tarayıcı' };
 }

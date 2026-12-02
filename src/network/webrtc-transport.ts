@@ -67,6 +67,7 @@ export interface ControlMessage {
     | 'STATE_SYNC_END'
     | 'REQUEST_RESYNC'
     | 'WEB_EVENT'
+    | 'SWAP_PLAYERS'
     | 'CHAT';
   payload?: any;
 }

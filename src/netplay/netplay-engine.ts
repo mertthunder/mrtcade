@@ -25,6 +25,8 @@ export class NetplayEngine {
 
   private running = false;
   private paused = false;
+  private playersSwapped = false;
+  private fastForward = false;
   private rafId: number | null = null;
   private lastTickTime = 0;
   private timeAccumulator = 0;
@@ -194,6 +196,35 @@ export class NetplayEngine {
 
   public setConnected(connected: boolean): void {
     this.stats.connected = connected;
+    if (connected) {
+      // Safety: strictly disable Fast-Forward whenever online to prevent desync
+      this.fastForward = false;
+    }
+  }
+
+  public setPlayersSwapped(swapped: boolean): void {
+    this.playersSwapped = swapped;
+  }
+
+  public isPlayersSwapped(): boolean {
+    return this.playersSwapped;
+  }
+
+  /**
+   * Safe singleplayer Fast-Forward (capped 2x):
+   * Automatically blocked while online or on Flash/HTML5 cores so it never causes desync or timer bugs.
+   */
+  public setFastForward(enabled: boolean): boolean {
+    const allowed =
+      !this.stats.connected &&
+      this.core.consoleType !== 'flash' &&
+      this.core.consoleType !== 'web';
+    this.fastForward = enabled && allowed;
+    return this.fastForward;
+  }
+
+  public isFastForward(): boolean {
+    return this.fastForward && !this.stats.connected;
   }
 
   public setNetcodeMode(mode: NetcodeMode): void {
@@ -314,8 +345,14 @@ export class NetplayEngine {
     const rawAdvantage = this.currentFrame - (this.highestRemoteFrame - this.frameDelay);
     this.stats.frameAdvantage = rawAdvantage;
 
+    const ffActive =
+      this.fastForward &&
+      !this.stats.connected &&
+      this.core.consoleType !== 'flash' &&
+      this.core.consoleType !== 'web';
+
     const baseDuration = 1000 / Math.max(10, Math.min(120, this.core.targetFps ?? 60));
-    let frameDuration = baseDuration;
+    let frameDuration = ffActive ? baseDuration * 0.5 : baseDuration;
     if (this.stats.connected) {
       if (rawAdvantage > 2) {
         frameDuration = baseDuration * 1.056;
@@ -326,9 +363,11 @@ export class NetplayEngine {
 
     this.timeAccumulator += delta;
 
+    const maxSteps = ffActive ? 2 : 2;
     let stepsThisTick = 0;
-    while (this.timeAccumulator >= frameDuration && stepsThisTick < 2) {
-      const advanced = this.stepSimulation();
+    while (this.timeAccumulator >= frameDuration && stepsThisTick < maxSteps) {
+      const renderThisFrame = !ffActive || stepsThisTick === maxSteps - 1 || this.timeAccumulator - frameDuration < frameDuration;
+      const advanced = this.stepSimulation(renderThisFrame);
       if (!advanced) {
         this.timeAccumulator = Math.min(this.timeAccumulator, frameDuration * 1.5);
         break;
@@ -355,7 +394,7 @@ export class NetplayEngine {
     }
   }
 
-  private stepSimulation(): boolean {
+  private stepSimulation(render = true): boolean {
     const inputTargetFrame = this.currentFrame + this.frameDelay;
     if (!this.localInputs.has(inputTargetFrame)) {
       const rawMask = this.sampleLocalInputFn();
@@ -380,9 +419,9 @@ export class NetplayEngine {
       this.core.saveStateSync &&
       this.core.loadStateSync
     ) {
-      return this.stepRollbackMode();
+      return this.stepRollbackMode(render);
     } else {
-      return this.stepLockstepMode();
+      return this.stepLockstepMode(render);
     }
   }
 
@@ -394,7 +433,7 @@ export class NetplayEngine {
     return this.remoteMouseStates.get(frame) ?? EMPTY_MOUSE_STATE;
   }
 
-  private stepLockstepMode(): boolean {
+  private stepLockstepMode(render = true): boolean {
     const f = this.currentFrame;
     const remoteMask = this.remoteInputs.get(f);
     if (remoteMask === undefined) {
@@ -403,11 +442,13 @@ export class NetplayEngine {
     }
 
     const localMask = this.localInputs.get(f) ?? 0;
-    const p1 = this.role === 'host' ? localMask : remoteMask;
-    const p2 = this.role === 'host' ? remoteMask : localMask;
+    const rawP1 = this.role === 'host' ? localMask : remoteMask;
+    const rawP2 = this.role === 'host' ? remoteMask : localMask;
+    const p1 = this.playersSwapped ? rawP2 : rawP1;
+    const p2 = this.playersSwapped ? rawP1 : rawP2;
     const mouse = this.resolveMouseForFrame(f);
 
-    this.core.stepFrame(p1, p2, true, mouse);
+    this.core.stepFrame(p1, p2, render, mouse);
     this.currentFrame++;
 
     if (this.stats.connected && this.currentFrame % 60 === 0) {
@@ -421,7 +462,7 @@ export class NetplayEngine {
     return true;
   }
 
-  private stepRollbackMode(): boolean {
+  private stepRollbackMode(render = true): boolean {
     if (this.earliestMispredictedFrame < this.currentFrame) {
       const targetFrame = this.earliestMispredictedFrame;
       const targetState = this.stateRingBuffer.get(targetFrame);
@@ -434,8 +475,10 @@ export class NetplayEngine {
           this.stateRingBuffer.set(simFrame, this.core.saveStateSync());
           const localMask = this.localInputs.get(simFrame) ?? 0;
           const remoteMask = this.resolveRemoteInputForRollback(simFrame);
-          const p1 = this.role === 'host' ? localMask : remoteMask;
-          const p2 = this.role === 'host' ? remoteMask : localMask;
+          const rawP1 = this.role === 'host' ? localMask : remoteMask;
+          const rawP2 = this.role === 'host' ? remoteMask : localMask;
+          const p1 = this.playersSwapped ? rawP2 : rawP1;
+          const p2 = this.playersSwapped ? rawP1 : rawP2;
           const isLastResimFrame = simFrame === this.currentFrame - 1;
           this.core.stepFrame(p1, p2, isLastResimFrame);
         }
@@ -458,10 +501,12 @@ export class NetplayEngine {
 
     const localMask = this.localInputs.get(this.currentFrame) ?? 0;
     const remoteMask = this.resolveRemoteInputForRollback(this.currentFrame);
-    const p1 = this.role === 'host' ? localMask : remoteMask;
-    const p2 = this.role === 'host' ? remoteMask : localMask;
+    const rawP1 = this.role === 'host' ? localMask : remoteMask;
+    const rawP2 = this.role === 'host' ? remoteMask : localMask;
+    const p1 = this.playersSwapped ? rawP2 : rawP1;
+    const p2 = this.playersSwapped ? rawP1 : rawP2;
 
-    this.core.stepFrame(p1, p2, true);
+    this.core.stepFrame(p1, p2, render);
     this.currentFrame++;
 
     if (

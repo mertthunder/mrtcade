@@ -47,7 +47,7 @@ import {
   RemotePlayInputPacket,
   WebRtcP2PTransport,
 } from './network/webrtc-transport';
-import { createNanoidRoomCode, NanoidRoomSignaler } from './network/room-signaling';
+import { createNanoidRoomCode, LobbyRoomItem, NanoidRoomSignaler } from './network/room-signaling';
 import { NetplayEngine } from './netplay/netplay-engine';
 import {
   AppHotkeys,
@@ -112,6 +112,11 @@ const HOTKEY_DEFS: { key: keyof AppHotkeys; i18nKey: string }[] = [
   { key: 'fullscreen', i18nKey: 'hkFullscreen' },
   { key: 'capture', i18nKey: 'hkCapture' },
   { key: 'mouseAuth', i18nKey: 'hkMouseAuth' },
+  { key: 'quickSave', i18nKey: 'hkQuickSave' },
+  { key: 'quickLoad', i18nKey: 'hkQuickLoad' },
+  { key: 'screenshot', i18nKey: 'hkScreenshot' },
+  { key: 'fastForward', i18nKey: 'hkFastForward' },
+  { key: 'chat', i18nKey: 'hkChat' },
 ];
 
 type Tone = 'info' | 'ok' | 'warn' | 'err';
@@ -168,6 +173,16 @@ class Mrtcade {
   private dialog = $<HTMLDialogElement>('settings');
   private flashLibDialog = $<HTMLDialogElement>('flash-library');
   private onboardingDialog = $<HTMLDialogElement>('onboarding');
+  private saveSlotsDialog = $<HTMLDialogElement>('save-slots-dialog');
+
+  // v2.3.0: Capture, Chat, Lobby & Spectator state
+  private mediaRecorder: MediaRecorder | null = null;
+  private recordedChunks: Blob[] = [];
+  private chatOpen = false;
+  private inAppLobbyTimer: number | null = null;
+  private spectatorPcs = new Map<string, RTCPeerConnection>();
+  private spectatingCleanup: (() => void) | null = null;
+  private spectatingPc: RTCPeerConnection | null = null;
 
   // Unified Archive Library state (Flash Internet Archive & NES Homebrew Hub)
   private flibMode: 'flash' | 'nes' = 'flash';
@@ -249,6 +264,11 @@ class Mrtcade {
     this.bindOnboarding();
     this.bindKeyboardEnhancements();
     this.bindAutoUpdater();
+    this.bindRecentShelf();
+    this.bindSaveSlots();
+    this.bindCaptureControls();
+    this.bindChat();
+    this.bindSpectatorHostHooks();
 
     this.populateThemeSelect();
     this.applyLanguage();
@@ -257,6 +277,7 @@ class Mrtcade {
     this.renderRemaps();
     this.renderHotkeys();
     this.renderKeyLegend();
+    void this.renderRecentShelf();
     this.applyDisplay();
     this.watchGamepads();
     this.initHybridRuntime();
@@ -435,6 +456,14 @@ class Mrtcade {
 
   private bindGame(): void {
     $('console-nes').addEventListener('click', () => this.setConsole('nes'));
+    $('console-snes').addEventListener('click', () => {
+      this.setConsole('snes');
+      this.setStatus('SNES (Snes9x) seçildi. Bir .sfc veya .smc ROM dosyası aç.');
+    });
+    $('console-gba').addEventListener('click', () => {
+      this.setConsole('gba');
+      this.setStatus('Game Boy Advance (mGBA) seçildi. Bir .gba, .gb veya .gbc dosyası aç.');
+    });
     $('console-ps1').addEventListener('click', () => {
       this.setConsole('ps1');
       this.setStatus('PlayStation seçildi. Bir .chd, .pbp, .bin veya .iso dosyası aç.');
@@ -469,6 +498,8 @@ class Mrtcade {
     this.consoleType = type;
     const isWebLike = type === 'flash' || type === 'web';
     $('console-nes').classList.toggle('active', type === 'nes');
+    $('console-snes').classList.toggle('active', type === 'snes');
+    $('console-gba').classList.toggle('active', type === 'gba');
     $('console-ps1').classList.toggle('active', type === 'ps1');
     $('console-web').classList.toggle('active', isWebLike);
     $('btn-open-nes-lib-side').classList.toggle('hidden', type !== 'nes');
@@ -476,6 +507,8 @@ class Mrtcade {
 
     const plateMap: Record<ConsoleType, string> = {
       nes: 'NES · LIBRETRO',
+      snes: 'SNES · SNES9X',
+      gba: 'GBA · MGBA',
       ps1: 'PS1 · LIBRETRO',
       flash: 'FLASH · RUFFLE',
       web: 'HTML5 · SANDBOX',
@@ -488,6 +521,12 @@ class Mrtcade {
     if (isWebLike) {
       slotTitle.textContent = tr(lang, 'slotWebTitle');
       slotSub.textContent = tr(lang, 'slotWebSub');
+    } else if (type === 'snes') {
+      slotTitle.textContent = tr(lang, 'slotSnesTitle');
+      slotSub.textContent = tr(lang, 'slotSnesSub');
+    } else if (type === 'gba') {
+      slotTitle.textContent = tr(lang, 'slotGbaTitle');
+      slotSub.textContent = tr(lang, 'slotGbaSub');
     } else if (type === 'ps1') {
       slotTitle.textContent = tr(lang, 'slotPs1Title');
       slotSub.textContent = tr(lang, 'slotPs1Sub');
@@ -508,6 +547,8 @@ class Mrtcade {
     const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
     let type: ConsoleType = 'ps1';
     if (ext === 'nes') type = 'nes';
+    else if (ext === 'sfc' || ext === 'smc') type = 'snes';
+    else if (ext === 'gba' || ext === 'gb' || ext === 'gbc') type = 'gba';
     else if (ext === 'swf') type = 'flash';
     else if (ext === 'html' || ext === 'htm' || (ext === 'zip' && this.consoleType !== 'ps1')) {
       type = 'web';
@@ -525,7 +566,8 @@ class Mrtcade {
     };
 
     // Persist in local IndexedDB cache for instant future matches
-    void romCache.put(rom);
+    await romCache.put(rom);
+    void this.renderRecentShelf();
     this.roomSignaler.updateActiveGame(rom.name, rom.consoleType);
     await this.selectAndSyncRom(rom);
   }
@@ -997,6 +1039,19 @@ class Mrtcade {
         await jsCore.loadRom(rom);
         this.core = jsCore;
       }
+    } else if (rom.consoleType === 'snes' || rom.consoleType === 'gba') {
+      try {
+        const libCore = new LibretroWasmCore({
+          system: rom.consoleType,
+          volume: this.effectiveVolume(),
+        });
+        await libCore.init(this.canvas);
+        await libCore.loadRom(rom);
+        this.core = libCore;
+      } catch (err: any) {
+        this.setStatus(`${rom.consoleType.toUpperCase()} oyunu açılamadı: ${err?.message ?? err}`, 'err');
+        return;
+      }
     } else if (rom.consoleType === 'flash' || rom.consoleType === 'web') {
       const webCore = new WebGameCore({
         isFlash: rom.consoleType === 'flash',
@@ -1071,8 +1126,10 @@ class Mrtcade {
   // =====================================================================
 
   private bindConnection(): void {
-    $('role-host').addEventListener('click', () => this.setRole('host'));
-    $('role-guest').addEventListener('click', () => this.setRole('guest'));
+    $('role-host').addEventListener('click', () => this.setPanelMode('host'));
+    $('role-guest').addEventListener('click', () => this.setPanelMode('guest'));
+    $('role-lobby').addEventListener('click', () => this.setPanelMode('lobby'));
+    $('btn-refresh-lobby').addEventListener('click', () => void this.fetchInAppLobby());
 
     const quickP2p = $<HTMLInputElement>('chk-direct-p2p-quick');
     quickP2p.checked = this.settings.bypassServerDirectP2P;
@@ -1102,14 +1159,37 @@ class Mrtcade {
     });
   }
 
+  private setPanelMode(tab: 'host' | 'guest' | 'lobby'): void {
+    if (tab === 'host' || tab === 'guest') {
+      this.setRole(tab);
+    }
+    $('role-host').classList.toggle('active', tab === 'host');
+    $('role-guest').classList.toggle('active', tab === 'guest');
+    $('role-lobby').classList.toggle('active', tab === 'lobby');
+    $('panel-host').classList.toggle('hidden', tab !== 'host');
+    $('panel-guest').classList.toggle('hidden', tab !== 'guest');
+    $('panel-lobby').classList.toggle('hidden', tab !== 'lobby');
+
+    if (this.inAppLobbyTimer !== null) {
+      clearInterval(this.inAppLobbyTimer);
+      this.inAppLobbyTimer = null;
+    }
+    if (tab === 'lobby') {
+      void this.fetchInAppLobby();
+      this.inAppLobbyTimer = window.setInterval(() => void this.fetchInAppLobby(), 6000);
+    }
+  }
+
   private setRole(role: PlayerRole): void {
     if (this.connected) return;
     this.roomSignaler.destroy();
     this.role = role;
     $('role-host').classList.toggle('active', role === 'host');
     $('role-guest').classList.toggle('active', role === 'guest');
+    $('role-lobby').classList.remove('active');
     $('panel-host').classList.toggle('hidden', role !== 'host');
     $('panel-guest').classList.toggle('hidden', role !== 'guest');
+    $('panel-lobby').classList.add('hidden');
     this.updateWebMouseToolbar();
   }
 
@@ -1161,6 +1241,7 @@ class Mrtcade {
 
       btn.disabled = false;
 
+      const hostPassword = $<HTMLInputElement>('txt-host-password').value.trim();
       const answerPayload = await this.roomSignaler.hostRoom(
         roomCode,
         offerPayload,
@@ -1170,6 +1251,7 @@ class Mrtcade {
           romName: this.currentRom.name,
           consoleType: this.currentRom.consoleType,
           isPublic: this.settings.publicRoom,
+          password: hostPassword,
         }
       );
 
@@ -1222,6 +1304,7 @@ class Mrtcade {
         this.syncSettingInputs();
         await this.transport.acceptHostOfferAndCreateAnswerPayload(offer, this.currentRom?.hash ?? 'NONE');
       } else {
+        const guestPassword = $<HTMLInputElement>('txt-guest-password').value.trim();
         await this.roomSignaler.joinRoom(
           raw,
           async (offerPayload) => {
@@ -1237,7 +1320,8 @@ class Mrtcade {
             );
           },
           (msg) => this.setStatus(msg),
-          this.settings.nick
+          this.settings.nick,
+          guestPassword
         );
       }
     } catch (err: any) {
@@ -1577,6 +1661,25 @@ class Mrtcade {
         }
         break;
       }
+
+      case 'SWAP_PLAYERS': {
+        const swapped = Boolean(msg.payload?.swapped);
+        this.engine?.setPlayersSwapped(swapped);
+        this.updateWebMouseToolbar();
+        this.setStatus(
+          swapped ? '1P ↔ 2P kollar değiştirildi!' : '1P ↔ 2P normal düzene döndü.',
+          'info'
+        );
+        if (this.settings.rumble) this.input.triggerRumble(90, 0.3, 0.5);
+        break;
+      }
+
+      case 'CHAT': {
+        const nick = String(msg.payload?.nick || 'Arkadaş').slice(0, 24);
+        const text = String(msg.payload?.text || '').slice(0, 160);
+        if (text) this.appendChatMessage(nick, text);
+        break;
+      }
     }
   }
 
@@ -1615,11 +1718,29 @@ class Mrtcade {
 
   private updateWebMouseToolbar(): void {
     const isWebLike = this.consoleType === 'flash' || this.consoleType === 'web';
+    const isRetroCore = !isWebLike;
     const authBtn = $<HTMLButtonElement>('btn-mouse-auth');
     const lockBtn = $<HTMLButtonElement>('btn-pointer-lock');
+    const swapBtn = $<HTMLButtonElement>('btn-swap-players');
+    const ffBtn = $<HTMLButtonElement>('btn-fast-forward');
+    const saveBtn = $<HTMLButtonElement>('btn-save-slots');
+    const chatBtn = $<HTMLButtonElement>('btn-chat-toggle');
 
     authBtn.classList.toggle('hidden', !isWebLike || !this.connected);
     lockBtn.classList.toggle('hidden', !isWebLike);
+    swapBtn.classList.toggle('hidden', !isRetroCore || !this.connected);
+    ffBtn.classList.toggle('hidden', !isRetroCore || this.connected || !this.currentRom);
+    saveBtn.classList.toggle('hidden', !isRetroCore || !this.currentRom);
+    chatBtn.classList.toggle('hidden', !this.connected);
+    $('chat-overlay').classList.toggle('hidden', !this.connected);
+
+    const swapped = this.engine?.isPlayersSwapped() ?? false;
+    swapBtn.textContent = swapped ? '2P ↔ 1P' : '1P ↔ 2P';
+    swapBtn.classList.toggle('active', swapped);
+    swapBtn.disabled = this.role !== 'host';
+
+    const ffOn = this.engine?.isFastForward() ?? false;
+    ffBtn.classList.toggle('active', ffOn);
 
     const lang = this.settings.lang;
     const iHaveAuth = !this.connected || this.role === this.mouseAuthority;
@@ -1682,6 +1803,40 @@ class Mrtcade {
       else void this.screen.requestFullscreen();
     };
 
+    $('btn-swap-players').addEventListener('click', () => {
+      if (!this.connected || this.role !== 'host' || !this.engine) return;
+      const next = !this.engine.isPlayersSwapped();
+      this.engine.setPlayersSwapped(next);
+      this.transport.sendControl({ type: 'SWAP_PLAYERS', payload: { swapped: next } });
+      this.updateWebMouseToolbar();
+      if (this.settings.rumble) this.input.triggerRumble(90, 0.35, 0.55);
+      this.setStatus(next ? '1P ↔ 2P kollar değiştirildi!' : '1P ↔ 2P normal düzene döndü.', 'ok');
+    });
+
+    const setFastForward = (on: boolean) => {
+      if (!this.engine) return;
+      const active = this.engine.setFastForward(on);
+      $('btn-fast-forward').classList.toggle('active', active);
+      this.core?.setVolume?.(active ? this.effectiveVolume() * 0.25 : this.effectiveVolume());
+    };
+
+    $('btn-fast-forward').addEventListener('click', () => {
+      if (!this.engine) return;
+      setFastForward(!this.engine.isFastForward());
+    });
+    window.addEventListener('blur', () => {
+      if (this.engine?.isFastForward()) setFastForward(false);
+    });
+
+    $('btn-stop-spectate').addEventListener('click', () => this.stopSpectating());
+    $('btn-rumble-test').addEventListener('click', () => {
+      const ok = this.input.triggerRumble(200, 0.5, 0.75);
+      this.setStatus(
+        ok ? 'Kol titreşim testi gönderildi!' : 'Titreşim destekleyen bağlı kol bulunamadı.',
+        ok ? 'ok' : 'warn'
+      );
+    });
+
     $('btn-pause').addEventListener('click', () => this.togglePause());
     $('btn-reset').addEventListener('click', () => void triggerReset());
     $('btn-fullscreen').addEventListener('click', toggleFullscreen);
@@ -1690,7 +1845,7 @@ class Mrtcade {
     });
 
     window.addEventListener('keydown', (e) => {
-      if (this.dialog.open || this.flashLibDialog.open || this.onboardingDialog.open || this.listeningSlot) return;
+      if (this.dialog.open || this.flashLibDialog.open || this.onboardingDialog.open || this.saveSlotsDialog.open || this.listeningSlot) return;
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
       const hk = this.settings.hotkeys;
@@ -1709,6 +1864,28 @@ class Mrtcade {
       } else if (hk.mouseAuth && e.code === hk.mouseAuth) {
         e.preventDefault();
         $('btn-mouse-auth').click();
+      } else if (hk.quickSave && e.code === hk.quickSave && this.currentRom && !this.input.webGameMode) {
+        e.preventDefault();
+        void this.saveToSlot(1);
+      } else if (hk.quickLoad && e.code === hk.quickLoad && this.currentRom && !this.input.webGameMode) {
+        e.preventDefault();
+        void this.loadFromSlot(1);
+      } else if (hk.screenshot && e.code === hk.screenshot) {
+        e.preventDefault();
+        this.takeScreenshot();
+      } else if (hk.fastForward && e.code === hk.fastForward && !this.connected && !this.input.webGameMode && !e.repeat) {
+        e.preventDefault();
+        setFastForward(true);
+      } else if (hk.chat && e.code === hk.chat && this.connected && !this.input.isKeyBound(hk.chat)) {
+        e.preventDefault();
+        this.toggleChatInput(true);
+      }
+    });
+
+    window.addEventListener('keyup', (e) => {
+      const hk = this.settings.hotkeys;
+      if (hk.fastForward && e.code === hk.fastForward && this.engine?.isFastForward()) {
+        setFastForward(false);
       }
     });
 
@@ -2311,10 +2488,21 @@ class Mrtcade {
     const s = this.settings;
     this.screen.classList.toggle('crt', s.scanlines);
     this.screen.style.setProperty('--scan', String((s.scanlineStrength / 100) * 0.6));
+    this.screen.classList.toggle('filter-crt-curve', s.videoFilter === 'crt-curve');
+    this.screen.classList.toggle('filter-phosphor', s.videoFilter === 'phosphor');
+    this.screen.classList.toggle('filter-gb-lcd', s.videoFilter === 'gb-lcd');
     this.screen.classList.toggle('smooth', s.smoothing);
     this.screen.classList.toggle('stretch', s.aspect === 'stretch');
     const webAuto = (this.consoleType === 'web' || this.consoleType === 'flash') && s.aspect !== 'stretch';
-    const ar = webAuto ? this.webAspect : s.aspect === 'native' && this.consoleType === 'nes' ? 256 / 240 : 4 / 3;
+    const nativeAr =
+      this.consoleType === 'nes'
+        ? 256 / 240
+        : this.consoleType === 'snes'
+          ? 256 / 224
+          : this.consoleType === 'gba'
+            ? 240 / 160
+            : 4 / 3;
+    const ar = webAuto ? this.webAspect : s.aspect === 'native' ? nativeAr : 4 / 3;
     this.screen.classList.toggle('auto-ar', webAuto);
     this.screen.style.setProperty('--screen-ar', String(ar));
     this.screen.style.setProperty('--ar-num', String(ar));
@@ -2471,6 +2659,7 @@ class Mrtcade {
         break;
       case 'scanlines':
       case 'scanlineStrength':
+      case 'videoFilter':
       case 'smoothing':
       case 'aspect':
       case 'showStats':
@@ -2544,6 +2733,596 @@ class Mrtcade {
     osc.start();
     osc.stop(ctx.currentTime + 0.22);
     osc.onended = () => void ctx.close();
+  }
+
+  // =====================================================================
+  // v2.3.0: Son Oynananlar, Save Slots, Capture, P2P Chat, Lobi & Seyirci
+  // =====================================================================
+
+  private bindRecentShelf(): void {
+    $('btn-clear-cache').addEventListener('click', async () => {
+      await romCache.clear();
+      await this.renderRecentShelf();
+      this.setStatus(
+        this.settings.lang === 'en' ? 'Local ROM cache cleared.' : 'Yerel oyun önbelleği temizlendi.',
+        'ok'
+      );
+    });
+  }
+
+  private async renderRecentShelf(): Promise<void> {
+    const shelf = $('recent-shelf');
+    const list = $('recent-list');
+    const items = await romCache.listMeta();
+    if (items.length === 0) {
+      shelf.classList.add('hidden');
+      list.innerHTML = '';
+      return;
+    }
+    shelf.classList.remove('hidden');
+    list.innerHTML = '';
+    for (const item of items.slice(0, 12)) {
+      const row = document.createElement('div');
+      row.className = 'recent-row';
+
+      const star = document.createElement('button');
+      star.type = 'button';
+      star.className = 'recent-star' + (item.favorite ? ' on' : '');
+      star.textContent = item.favorite ? '★' : '☆';
+      star.addEventListener('click', async () => {
+        await romCache.toggleFavorite(item.hash);
+        await this.renderRecentShelf();
+      });
+
+      const openBtn = document.createElement('button');
+      openBtn.type = 'button';
+      openBtn.className = 'recent-open';
+      const tag = document.createElement('span');
+      tag.className = 'recent-tag';
+      tag.textContent = item.consoleType.toUpperCase();
+      const title = document.createElement('span');
+      title.textContent = item.name.replace(/\.[^.]+$/, '');
+      openBtn.append(tag, title);
+      openBtn.addEventListener('click', async () => {
+        const rom = await romCache.get(item.hash);
+        if (!rom) return;
+        await romCache.put(rom);
+        this.roomSignaler.updateActiveGame(rom.name, rom.consoleType);
+        await this.selectAndSyncRom(rom);
+        void this.renderRecentShelf();
+      });
+
+      row.append(star, openBtn);
+      list.appendChild(row);
+    }
+  }
+
+  private bindSaveSlots(): void {
+    $('btn-save-slots').addEventListener('click', () => {
+      if (!this.currentRom || this.input.webGameMode) return;
+      void this.renderSaveSlots();
+      if (!this.saveSlotsDialog.open) this.saveSlotsDialog.showModal();
+    });
+    $('btn-close-saves').addEventListener('click', () => this.saveSlotsDialog.close());
+    this.saveSlotsDialog.addEventListener('click', (e) => {
+      if (e.target === this.saveSlotsDialog) this.saveSlotsDialog.close();
+    });
+  }
+
+  private captureCanvasThumb(): string {
+    try {
+      const c = document.createElement('canvas');
+      c.width = 160;
+      c.height = 112;
+      const ctx = c.getContext('2d');
+      if (ctx) {
+        ctx.drawImage(this.canvas, 0, 0, c.width, c.height);
+        return c.toDataURL('image/jpeg', 0.6);
+      }
+    } catch {}
+    return '';
+  }
+
+  private async saveToSlot(slot: number): Promise<void> {
+    if (!this.currentRom || !this.core || this.input.webGameMode) return;
+    const bytes = await this.core.saveStateAsync();
+    if (!bytes || bytes.byteLength === 0) {
+      this.setStatus('Bu çekirdek için anlık kayıt alınamadı.', 'warn');
+      return;
+    }
+    const thumb = this.captureCanvasThumb();
+    const frame = this.engine?.getCurrentFrame() ?? 0;
+    await romCache.saveStateSlot(this.currentRom.hash, slot, bytes, thumb, frame);
+    if (this.settings.rumble) this.input.triggerRumble(60, 0.2, 0.3);
+    this.setStatus(
+      this.settings.lang === 'en'
+        ? `Saved to Slot #${slot} (${(bytes.byteLength / 1024).toFixed(0)} KB).`
+        : `Slot #${slot} kaydedildi (${(bytes.byteLength / 1024).toFixed(0)} KB).`,
+      'ok'
+    );
+    if (this.saveSlotsDialog.open) void this.renderSaveSlots();
+  }
+
+  private async loadFromSlot(slot: number): Promise<void> {
+    if (!this.currentRom || !this.core || !this.engine || this.input.webGameMode) return;
+    const rec = await romCache.loadStateSlot(this.currentRom.hash, slot);
+    if (!rec) {
+      this.setStatus(
+        this.settings.lang === 'en' ? `Slot #${slot} is empty.` : `Slot #${slot} boş.`,
+        'warn'
+      );
+      return;
+    }
+    if (this.connected && this.role === 'guest') {
+      this.setStatus(
+        this.settings.lang === 'en'
+          ? 'Only the Host can load a Save State during an online match.'
+          : 'Online maçta sadece oda sahibi kayıt yükleyebilir.',
+        'warn'
+      );
+      return;
+    }
+    await this.engine.applySynchronizedState(rec.frame, rec.bytes);
+    if (this.connected && this.role === 'host') {
+      await this.transport.sendSaveState(rec.frame, rec.bytes, false);
+    }
+    if (this.settings.rumble) this.input.triggerRumble(80, 0.3, 0.45);
+    this.setStatus(
+      this.settings.lang === 'en'
+        ? `Loaded Slot #${slot}${this.connected ? ' and synced with peer!' : '.'}`
+        : `Slot #${slot} yüklendi${this.connected ? ' ve karşıya eşitlendi!' : '.'}`,
+      'ok'
+    );
+    if (this.saveSlotsDialog.open) this.saveSlotsDialog.close();
+  }
+
+  private async renderSaveSlots(): Promise<void> {
+    const grid = $('save-slots-grid');
+    grid.innerHTML = '';
+    if (!this.currentRom) return;
+    const existing = await romCache.listStateSlots(this.currentRom.hash);
+    const bySlot = new Map(existing.map((s) => [s.slot, s]));
+    const isEn = this.settings.lang === 'en';
+
+    for (let slot = 1; slot <= 5; slot++) {
+      const meta = bySlot.get(slot);
+      const row = document.createElement('div');
+      row.className = 'save-slot-row';
+
+      const thumb = document.createElement('div');
+      thumb.className = 'save-slot-thumb';
+      if (meta?.thumbDataUrl) {
+        const img = document.createElement('img');
+        img.src = meta.thumbDataUrl;
+        thumb.appendChild(img);
+      } else {
+        thumb.textContent = `#${slot}`;
+      }
+
+      const info = document.createElement('div');
+      info.className = 'save-slot-info';
+      const title = document.createElement('strong');
+      title.textContent = `Slot #${slot}${slot === 1 ? (isEn ? ' (Quick)' : ' (Hızlı)') : ''}`;
+      const sub = document.createElement('small');
+      sub.textContent = meta
+        ? `${new Date(meta.savedAt).toLocaleTimeString()} · ${(meta.size / 1024).toFixed(0)} KB`
+        : isEn
+          ? 'Empty'
+          : 'Boş';
+      info.append(title, sub);
+
+      const btns = document.createElement('div');
+      btns.className = 'save-slot-btns';
+      const saveBtn = document.createElement('button');
+      saveBtn.type = 'button';
+      saveBtn.className = 'btn btn-sm btn-accent';
+      saveBtn.textContent = isEn ? 'Save' : 'Kaydet';
+      saveBtn.addEventListener('click', () => void this.saveToSlot(slot));
+      btns.appendChild(saveBtn);
+
+      if (meta) {
+        const loadBtn = document.createElement('button');
+        loadBtn.type = 'button';
+        loadBtn.className = 'btn btn-sm';
+        loadBtn.textContent = isEn ? 'Load' : 'Yükle';
+        loadBtn.addEventListener('click', () => void this.loadFromSlot(slot));
+        const delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.className = 'btn btn-sm btn-ghost';
+        delBtn.textContent = '×';
+        delBtn.addEventListener('click', async () => {
+          if (!this.currentRom) return;
+          await romCache.deleteStateSlot(this.currentRom.hash, slot);
+          void this.renderSaveSlots();
+        });
+        btns.append(loadBtn, delBtn);
+      }
+
+      row.append(thumb, info, btns);
+      grid.appendChild(row);
+    }
+  }
+
+  private bindCaptureControls(): void {
+    $('btn-screenshot').addEventListener('click', () => this.takeScreenshot());
+    $('btn-record-clip').addEventListener('click', () => void this.toggleRecordClip());
+  }
+
+  private takeScreenshot(): void {
+    try {
+      const useVideo = !this.remoteVideo.classList.contains('hidden') && this.remoteVideo.videoWidth > 0;
+      const out = document.createElement('canvas');
+      if (useVideo) {
+        out.width = this.remoteVideo.videoWidth;
+        out.height = this.remoteVideo.videoHeight;
+        out.getContext('2d')?.drawImage(this.remoteVideo, 0, 0);
+      } else {
+        out.width = this.canvas.width || 640;
+        out.height = this.canvas.height || 480;
+        out.getContext('2d')?.drawImage(this.canvas, 0, 0);
+      }
+      out.toBlob((blob) => {
+        if (!blob) return;
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        const base = (this.currentRom?.name || 'mrtcade').replace(/[^a-z0-9_-]+/gi, '_').slice(0, 32);
+        a.href = url;
+        a.download = `${base}-${Date.now()}.png`;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1500);
+        this.setStatus(
+          this.settings.lang === 'en' ? 'Screenshot saved (PNG)!' : 'Ekran görüntüsü kaydedildi (PNG)!',
+          'ok'
+        );
+      }, 'image/png');
+    } catch {
+      this.setStatus('Ekran görüntüsü alınamadı.', 'warn');
+    }
+  }
+
+  private async toggleRecordClip(): Promise<void> {
+    const btn = $('btn-record-clip');
+    if (this.mediaRecorder && this.mediaRecorder.state === 'recording') {
+      this.mediaRecorder.stop();
+      btn.classList.remove('recording');
+      return;
+    }
+
+    try {
+      let stream: MediaStream | null = null;
+      if (!this.remoteVideo.classList.contains('hidden') && this.remoteVideo.srcObject instanceof MediaStream) {
+        stream = this.remoteVideo.srcObject;
+      } else if (this.core instanceof WebGameCore) {
+        stream = await this.core.captureGameStream(60);
+      } else if (typeof (this.canvas as any).captureStream === 'function') {
+        stream = (this.canvas as any).captureStream(60);
+      }
+      if (!stream) {
+        this.setStatus('Video kaydı için aktif oyun ekranı bulunamadı.', 'warn');
+        return;
+      }
+
+      this.recordedChunks = [];
+      const mime = MediaRecorder.isTypeSupported('video/webm;codecs=vp9')
+        ? 'video/webm;codecs=vp9'
+        : 'video/webm';
+      const rec = new MediaRecorder(stream, { mimeType: mime });
+      rec.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) this.recordedChunks.push(ev.data);
+      };
+      rec.onstop = () => {
+        btn.classList.remove('recording');
+        if (this.recordedChunks.length === 0) return;
+        const blob = new Blob(this.recordedChunks, { type: 'video/webm' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `mrtcade-clip-${Date.now()}.webm`;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 2000);
+        this.setStatus(
+          this.settings.lang === 'en' ? 'Video clip saved (.webm)!' : 'Video klibi indirildi (.webm)!',
+          'ok'
+        );
+      };
+      rec.start(250);
+      this.mediaRecorder = rec;
+      btn.classList.add('recording');
+      this.setStatus(
+        this.settings.lang === 'en' ? 'Recording clip… Click ● again to stop.' : 'Klip kaydı başladı… Durdurmak için tekrar ● tıkla.',
+        'ok'
+      );
+    } catch {
+      this.setStatus('Video kaydı başlatılamadı.', 'warn');
+    }
+  }
+
+  private bindChat(): void {
+    const form = $<HTMLFormElement>('chat-form');
+    const input = $<HTMLInputElement>('chat-input');
+
+    $('btn-chat-toggle').addEventListener('click', () => this.toggleChatInput(!this.chatOpen));
+
+    document.querySelectorAll<HTMLButtonElement>('[data-qchat]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const text = btn.dataset.qchat || '';
+        if (text) this.sendChatMessage(text);
+        this.toggleChatInput(false);
+      });
+    });
+
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const text = input.value.trim();
+      input.value = '';
+      if (text) this.sendChatMessage(text);
+      this.toggleChatInput(false);
+    });
+
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        this.toggleChatInput(false);
+      }
+    });
+  }
+
+  private toggleChatInput(open: boolean): void {
+    if (!this.connected) open = false;
+    this.chatOpen = open;
+    $('chat-overlay').classList.toggle('open', open);
+    $('chat-input-wrap').classList.toggle('hidden', !open);
+    if (open) {
+      setTimeout(() => $<HTMLInputElement>('chat-input').focus(), 20);
+    }
+  }
+
+  private sendChatMessage(raw: string): void {
+    const text = raw.trim().slice(0, 160);
+    if (!text || !this.connected) return;
+    const nick = this.settings.nick.trim() || 'Oyuncu';
+    this.transport.sendControl({ type: 'CHAT', payload: { nick, text } });
+    this.appendChatMessage(nick, text);
+  }
+
+  private appendChatMessage(nick: string, text: string): void {
+    const log = $('chat-log');
+    const div = document.createElement('div');
+    div.className = 'chat-msg';
+    const b = document.createElement('b');
+    b.textContent = nick;
+    div.append(b, document.createTextNode(text));
+    log.appendChild(div);
+    while (log.children.length > 8) log.firstElementChild?.remove();
+    log.scrollTop = log.scrollHeight;
+    window.setTimeout(() => div.classList.add('faded'), 6500);
+  }
+
+  private async fetchInAppLobby(): Promise<void> {
+    const listEl = $('inapp-lobby-list');
+    const countEl = $('inapp-lobby-count');
+    const base = this.resolveEffectiveServerUrl().replace(/\/+$/, '');
+    const isEn = this.settings.lang === 'en';
+    if (!base) {
+      countEl.textContent = isEn ? 'Direct P2P active' : 'Doğrudan P2P açık';
+      listEl.innerHTML = `<div class="hint">${isEn ? 'Disable Direct P2P to browse the Live Lobby.' : 'Canlı lobiyi görmek için Doğrudan P2P seçeneğini kapat.'}</div>`;
+      return;
+    }
+
+    try {
+      const res = await fetch(`${base}/api/lobby`, { cache: 'no-store' });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const data = await res.json();
+      const rooms: LobbyRoomItem[] = Array.isArray(data.rooms) ? data.rooms : [];
+      countEl.textContent = isEn
+        ? `${data.onlinePlayers ?? 0} online · ${rooms.length} room(s)`
+        : `${data.onlinePlayers ?? 0} çevrimiçi · ${rooms.length} oda`;
+
+      listEl.innerHTML = '';
+      if (rooms.length === 0) {
+        listEl.innerHTML = `<div class="hint">${isEn ? 'No open rooms right now.' : 'Şu an açık oda yok.'}</div>`;
+        return;
+      }
+
+      for (const r of rooms) {
+        const card = document.createElement('div');
+        card.className = 'ilob-card';
+
+        const top = document.createElement('div');
+        top.className = 'ilob-top';
+        const title = document.createElement('div');
+        title.className = 'ilob-title';
+        title.textContent = `${r.hasPassword ? '🔒 ' : ''}${r.romName}`;
+        const badge = document.createElement('span');
+        badge.className = 'recent-tag';
+        badge.textContent = String(r.consoleType || 'nes').toUpperCase();
+        top.append(title, badge);
+
+        const meta = document.createElement('div');
+        meta.className = 'ilob-meta';
+        meta.textContent = r.guestNick
+          ? `👤 ${r.hostNick} vs 👤 ${r.guestNick}${r.spectators ? ` · 👁 ${r.spectators}` : ''}`
+          : `👤 ${r.hostNick} · ${r.state === 'waiting' ? (isEn ? 'Waiting' : 'Bekliyor') : (isEn ? 'Playing' : 'Oyunda')}`;
+
+        const actions = document.createElement('div');
+        actions.className = 'ilob-actions';
+
+        if (r.state === 'waiting' && !r.isDemo) {
+          const joinBtn = document.createElement('button');
+          joinBtn.type = 'button';
+          joinBtn.className = 'btn btn-sm btn-accent';
+          joinBtn.textContent = isEn ? 'Join' : 'Katıl';
+          joinBtn.addEventListener('click', () => {
+            let pw = '';
+            if (r.hasPassword) {
+              pw = window.prompt(isEn ? 'Enter room password:' : 'Oda şifresini gir:') ?? '';
+              if (!pw) return;
+            }
+            this.setPanelMode('guest');
+            $<HTMLInputElement>('txt-guest-offer-input').value = r.roomCode;
+            $<HTMLInputElement>('txt-guest-password').value = pw;
+            void this.joinWithCode();
+          });
+          actions.appendChild(joinBtn);
+        }
+
+        if (!r.isDemo) {
+          const watchBtn = document.createElement('button');
+          watchBtn.type = 'button';
+          watchBtn.className = 'btn btn-sm';
+          watchBtn.textContent = isEn ? '👁 Watch' : '👁 İzle';
+          watchBtn.addEventListener('click', () => {
+            let pw = '';
+            if (r.hasPassword) {
+              pw = window.prompt(isEn ? 'Enter room password:' : 'Oda şifresini gir:') ?? '';
+              if (!pw) return;
+            }
+            this.startSpectating(r.roomCode, pw);
+          });
+          actions.appendChild(watchBtn);
+        }
+
+        card.append(top, meta, actions);
+        listEl.appendChild(card);
+      }
+    } catch {
+      listEl.innerHTML = `<div class="hint">${isEn ? 'Could not load lobby.' : 'Lobi yüklenemedi.'}</div>`;
+    }
+  }
+
+  private bindSpectatorHostHooks(): void {
+    this.roomSignaler.onSpectateJoin = async (spectatorId, nick) => {
+      try {
+        let stream: MediaStream | null = null;
+        if (this.core instanceof WebGameCore) {
+          stream = await this.core.captureGameStream(60);
+        } else if (typeof (this.canvas as any).captureStream === 'function') {
+          stream = (this.canvas as any).captureStream(60);
+        }
+        if (!stream) return;
+
+        const iceServers = this.roomSignaler.sessionInfo?.iceServers ?? [
+          { urls: 'stun:stun.l.google.com:19302' },
+        ];
+        const pc = new RTCPeerConnection({
+          iceServers,
+          iceTransportPolicy:
+            this.settings.privacyMode === 'relay-fake-ip' && iceServers.some((s) => String(s.urls).includes('turn:'))
+              ? 'relay'
+              : 'all',
+        });
+        this.spectatorPcs.set(spectatorId, pc);
+        for (const track of stream.getTracks()) {
+          pc.addTrack(track, stream);
+        }
+        const offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
+        await new Promise<void>((resolve) => {
+          if (pc.iceGatheringState === 'complete') return resolve();
+          const done = () => {
+            if (pc.iceGatheringState === 'complete') {
+              pc.removeEventListener('icegatheringstatechange', done);
+              resolve();
+            }
+          };
+          pc.addEventListener('icegatheringstatechange', done);
+          setTimeout(resolve, 2500);
+        });
+        if (pc.localDescription?.sdp) {
+          this.roomSignaler.sendSpectateOffer(spectatorId, pc.localDescription.sdp);
+          this.setStatus(`👁 ${nick} maçını izlemeye başladı.`, 'info');
+        }
+      } catch {}
+    };
+
+    this.roomSignaler.onSpectateAnswer = async (spectatorId, sdp) => {
+      const pc = this.spectatorPcs.get(spectatorId);
+      if (!pc) return;
+      try {
+        await pc.setRemoteDescription({ type: 'answer', sdp });
+      } catch {}
+    };
+
+    this.roomSignaler.onSpectateLeave = (spectatorId) => {
+      const pc = this.spectatorPcs.get(spectatorId);
+      if (pc) {
+        try { pc.close(); } catch {}
+        this.spectatorPcs.delete(spectatorId);
+      }
+    };
+  }
+
+  private startSpectating(roomCode: string, password: string): void {
+    this.stopSpectating();
+    const serverUrl = this.resolveEffectiveServerUrl();
+    this.roomSignaler.setServerUrl(serverUrl);
+    this.setStatus(`"${roomCode}" odasına seyirci olarak bağlanılıyor…`);
+
+    this.spectatingCleanup = this.roomSignaler.spectateRoom(
+      roomCode,
+      this.settings.nick,
+      password,
+      async (offerSdp, romName, consoleType) => {
+        const iceServers = this.roomSignaler.sessionInfo?.iceServers ?? [
+          { urls: 'stun:stun.l.google.com:19302' },
+        ];
+        const pc = new RTCPeerConnection({
+          iceServers,
+          iceTransportPolicy:
+            this.settings.privacyMode === 'relay-fake-ip' && iceServers.some((s) => String(s.urls).includes('turn:'))
+              ? 'relay'
+              : 'all',
+        });
+        this.spectatingPc = pc;
+        pc.ontrack = (ev) => {
+          const stream = ev.streams[0] || new MediaStream([ev.track]);
+          this.remoteVideo.srcObject = stream;
+          this.remoteVideo.classList.remove('hidden');
+          this.remoteVideo.volume = this.effectiveVolume();
+          this.remoteVideo.muted = this.settings.muted;
+          this.remoteVideo.play().catch(() => {});
+          $('btn-stop-spectate').classList.remove('hidden');
+          $('rom-name-label').textContent = `👁 ${romName.replace(/\.[^.]+$/, '')}`;
+          $('console-plate').textContent = `${String(consoleType).toUpperCase()} · SEYİRCİ`;
+          this.setStatus(`👁 "${romName}" canlı izleniyor (salt-okunur seyirci modu).`, 'ok');
+        };
+        await pc.setRemoteDescription({ type: 'offer', sdp: offerSdp });
+        const ans = await pc.createAnswer();
+        await pc.setLocalDescription(ans);
+        await new Promise<void>((resolve) => {
+          if (pc.iceGatheringState === 'complete') return resolve();
+          const done = () => {
+            if (pc.iceGatheringState === 'complete') {
+              pc.removeEventListener('icegatheringstatechange', done);
+              resolve();
+            }
+          };
+          pc.addEventListener('icegatheringstatechange', done);
+          setTimeout(resolve, 2500);
+        });
+        return pc.localDescription?.sdp ?? '';
+      },
+      (err) => {
+        this.setStatus(err, 'err');
+        this.stopSpectating();
+      }
+    );
+  }
+
+  private stopSpectating(): void {
+    if (this.spectatingCleanup) {
+      this.spectatingCleanup();
+      this.spectatingCleanup = null;
+    }
+    if (this.spectatingPc) {
+      try { this.spectatingPc.close(); } catch {}
+      this.spectatingPc = null;
+    }
+    $('btn-stop-spectate').classList.add('hidden');
+    if (this.remotePlayMode === 'none') {
+      this.remoteVideo.srcObject = null;
+      this.remoteVideo.classList.add('hidden');
+    }
   }
 
   // =====================================================================
@@ -2793,6 +3572,12 @@ class Mrtcade {
     if (isWebLike) {
       slotTitle.textContent = tr(lang, 'slotWebTitle');
       slotSub.textContent = tr(lang, 'slotWebSub');
+    } else if (this.consoleType === 'snes') {
+      slotTitle.textContent = tr(lang, 'slotSnesTitle');
+      slotSub.textContent = tr(lang, 'slotSnesSub');
+    } else if (this.consoleType === 'gba') {
+      slotTitle.textContent = tr(lang, 'slotGbaTitle');
+      slotSub.textContent = tr(lang, 'slotGbaSub');
     } else if (this.consoleType === 'ps1') {
       slotTitle.textContent = tr(lang, 'slotPs1Title');
       slotSub.textContent = tr(lang, 'slotPs1Sub');
