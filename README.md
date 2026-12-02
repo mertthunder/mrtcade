@@ -3,7 +3,8 @@
 </p>
 
 <p align="center">
-  <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-ff6a2b?style=flat-square" alt="MIT License" /></a>
+  <a href="https://mrtcade.online"><img src="https://img.shields.io/badge/website-mrtcade.online-ff6a2b?style=flat-square" alt="Website" /></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-1e1d1b?style=flat-square" alt="MIT License" /></a>
   <img src="https://img.shields.io/badge/platform-Windows%20(.exe)-1e1d1b?style=flat-square" alt="Windows Desktop" />
   <img src="https://img.shields.io/badge/consoles-NES%20%C2%B7%20PS1%20%C2%B7%20Flash%20%C2%B7%20HTML5-2b2926?style=flat-square" alt="Consoles" />
   <img src="https://img.shields.io/badge/transport-WebRTC%20P2P%20%2B%20Relay-a3e36b?style=flat-square&labelColor=1e1d1b" alt="WebRTC P2P" />
@@ -12,6 +13,10 @@
 </p>
 
 <h3 align="center">Classic games. Modern link. One desktop client.</h3>
+
+<p align="center">
+  <strong>Website &amp; Download:</strong> <a href="https://mrtcade.online">https://mrtcade.online</a>
+</p>
 
 <p align="center">
   <strong>mrtcade</strong> is a lightweight, zero-install Windows desktop (<code>mrtcade.exe</code>) <strong>P2P (WebRTC) retro &amp; Flash netplay</strong> client for playing <strong>NES</strong>, <strong>PlayStation (PS1)</strong>, <strong>Flash (<code>.swf</code>)</strong>, and <strong>HTML5</strong> games together with friends.
