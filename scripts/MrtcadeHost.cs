@@ -657,6 +657,16 @@ namespace MrtcadeHost
                             _closeRequested = false;
                             HandleArchiveSwfProxy(stream, query);
                         }
+                        else if (path == "/api/hh-search")
+                        {
+                            _closeRequested = false;
+                            HandleHomebrewHubSearchProxy(stream, query);
+                        }
+                        else if (path == "/api/hh-fetch")
+                        {
+                            _closeRequested = false;
+                            HandleHomebrewHubFileProxy(stream, query);
+                        }
                         else if (path == "/api/ping")
                         {
                             _closeRequested = false;
@@ -731,6 +741,62 @@ namespace MrtcadeHost
                     wc.Headers.Add("User-Agent", "mrtcade/2.1");
                     byte[] data = wc.DownloadData(targetUrl);
                     WriteResponse(stream, "200 OK", "application/x-shockwave-flash", data);
+                }
+            }
+            catch (Exception ex)
+            {
+                WriteResponse(stream, "502 Bad Gateway", "text/plain; charset=utf-8", Encoding.UTF8.GetBytes(ex.Message));
+            }
+        }
+
+        private static void HandleHomebrewHubSearchProxy(NetworkStream stream, string query)
+        {
+            try
+            {
+                string page = GetQueryParam(query, "page").Trim();
+                string results = GetQueryParam(query, "results").Trim();
+                string q = GetQueryParam(query, "q").Trim();
+                string tags = GetQueryParam(query, "tags").Trim();
+                if (string.IsNullOrEmpty(page)) page = "1";
+                if (string.IsNullOrEmpty(results)) results = "24";
+
+                var sb = new StringBuilder("https://hh3.gbdev.io/api/search?platform=NES");
+                sb.Append("&page=").Append(Uri.EscapeDataString(page));
+                sb.Append("&results=").Append(Uri.EscapeDataString(results));
+                if (!string.IsNullOrEmpty(q)) sb.Append("&q=").Append(Uri.EscapeDataString(q));
+                if (!string.IsNullOrEmpty(tags)) sb.Append("&tags=").Append(Uri.EscapeDataString(tags));
+
+                ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072 | SecurityProtocolType.Tls12;
+                using (WebClient wc = new WebClient())
+                {
+                    wc.Headers.Add("User-Agent", "mrtcade/2.2");
+                    byte[] data = wc.DownloadData(sb.ToString());
+                    WriteResponse(stream, "200 OK", "application/json; charset=utf-8", data);
+                }
+            }
+            catch (Exception ex)
+            {
+                WriteResponse(stream, "502 Bad Gateway", "text/plain; charset=utf-8", Encoding.UTF8.GetBytes(ex.Message));
+            }
+        }
+
+        private static void HandleHomebrewHubFileProxy(NetworkStream stream, string query)
+        {
+            try
+            {
+                string target = GetQueryParam(query, "url").Trim();
+                if (!target.StartsWith("https://hh3.gbdev.io/static/", StringComparison.OrdinalIgnoreCase) || target.Contains(".."))
+                {
+                    WriteResponse(stream, "400 Bad Request", "text/plain", Encoding.UTF8.GetBytes("invalid url"));
+                    return;
+                }
+
+                ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072 | SecurityProtocolType.Tls12;
+                using (WebClient wc = new WebClient())
+                {
+                    wc.Headers.Add("User-Agent", "mrtcade/2.2");
+                    byte[] data = wc.DownloadData(target);
+                    WriteResponse(stream, "200 OK", "application/octet-stream", data);
                 }
             }
             catch (Exception ex)

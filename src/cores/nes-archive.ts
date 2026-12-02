@@ -1,8 +1,9 @@
 /**
  * Homebrew Hub (hh3.gbdev.io) NES Archive API client for mrtcade.
- * - Searches curated open-source & homebrew NES (.nes) ROMs via official CORS-enabled API
- * - Zero server disk usage: ROMs and screenshots stream directly from hh3.gbdev.io
- * - Supports instant peer link pushing (ROM_ARCHIVE_PUSH) + IndexedDB caching
+ * - Searches curated open-source & homebrew NES (.nes) ROMs
+ * - Uses local mrtcade.exe proxy (/api/hh-search) or mrtcade.online CORS proxy first
+ *   because hh3.gbdev.io does not send ACAO headers for 127.0.0.1 origins.
+ * - Zero server disk usage: ROMs & screenshots stream directly from hh3.gbdev.io (ACAO: *)
  */
 
 export interface NesArchiveItem {
@@ -46,6 +47,18 @@ function encodePathSegments(path: string): string {
     .join('/');
 }
 
+function isRunningUnderExeLoopback(): boolean {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    return (
+      window.location.hostname === '127.0.0.1' &&
+      (params.get('mode') === 'exe' || params.get('mode') === 'web')
+    );
+  } catch {
+    return false;
+  }
+}
+
 function extractDeveloper(raw: unknown): string {
   if (typeof raw === 'string') return raw.trim();
   if (Array.isArray(raw)) {
@@ -85,7 +98,8 @@ export async function searchNesArchive(options: {
   tag?: string;
   page?: number;
   results?: number;
-}): Promise<{ items: NesArchiveItem[]; pageCurrent: number; pageTotal: number; totalApprox: number }> {
+  serverBaseUrl?: string;
+}): Promise<{ items: NesArchiveItem[]; pageCurrent: number; pageTotal: number; totalCount: number }> {
   const page = Math.max(1, options.page ?? 1);
   const results = Math.max(6, Math.min(30, options.results ?? 24));
 
@@ -100,16 +114,41 @@ export async function searchNesArchive(options: {
   if (q) params.set('q', q);
   if (tag && tag !== '__CACHED__') params.set('tags', tag);
 
-  const res = await fetch(`${HH_BASE}/api/search?${params.toString()}`);
-  if (!res.ok) {
-    throw new Error(`NES arşivi araması başarısız (HTTP ${res.status})`);
+  const qs = params.toString();
+  const endpoints: string[] = [];
+  if (isRunningUnderExeLoopback()) {
+    endpoints.push(`/api/hh-search?${qs}`);
+  }
+  const serverBase = (options.serverBaseUrl || 'https://mrtcade.online').trim().replace(/\/+$/, '');
+  if (serverBase) {
+    endpoints.push(`${serverBase}/api/nes-archive/search?${qs}`);
+  }
+  endpoints.push(`${HH_BASE}/api/search?${qs}`);
+
+  let data: any = null;
+  let lastErr: unknown = null;
+  for (const url of endpoints) {
+    try {
+      const res = await fetch(url);
+      if (!res.ok) {
+        lastErr = new Error(`HTTP ${res.status}`);
+        continue;
+      }
+      data = await res.json();
+      break;
+    } catch (err) {
+      lastErr = err;
+    }
   }
 
-  const data = await res.json();
+  if (!data) {
+    throw new Error(`NES arşivi alınamadı: ${lastErr instanceof Error ? lastErr.message : String(lastErr)}`);
+  }
+
   const entries: any[] = Array.isArray(data?.entries) ? data.entries : [];
   const pageCurrent = Math.max(1, Number(data?.page_current ?? page));
   const pageTotal = Math.max(1, Number(data?.page_total ?? 1));
-  const resultsCount = Number(data?.results ?? entries.length);
+  const totalCount = Math.max(entries.length, Number(data?.results ?? entries.length));
 
   const items: NesArchiveItem[] = [];
   for (const e of entries) {
@@ -143,8 +182,7 @@ export async function searchNesArchive(options: {
     });
   }
 
-  const totalApprox = pageTotal <= 1 ? items.length : Math.max(items.length, pageTotal * resultsCount);
-  return { items, pageCurrent, pageTotal, totalApprox };
+  return { items, pageCurrent, pageTotal, totalCount };
 }
 
 export function isAllowedNesArchiveUrl(url: string): boolean {
@@ -156,19 +194,7 @@ export function isAllowedNesArchiveUrl(url: string): boolean {
   }
 }
 
-export async function downloadNesRom(
-  downloadUrl: string,
-  onProgress?: (pct: number) => void
-): Promise<Uint8Array> {
-  if (!isAllowedNesArchiveUrl(downloadUrl)) {
-    throw new Error('Geçersiz NES arşiv bağlantısı.');
-  }
-
-  const res = await fetch(downloadUrl);
-  if (!res.ok) {
-    throw new Error(`NES ROM indirilemedi (HTTP ${res.status})`);
-  }
-
+async function readStreamWithProgress(res: Response, onProgress?: (pct: number) => void): Promise<Uint8Array> {
   const total = Number(res.headers.get('content-length') || 0);
   if (!res.body || typeof res.body.getReader !== 'function') {
     const buf = new Uint8Array(await res.arrayBuffer());
@@ -198,11 +224,41 @@ export async function downloadNesRom(
     full.set(c, offset);
     offset += c.byteLength;
   }
-
-  if (full.byteLength < 16) {
-    throw new Error('İndirilen .nes dosyası boş veya geçersiz.');
-  }
-
   onProgress?.(100);
   return full;
+}
+
+export async function downloadNesRom(
+  downloadUrl: string,
+  onProgress?: (pct: number) => void
+): Promise<Uint8Array> {
+  if (!isAllowedNesArchiveUrl(downloadUrl)) {
+    throw new Error('Geçersiz NES arşiv bağlantısı.');
+  }
+
+  const urls = [downloadUrl];
+  if (isRunningUnderExeLoopback()) {
+    urls.push(`/api/hh-fetch?url=${encodeURIComponent(downloadUrl)}`);
+  }
+
+  let lastErr: unknown = null;
+  for (const url of urls) {
+    try {
+      const res = await fetch(url);
+      if (!res.ok) {
+        lastErr = new Error(`HTTP ${res.status}`);
+        continue;
+      }
+      const bytes = await readStreamWithProgress(res, onProgress);
+      if (bytes.byteLength < 16) {
+        lastErr = new Error('İndirilen .nes dosyası boş veya geçersiz.');
+        continue;
+      }
+      return bytes;
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+
+  throw new Error(`NES ROM indirilemedi: ${lastErr instanceof Error ? lastErr.message : String(lastErr)}`);
 }

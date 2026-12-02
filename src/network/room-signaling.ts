@@ -80,6 +80,8 @@ function toWsUrl(serverBaseUrl: string): string {
 export class NanoidRoomSignaler {
   private sockets: WebSocket[] = [];
   private serverWs: WebSocket | null = null;
+  private serverPingTimer: number | null = null;
+  private serverReconnectTimer: number | null = null;
   private bc: BroadcastChannel | null = null;
   private announceInterval: number | null = null;
   private closed = false;
@@ -107,7 +109,7 @@ export class NanoidRoomSignaler {
         resolve(info);
       };
 
-      const timeout = window.setTimeout(() => done(null), 2200);
+      const timeout = window.setTimeout(() => done(null), 5000);
       try {
         const ws = new WebSocket(wsUrl);
         ws.onopen = () => {
@@ -166,44 +168,63 @@ export class NanoidRoomSignaler {
         resolve(answer);
       };
 
-      // 1. Self-hosted mrtcade Fake IP Signaling Server (if configured)
+      // 1. Self-hosted mrtcade Virtual IP Signaling & Live Lobby Server
       const wsUrl = toWsUrl(this.serverUrl);
       if (wsUrl) {
-        try {
-          const sws = new WebSocket(wsUrl);
-          this.serverWs = sws;
-          sws.onopen = () => {
-            sws.send(
-              JSON.stringify({
-                type: 'HOST_ROOM',
-                roomCode: cleanCode,
-                offer: offerPayload,
-                nick: meta?.nick ?? 'Oyuncu',
-                romName: meta?.romName ?? offerPayload.romName,
-                consoleType: meta?.consoleType ?? offerPayload.consoleType,
-                isPublic: meta?.isPublic ?? true,
-              })
-            );
-            onStatus?.(
-              `Oda aktif (${cleanCode})${this.sessionInfo?.fakeIp ? ` · Fake IP: ${this.sessionInfo.fakeIp}` : ''}. Arkadaşın bekleniyor…`
-            );
-          };
-          sws.onmessage = (ev) => {
-            try {
-              const msg = JSON.parse(String(ev.data));
-              if (msg.type === 'SESSION_ASSIGNED' && msg.fakeIp) {
-                this.sessionInfo = {
-                  fakeIp: String(msg.fakeIp),
-                  iceServers: Array.isArray(msg.iceServers) ? msg.iceServers : [],
-                  onlineCount: Number(msg.onlineCount || 1),
-                  roomCount: Number(msg.roomCount || 1),
-                };
-              } else if (msg.type === 'GUEST_ANSWER' && msg.answer?.type === 'answer') {
-                finish(msg.answer as SignalingPayload);
+        const connectHostWs = () => {
+          if (this.closed) return;
+          try {
+            const sws = new WebSocket(wsUrl);
+            this.serverWs = sws;
+            sws.onopen = () => {
+              sws.send(
+                JSON.stringify({
+                  type: 'HOST_ROOM',
+                  roomCode: cleanCode,
+                  offer: offerPayload,
+                  nick: meta?.nick ?? 'Oyuncu',
+                  romName: meta?.romName ?? offerPayload.romName,
+                  consoleType: meta?.consoleType ?? offerPayload.consoleType,
+                  isPublic: meta?.isPublic ?? true,
+                })
+              );
+              if (this.serverPingTimer !== null) clearInterval(this.serverPingTimer);
+              this.serverPingTimer = window.setInterval(() => {
+                if (sws.readyState === WebSocket.OPEN) {
+                  try { sws.send(JSON.stringify({ type: 'PING' })); } catch {}
+                }
+              }, 25000);
+              onStatus?.(
+                `Oda canlı lobide aktif (${cleanCode})${this.sessionInfo?.fakeIp ? ` · Sanal IP: ${this.sessionInfo.fakeIp}` : ''}. Arkadaşın bekleniyor…`
+              );
+            };
+            sws.onmessage = (ev) => {
+              try {
+                const msg = JSON.parse(String(ev.data));
+                if (msg.type === 'SESSION_ASSIGNED' && msg.fakeIp) {
+                  this.sessionInfo = {
+                    fakeIp: String(msg.fakeIp),
+                    iceServers: Array.isArray(msg.iceServers) ? msg.iceServers : [],
+                    onlineCount: Number(msg.onlineCount || 1),
+                    roomCount: Number(msg.roomCount || 1),
+                  };
+                } else if (msg.type === 'GUEST_ANSWER' && msg.answer?.type === 'answer') {
+                  finish(msg.answer as SignalingPayload);
+                }
+              } catch {}
+            };
+            sws.onclose = () => {
+              if (this.serverPingTimer !== null) {
+                clearInterval(this.serverPingTimer);
+                this.serverPingTimer = null;
               }
-            } catch {}
-          };
-        } catch {}
+              if (!this.closed && this.serverWs === sws) {
+                this.serverReconnectTimer = window.setTimeout(connectHostWs, 2500);
+              }
+            };
+          } catch {}
+        };
+        connectHostWs();
       }
 
       // 2. Same-machine BroadcastChannel (<10ms local test)
@@ -453,6 +474,14 @@ export class NanoidRoomSignaler {
   public destroy(): void {
     this.closed = true;
     this.destroyTrackersOnly();
+    if (this.serverPingTimer !== null) {
+      clearInterval(this.serverPingTimer);
+      this.serverPingTimer = null;
+    }
+    if (this.serverReconnectTimer !== null) {
+      clearTimeout(this.serverReconnectTimer);
+      this.serverReconnectTimer = null;
+    }
     if (this.serverWs) {
       try {
         this.serverWs.close();

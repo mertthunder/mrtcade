@@ -1654,12 +1654,18 @@ class Mrtcade {
     this.flibMode = mode;
 
     const heading = $('flib-heading');
+    const countEl = $('flib-count');
+    const iconEl = $('flib-icon');
     const searchInput = $<HTMLInputElement>('flib-search-input');
     if (mode === 'nes') {
       heading.textContent = 'NES Arşivi';
+      countEl.textContent = 'Homebrew Hub · Açık Kaynak NES Oyunları';
+      iconEl.innerHTML = '<rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 12h4M9 10v4"/><circle cx="15.5" cy="11" r="1"/><circle cx="17.5" cy="13" r="1"/>';
       searchInput.placeholder = 'NES homebrew ara: Annalog, Micro Mages, Alwa, platform…';
     } else {
       heading.textContent = 'Flash Arşivi';
+      countEl.textContent = 'Internet Archive · 100.000+ SWF oyunu';
+      iconEl.innerHTML = '<path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z"/>';
       searchInput.placeholder = 'Oyun ara: Boxhead, Fireboy, Bad Ice Cream, Raft Wars…';
     }
 
@@ -1760,16 +1766,17 @@ class Mrtcade {
           ? `"${this.flibQuery}" NES arşivinde aranıyor…`
           : `${activeCat?.label ?? 'NES Arşivi'} yükleniyor…`;
 
-        const { items, pageCurrent, pageTotal, totalApprox } = await searchNesArchive({
+        const { items, pageCurrent, pageTotal, totalCount } = await searchNesArchive({
           query: this.flibQuery,
           tag: activeCat?.tag ?? '',
           page: this.flibPage,
           results: 24,
+          serverBaseUrl: this.resolveEffectiveServerUrl(),
         });
 
         this.flibNesPageTotal = pageTotal;
         this.flibNesItems = append ? [...this.flibNesItems, ...items] : items;
-        countEl.textContent = `${totalApprox}+ açık kaynak NES oyunu · Homebrew Hub`;
+        countEl.textContent = `${totalCount} açık kaynak NES oyunu · Homebrew Hub`;
         statusEl.textContent =
           this.flibNesItems.length > 0
             ? 'Bir NES oyununa tıkla — doğrudan indirilir, arkadaşınla link paylaşılır ve 0. kareden senkron başlar.'
