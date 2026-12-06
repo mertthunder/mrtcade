@@ -811,7 +811,18 @@
               <span class="hint" data-i18n="hintNick">Canlı lobide ve arkadaşının ekranında bu isimle görünürsün.</span>
             </div>
             <div class="field stack">
-              <span class="lbl">Profil Avatarı</span>
+              <span class="lbl">Profil Fotoğrafı (PP) &amp; Avatar</span>
+              <div class="pp-editor">
+                <div id="pp-preview" class="pp-preview">A</div>
+                <div class="pp-editor-actions">
+                  <input id="pp-file-input" type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden />
+                  <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                    <button id="btn-upload-pp" class="btn btn-sm btn-accent" type="button">Fotoğraf Yükle (PP)</button>
+                    <button id="btn-remove-pp" class="btn btn-sm btn-ghost hidden" type="button">Fotoğrafı Kaldır</button>
+                  </div>
+                  <span class="hint" style="margin:0;">PNG/JPG/WebP seç — otomatik 128×128 kırpılıp profiline kaydedilir.</span>
+                </div>
+              </div>
               <div id="avatar-picker" class="avatar-picker"></div>
             </div>
             <div class="field stack">

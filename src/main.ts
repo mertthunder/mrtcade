@@ -3954,12 +3954,28 @@ class Mrtcade {
     const label = $('top-nick-label');
     const nick = this.settings.nick.trim() || (this.settings.lang === 'en' ? 'Player' : 'Oyuncu');
     label.textContent = nick;
-    const glyphEl = document.getElementById('top-avatar-glyph');
-    if (glyphEl) {
-      const av = AVATARS.find((a) => a.id === this.settings.avatarId) || AVATARS[0];
-      glyphEl.textContent = av.glyph;
-      glyphEl.style.background = av.bg;
-    }
+    const av = AVATARS.find((a) => a.id === this.settings.avatarId) || AVATARS[0];
+    const pp = this.settings.profilePhoto || '';
+
+    const applyAvatarContent = (el: HTMLElement | null) => {
+      if (!el) return;
+      if (pp && pp.startsWith('data:image/')) {
+        el.innerHTML = '';
+        const img = document.createElement('img');
+        img.src = pp;
+        img.alt = nick;
+        el.style.background = 'transparent';
+        el.appendChild(img);
+      } else {
+        el.textContent = av.glyph;
+        el.style.background = av.bg;
+      }
+    };
+
+    applyAvatarContent(document.getElementById('top-avatar-glyph'));
+    applyAvatarContent(document.getElementById('pp-preview'));
+    const rmBtn = document.getElementById('btn-remove-pp');
+    if (rmBtn) rmBtn.classList.toggle('hidden', !pp);
   }
 
   private bindOnboarding(): void {
@@ -4653,8 +4669,47 @@ class Mrtcade {
       }
     });
 
-    // Avatar Picker & Profile JSON Backup
+    // Avatar Picker, Profile Photo (PP) Upload & Profile JSON Backup
     this.renderAvatarPicker();
+    const ppInput = document.getElementById('pp-file-input') as HTMLInputElement | null;
+    document.getElementById('btn-upload-pp')?.addEventListener('click', () => ppInput?.click());
+    document.getElementById('btn-remove-pp')?.addEventListener('click', () => {
+      this.settings.profilePhoto = '';
+      saveSettings(this.settings);
+      this.updateProfileBadge();
+      this.setStatus('Profil fotoğrafı kaldırıldı.', 'ok');
+    });
+    ppInput?.addEventListener('change', () => {
+      const f = ppInput.files?.[0];
+      ppInput.value = '';
+      if (!f) return;
+      if (f.size > 8 * 1024 * 1024) {
+        this.setStatus('Profil fotoğrafı 8 MB sınırını aşamaz.', 'warn');
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = () => {
+        const img = new Image();
+        img.onload = () => {
+          const size = 128;
+          const c = document.createElement('canvas');
+          c.width = size;
+          c.height = size;
+          const ctx = c.getContext('2d');
+          if (!ctx) return;
+          const side = Math.min(img.width, img.height);
+          const sx = Math.floor((img.width - side) / 2);
+          const sy = Math.floor((img.height - side) / 2);
+          ctx.drawImage(img, sx, sy, side, side, 0, 0, size, size);
+          this.settings.profilePhoto = c.toDataURL('image/jpeg', 0.82);
+          saveSettings(this.settings);
+          this.updateProfileBadge();
+          this.setStatus('Profil fotoğrafı güncellendi!', 'ok');
+        };
+        img.src = String(reader.result || '');
+      };
+      reader.readAsDataURL(f);
+    });
     $('btn-export-profile').addEventListener('click', () => {
       const blob = new Blob([JSON.stringify(this.settings, null, 2)], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
@@ -4716,6 +4771,7 @@ class Mrtcade {
       btn.style.boxShadow = this.settings.avatarId === av.id ? `0 0 0 2px ${av.bg}` : '';
       btn.addEventListener('click', () => {
         this.settings.avatarId = av.id;
+        this.settings.profilePhoto = '';
         saveSettings(this.settings);
         this.updateProfileBadge();
         this.renderAvatarPicker();

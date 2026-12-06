@@ -43,6 +43,7 @@ export const DEFAULT_HOTKEYS: AppHotkeys = {
 export interface AppSettings {
   nick: string;
   avatarId: string;
+  profilePhoto: string;
   profileConfigured: boolean;
   lang: AppLang;
   autoUpdate: boolean;
@@ -92,6 +93,7 @@ export interface AppSettings {
 export const DEFAULT_SETTINGS: AppSettings = {
   nick: 'Oyuncu',
   avatarId: 'arcade',
+  profilePhoto: '',
   profileConfigured: false,
   lang: detectDefaultLang(),
   autoUpdate: true,

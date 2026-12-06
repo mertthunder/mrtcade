@@ -1,7 +1,7 @@
 {
   "name": "mrtcade",
   "private": true,
-  "version": "2.4.0",
+  "version": "2.4.1",
   "type": "module",
   "description": "mrtcade — lightweight P2P retro (NES/SNES/GBA/SEGA/PS1) & Flash netplay desktop client",
   "scripts": {
