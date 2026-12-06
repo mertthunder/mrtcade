@@ -56,7 +56,7 @@ function createVirtualGamepad(index: number, mask: number, deterministicTimestam
   } as Gamepad;
 }
 
-export type LibretroSystem = 'nes' | 'snes' | 'gba' | 'ps1';
+export type LibretroSystem = 'nes' | 'snes' | 'gba' | 'sega' | 'ps1';
 
 export interface LibretroCoreOptions {
   system: LibretroSystem;
@@ -183,6 +183,7 @@ export class LibretroWasmCore implements EmulatorCore {
       nes: 'fceumm',
       snes: 'snes9x',
       gba: 'mgba',
+      sega: 'genesis_plus_gx',
       ps1: 'pcsx_rearmed',
     };
     const coreName = coreMap[this.consoleType];

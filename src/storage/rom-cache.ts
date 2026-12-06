@@ -13,6 +13,8 @@ interface CachedRomRecord {
   data: ArrayBuffer;
   savedAt: number;
   lastPlayedAt?: number;
+  playTimeSec?: number;
+  coverUrl?: string;
   favorite?: boolean;
   archiveSource?: ArchiveSource;
 }
@@ -24,6 +26,8 @@ export interface CachedRomMeta {
   consoleType: ConsoleType;
   savedAt: number;
   lastPlayedAt: number;
+  playTimeSec: number;
+  coverUrl: string;
   favorite: boolean;
 }
 
@@ -140,9 +144,35 @@ class RomCacheStore {
             data: buf as ArrayBuffer,
             savedAt: existing?.savedAt ?? now,
             lastPlayedAt: now,
+            playTimeSec: existing?.playTimeSec ?? 0,
+            coverUrl: rom.archiveSource?.coverUrl || existing?.coverUrl || '',
             favorite: Boolean(existing?.favorite),
             archiveSource: rom.archiveSource ?? existing?.archiveSource,
           };
+          store.put(rec);
+        };
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+      } catch {
+        resolve();
+      }
+    });
+  }
+
+  public async addPlayTime(hash: string, deltaSec: number): Promise<void> {
+    if (!hash || deltaSec <= 0) return;
+    const db = await this.open();
+    if (!db) return;
+    return new Promise((resolve) => {
+      try {
+        const tx = db.transaction(STORE_NAME, 'readwrite');
+        const store = tx.objectStore(STORE_NAME);
+        const req = store.get(hash);
+        req.onsuccess = () => {
+          const rec = req.result as CachedRomRecord | undefined;
+          if (!rec) return;
+          rec.playTimeSec = (rec.playTimeSec || 0) + Math.round(deltaSec);
+          rec.lastPlayedAt = Date.now();
           store.put(rec);
         };
         tx.oncomplete = () => resolve();
@@ -210,6 +240,8 @@ class RomCacheStore {
               consoleType: r.consoleType,
               savedAt: r.savedAt || 0,
               lastPlayedAt: r.lastPlayedAt || r.savedAt || 0,
+              playTimeSec: r.playTimeSec || 0,
+              coverUrl: r.coverUrl || r.archiveSource?.coverUrl || '',
               favorite: Boolean(r.favorite),
             }))
             .sort((a, b) => Number(b.favorite) - Number(a.favorite) || b.lastPlayedAt - a.lastPlayedAt);

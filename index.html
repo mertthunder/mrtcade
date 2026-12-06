@@ -12,17 +12,37 @@
     <link rel="stylesheet" href="/src/style.css" />
   </head>
   <body>
-    <div class="shell">
+    <div id="drop-overlay" class="drop-overlay hidden">
+      <div class="drop-box">
+        <strong>ROM / SWF Dosyasını Bırak</strong>
+        <span>.nes · .sfc · .gba · .md · .chd · .iso · .swf</span>
+      </div>
+    </div>
+
+    <div id="app-shell" class="shell view-hub">
       <header class="bar">
-        <div class="logo">
+        <div class="logo" id="btn-logo-home" style="cursor:pointer;">
           <svg class="logo-mark" viewBox="0 0 24 24" aria-hidden="true">
             <rect x="4" y="2.5" width="16" height="19" rx="2" />
             <rect x="7.5" y="6" width="9" height="6" class="fill" />
             <path d="M8 17.5h1.5M11.25 17.5h1.5M14.5 17.5H16" />
           </svg>
           <span>mrt<b>cade</b></span>
+          <span class="ver-chip">v2.4</span>
           <span id="runtime-badge" class="runtime-badge">WEB</span>
         </div>
+
+        <nav class="top-views" aria-label="Views">
+          <button id="nav-view-hub" class="top-view-btn active" type="button" data-i18n="navHub">Kütüphane</button>
+          <button id="nav-view-play" class="top-view-btn" type="button" data-i18n="navPlay">Oyun Ekranı</button>
+          <button id="nav-open-archives" class="top-view-btn" type="button" data-i18n="navArchives">Arşivler</button>
+        </nav>
+
+        <button id="btn-cmd-palette" class="cmd-trigger" type="button" title="Ctrl+K">
+          <svg class="i" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7" /><path d="M20 20l-3.5-3.5" /></svg>
+          <span data-i18n="cmdTrigger">Oyun veya komut ara…</span>
+          <kbd>Ctrl+K</kbd>
+        </button>
 
         <div class="bar-spacer"></div>
 
@@ -46,7 +66,7 @@
         </button>
 
         <button id="btn-profile-pill" class="profile-pill" type="button" data-i18n-title="profileTooltip">
-          <span class="profile-dot"></span>
+          <span id="top-avatar-glyph" class="avatar-badge">A</span>
           <span id="top-nick-label">Oyuncu</span>
         </button>
 
@@ -56,8 +76,120 @@
         </button>
       </header>
 
-      <main class="stage">
-        <div class="tv">
+      <!-- Konsept A: Sol İnce İkon Şeridi -->
+      <aside class="rail" aria-label="Navigation">
+        <button id="rail-hub" class="rail-btn active" type="button" title="Kütüphane &amp; Canlı Lobi">
+          <svg class="i" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+        </button>
+        <button id="rail-play" class="rail-btn" type="button" title="Oyun Ekranı (Cinema Deck)">
+          <svg class="i" viewBox="0 0 24 24"><rect x="2.5" y="4" width="19" height="14" rx="2"/><path d="M8 21h8M12 18v3"/></svg>
+        </button>
+        <button id="rail-archives" class="rail-btn" type="button" title="Açık Oyun Arşivleri (Özel · NES · GBA · PS1 · Flash)">
+          <svg class="i" viewBox="0 0 24 24"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5M2 12l10 5 10-5"/></svg>
+        </button>
+        <button id="rail-cinema" class="rail-btn" type="button" title="Sinema Odak Modu (Yan Paneli Gizle/Göster)">
+          <svg class="i" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M15 5v14"/></svg>
+        </button>
+        <div class="rail-spacer"></div>
+        <button id="rail-settings" class="rail-btn" type="button" title="Ayarlar">
+          <svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09c-.66 0-1.25.4-1.51 1z"/></svg>
+        </button>
+      </aside>
+
+      <!-- Konsept B: Console Shelf & Game Hub -->
+      <section id="view-hub" class="hub-view">
+        <div class="hub-main">
+          <div class="hub-toolbar">
+            <div class="hub-pills" id="hub-console-pills">
+              <button type="button" class="hub-pill active" data-hub-con="all" data-i18n="hubAll">Tümü</button>
+              <button type="button" class="hub-pill" data-hub-con="nes">NES</button>
+              <button type="button" class="hub-pill" data-hub-con="snes">SNES</button>
+              <button type="button" class="hub-pill" data-hub-con="gba">GBA</button>
+              <button type="button" class="hub-pill" data-hub-con="sega">SEGA</button>
+              <button type="button" class="hub-pill" data-hub-con="ps1">PS1</button>
+              <button type="button" class="hub-pill" data-hub-con="flash">Flash</button>
+            </div>
+            <div class="hub-tools-right">
+              <input id="hub-search" class="hub-search" type="search" data-i18n-ph="hubSearchPh" placeholder="Kütüphanede ara…" />
+              <button id="btn-hub-upload" class="btn btn-accent btn-sm" type="button" data-i18n="hubAddRom">+ ROM Seç</button>
+            </div>
+          </div>
+
+          <!-- Hero Featured Game Banner -->
+          <div id="hub-hero" class="hub-hero">
+            <div class="hub-hero-copy">
+              <div class="hub-hero-kicker">
+                <span id="hub-hero-console" class="hub-badge">NES · SNES · GBA · SEGA · PS1 · FLASH</span>
+                <span id="hub-hero-time" class="hub-hero-time">Hazır</span>
+              </div>
+              <h1 id="hub-hero-title" class="hub-hero-title">mrtcade v2.4</h1>
+              <p id="hub-hero-sub" class="hub-hero-sub">Kütüphanenden bir oyun seç, pencereye ROM sürükle-bırak veya aşağıdaki açık arşivlerden tek tıkla başlat.</p>
+              <div class="hub-hero-actions">
+                <button id="btn-hero-play" class="btn" type="button" data-i18n="heroPlaySolo">▶ Tek Kişilik Oyna</button>
+                <button id="btn-hero-host" class="btn btn-accent" type="button" data-i18n="heroHostRoom">Netplay Odası Kur</button>
+              </div>
+              <div id="hub-hero-saves" class="hub-hero-saves hidden"></div>
+            </div>
+            <div id="hub-hero-art" class="hub-hero-art">
+              <div class="hub-hero-disc"><span>MRTCADE</span></div>
+            </div>
+          </div>
+
+          <!-- Open & Custom Archives Quick Access Strip -->
+          <div class="hub-sec-head">
+            <h2 data-i18n="hubArchivesTitle">Açık &amp; Özel Oyun Arşivleri</h2>
+            <span class="hint" style="margin:0;" data-i18n="hubArchivesSub">Tek tıkla indir, önbelleğe al ve arkadaşınla eşitle</span>
+          </div>
+          <div class="hub-archive-strip">
+            <button type="button" class="arch-chip-card accent" data-open-arch="custom">
+              <strong>mrtcade Özel Kütüphane</strong>
+              <span id="hub-custom-count">Tüm konsollar · Sunucu kataloğu</span>
+            </button>
+            <button type="button" class="arch-chip-card" data-open-arch="nes">
+              <strong>NES Arşivi</strong>
+              <span>Homebrew Hub · .nes</span>
+            </button>
+            <button type="button" class="arch-chip-card" data-open-arch="gba">
+              <strong>GBA Arşivi</strong>
+              <span>Homebrew Hub · .gba / .gbc</span>
+            </button>
+            <button type="button" class="arch-chip-card" data-open-arch="ps1">
+              <strong>PS1 Açık Arşivi</strong>
+              <span>Internet Archive · Homebrew &amp; Demo</span>
+            </button>
+            <button type="button" class="arch-chip-card" data-open-arch="flash">
+              <strong>Flash Arşivi</strong>
+              <span>Internet Archive · 100K+ SWF</span>
+            </button>
+          </div>
+
+          <!-- Library Grid (Cached + Favorites + Custom Server Games) -->
+          <div class="hub-sec-head">
+            <h2 data-i18n="hubLibraryTitle">Kütüphanem &amp; Öne Çıkanlar</h2>
+            <span id="hub-grid-count" class="hint" style="margin:0;">—</span>
+          </div>
+          <div id="hub-grid" class="hub-grid"></div>
+        </div>
+
+        <!-- Konsept B Right Column: Live Lobby & Open Rooms -->
+        <aside class="hub-lobby-col">
+          <div class="hub-lobby-head">
+            <div>
+              <strong data-i18n="hubLiveRooms">Canlı Odalar</strong>
+              <div id="hub-lobby-meta" class="hint" style="margin:2px 0 0;">Bağlanıyor…</div>
+            </div>
+            <button id="btn-hub-lobby-refresh" class="btn btn-sm btn-ghost" type="button" data-i18n="refreshBtn">yenile</button>
+          </div>
+          <div id="hub-lobby-list" class="hub-lobby-list"></div>
+          <div class="hub-lobby-foot">
+            <button id="btn-hub-go-join" class="btn btn-sm" style="width:100%;" type="button" data-i18n="hubJoinByCode">Davet Koduyla Katıl →</button>
+          </div>
+        </aside>
+      </section>
+
+      <!-- Konsept A: Cinema Arcade Deck (Play View) -->
+      <main id="view-play" class="stage">
+        <div id="tv-frame" class="tv" data-bezel="none">
           <div id="screen" class="screen">
             <canvas id="emu-canvas" width="256" height="240"></canvas>
             <video id="remote-video" class="remote-video hidden" autoplay playsinline></video>
@@ -80,15 +212,18 @@
             </div>
           </div>
 
-          <div class="tv-foot">
+          <div class="tv-foot cinema-dock">
             <span class="plate">mrtcade · <span id="console-plate">NES</span></span>
             <span class="now-playing"><strong id="rom-name-label">—</strong></span>
             <div class="tv-actions">
               <button id="btn-stop-spectate" class="btn mouse-auth-btn hidden" type="button" data-i18n="btnStopSpectate">
-                👁 İzlemeyi Durdur
+                İzlemeyi Durdur
               </button>
               <button id="btn-swap-players" class="btn mouse-auth-btn hidden" type="button" data-i18n-title="swapTitle">
                 1P ↔ 2P
+              </button>
+              <button id="btn-rewind" class="btn mouse-auth-btn hidden" type="button" title="Geri Sar (Backspace · Tek Kişilik)">
+                ⏪ Geri
               </button>
               <button id="btn-fast-forward" class="btn mouse-auth-btn hidden" type="button" data-i18n-title="ffTitle">
                 ⚡ 2x
@@ -116,6 +251,9 @@
               </button>
               <button id="btn-reset" class="btn btn-ghost icon-btn" type="button" data-i18n-title="resetTitle">
                 <svg class="i" viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 0 2.4-5.7" /><path d="M4 4v4h4" /></svg>
+              </button>
+              <button id="btn-cinema-toggle" class="btn btn-ghost icon-btn" type="button" title="Sinema Odak Modu">
+                <svg class="i" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M15 5v14"/></svg>
               </button>
               <button id="btn-fullscreen" class="btn btn-ghost icon-btn" type="button" data-i18n-title="fullscreenTitle">
                 <svg class="i" viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" /></svg>
@@ -169,16 +307,17 @@
             <h2 data-i18n="secGame">Oyun</h2>
           </div>
 
-          <div class="segmented seg-5" id="console-switch">
+          <div class="segmented seg-6" id="console-switch">
             <button id="console-nes" class="active" type="button" data-i18n="tabNes">NES</button>
             <button id="console-snes" type="button">SNES</button>
             <button id="console-gba" type="button">GBA</button>
+            <button id="console-sega" type="button">SEGA</button>
             <button id="console-ps1" type="button">PS1</button>
             <button id="console-web" type="button" data-i18n="tabWeb">Flash</button>
           </div>
 
           <label id="rom-slot" class="slot">
-            <input type="file" id="rom-file-input" accept=".nes,.sfc,.smc,.gba,.gb,.gbc,.bin,.cue,.iso,.chd,.pbp,.img,.zip,.html,.htm,.swf" hidden />
+            <input type="file" id="rom-file-input" accept=".nes,.sfc,.smc,.gba,.gb,.gbc,.md,.gen,.smd,.bin,.cue,.iso,.chd,.pbp,.img,.zip,.html,.htm,.swf" hidden />
             <strong id="rom-slot-title" data-i18n="slotNesTitle">NES ROM dosyasını seç</strong>
             <small id="rom-slot-sub" data-i18n="slotNesSub">SHA-256 doğrulama + Libretro/Rollback · .nes</small>
           </label>
@@ -189,10 +328,28 @@
             <small>Homebrew Hub</small>
           </button>
 
+          <button id="btn-open-gba-lib-side" class="btn btn-lib-side hidden" type="button">
+            <svg class="i" viewBox="0 0 24 24"><rect x="2.5" y="7" width="19" height="10" rx="3" /><path d="M7 12h3M8.5 10.5v3" /><circle cx="16" cy="11" r="1" /><circle cx="18" cy="13" r="1" /></svg>
+            <span>GBA Arşivinde Ara</span>
+            <small>Homebrew Hub</small>
+          </button>
+
+          <button id="btn-open-ps1-lib-side" class="btn btn-lib-side hidden" type="button">
+            <svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" /><circle cx="12" cy="12" r="3" /></svg>
+            <span>PS1 Açık Arşivinde Ara</span>
+            <small>Internet Archive</small>
+          </button>
+
           <button id="btn-open-flash-lib-side" class="btn btn-lib-side hidden" type="button">
             <svg class="i" viewBox="0 0 24 24"><path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z" /></svg>
             <span data-i18n="btnFlashLib">Flash Arşivinde Ara</span>
             <small>100K+ SWF</small>
+          </button>
+
+          <button id="btn-open-custom-lib-side" class="btn btn-lib-side" type="button">
+            <svg class="i" viewBox="0 0 24 24"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/></svg>
+            <span>mrtcade Özel Kütüphane</span>
+            <small>Tüm Konsollar</small>
           </button>
 
           <div id="rom-transfer-box" class="transfer-box hidden">
@@ -246,6 +403,7 @@
             <div class="nanoid-box">
               <input id="txt-host-offer" class="nanoid-input" type="text" readonly placeholder="--------" />
               <button id="btn-copy-offer" class="btn" type="button" disabled data-i18n="copyBtn">Kopyala</button>
+              <button id="btn-copy-invite-link" class="btn btn-ghost" type="button" disabled title="Davet Linki Kopyala">Link</button>
             </div>
             <div class="nanoid-box">
               <input id="txt-host-password" class="text-input pw-input" type="password" maxlength="32" autocomplete="off" data-i18n-ph="roomPwOptPh" placeholder="🔒 Oda şifresi (isteğe bağlı)" />
@@ -397,6 +555,23 @@
                 <option value="gb-lcd" data-i18n="optFilterLcd">Klasik Yeşil LCD</option>
               </select>
               <span class="hint" data-i18n="hintVideoFilter">Performansı etkilemeyen saf CSS retro filtreleri.</span>
+            </div>
+            <div class="field">
+              <label for="s-bezel">Ekran çerçevesi (Bezel)</label>
+              <select id="s-bezel" data-setting="bezel">
+                <option value="none">Çerçevesiz (Varsayılan)</option>
+                <option value="crt-pvm">Sony PVM Stüdyo Monitör</option>
+                <option value="gba-handheld">GBA El Konsolu Kasası</option>
+                <option value="arcade-cabinet">Klasik Arcade Kabin</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="s-brightness">Parlaklık / Kontrast / Doygunluk</label>
+              <div style="display:grid;gap:6px;">
+                <div class="range-wrap"><input id="s-brightness" type="range" min="60" max="140" data-setting="brightness" /><output data-out="brightness"></output></div>
+                <div class="range-wrap"><input id="s-contrast" type="range" min="60" max="150" data-setting="contrast" /><output data-out="contrast"></output></div>
+                <div class="range-wrap"><input id="s-saturation" type="range" min="0" max="180" data-setting="saturation" /><output data-out="saturation"></output></div>
+              </div>
             </div>
             <div class="field">
               <label for="s-smoothing" data-i18n="lblSmoothing">Görüntü yumuşatma</label>
@@ -635,6 +810,18 @@
               <input id="s-nick" class="text-input" type="text" maxlength="20" data-setting="nick" />
               <span class="hint" data-i18n="hintNick">Canlı lobide ve arkadaşının ekranında bu isimle görünürsün.</span>
             </div>
+            <div class="field stack">
+              <span class="lbl">Profil Avatarı</span>
+              <div id="avatar-picker" class="avatar-picker"></div>
+            </div>
+            <div class="field stack">
+              <span class="lbl">Ayar &amp; Profil Yedeği</span>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <button id="btn-export-profile" class="btn btn-sm" type="button">Profili Dışa Aktar (.json)</button>
+                <input id="profile-import-input" type="file" accept=".json" hidden />
+                <button id="btn-import-profile" class="btn btn-sm btn-ghost" type="button">İçe Aktar</button>
+              </div>
+            </div>
             <div class="field">
               <label for="s-lang" data-i18n="lblLang">Uygulama dili</label>
               <select id="s-lang" data-setting="lang">
@@ -691,6 +878,14 @@
           </button>
         </div>
 
+        <div id="flib-sources" class="flib-sources">
+          <button type="button" class="flib-src-btn" data-arch-src="custom">mrtcade Özel</button>
+          <button type="button" class="flib-src-btn" data-arch-src="nes">NES</button>
+          <button type="button" class="flib-src-btn" data-arch-src="gba">GBA</button>
+          <button type="button" class="flib-src-btn" data-arch-src="ps1">PS1 Açık</button>
+          <button type="button" class="flib-src-btn" data-arch-src="flash">Flash 100K+</button>
+        </div>
+
         <div id="flib-cats" class="flib-cats"></div>
 
         <div class="flib-body">
@@ -717,6 +912,18 @@
           <p class="hint" style="margin:0 0 12px;" data-i18n="saveSlotsHint">F5 hızlı kaydet, F7 hızlı yükle. Online maçta oda sahibi yüklediğinde karşı tarafa otomatik eşitlenir.</p>
           <div id="save-slots-grid" class="save-slots-grid"></div>
         </div>
+      </div>
+    </dialog>
+
+    <!-- Ctrl+K Hızlı Komut & Arama Paleti -->
+    <dialog id="cmd-palette" class="cmd-dialog">
+      <div class="cmd-box">
+        <div class="cmd-head">
+          <svg class="i" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7" /><path d="M20 20l-3.5-3.5" /></svg>
+          <input id="cmd-input" type="text" autocomplete="off" placeholder="Oyun, arşiv, oda veya komut ara (Esc ile kapat)…" />
+          <kbd>ESC</kbd>
+        </div>
+        <div id="cmd-results" class="cmd-results"></div>
       </div>
     </dialog>
 

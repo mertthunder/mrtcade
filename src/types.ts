@@ -1,4 +1,4 @@
-export type ConsoleType = 'nes' | 'snes' | 'gba' | 'ps1' | 'flash' | 'web';
+export type ConsoleType = 'nes' | 'snes' | 'gba' | 'sega' | 'ps1' | 'flash' | 'web';
 export type NetcodeMode = 'rollback' | 'lockstep';
 export type PlayerRole = 'host' | 'guest';
 export type MouseAuthority = 'host' | 'guest';
@@ -62,12 +62,13 @@ export interface SeedInitPayload {
 }
 
 export interface ArchiveSource {
-  kind?: 'flash-ia' | 'nes-hh';
+  kind?: 'flash-ia' | 'nes-hh' | 'gba-hh' | 'ps1-ia' | 'custom-server';
   id: string;
   fileName: string;
   size: number;
   title: string;
   downloadUrl?: string;
+  coverUrl?: string;
 }
 
 export interface RomInfo {

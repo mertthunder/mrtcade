@@ -2,6 +2,16 @@
 
 All notable changes to **mrtcade** are documented in this file.
 
+## [v2.4.0] — 2026-12-06
+
+### Added
+- **Hybrid Console Shelf Hub + Cinema Arcade Deck UI:** Brand-new flagship desktop layout combining a visual Game Library Hub (cover cards, play time tracking, Save Slots 1–3 hero previews, live rooms panel) with a Cinema Play Stage (slim left icon rail, frosted-glass control dock, and collapsible Cinema Focus Mode).
+- **SEGA Genesis / Mega Drive Console:** Added Libretro `genesis_plus_gx` core supporting `.md`, `.gen`, and `.smd` 2-player netplay.
+- **Open PS1 Archive (Internet Archive) & GBA Archive (Homebrew Hub):** Browse and launch open-source PlayStation 1 homebrew / Net Yaroze / demo discs and GBA/GBC homebrew directly inside the unified Archives modal, plus multi-emulator server custom catalog support.
+- **Solo-Only Instant Rewind (`Backspace`):** Hold `Backspace` (or the dock button) to smoothly rewind up to ~15 seconds during solo play — automatically disabled online for zero desync.
+- **Retro Console Bezels & Color Controls:** Choose between **Sony PVM CRT**, **GBA Handheld**, **Arcade Cabinet**, or frameless view, plus live Brightness / Contrast / Saturation sliders.
+- **`Ctrl+K` Command Palette, Global Drag & Drop, Retro Avatars & Profile Backup:** Search games/archives/actions with `Ctrl+K`, drag-and-drop any ROM onto the window, pick a profile avatar, copy 1-click invite links, and export/import settings as `.json`.
+
 ## [v2.3.1] — 2026-12-03
 
 ### Added

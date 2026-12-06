@@ -24,13 +24,24 @@ import {
   searchFlashArchive,
 } from './cores/flash-archive';
 import {
+  CustomServerGameItem,
+  downloadCustomGameRom,
   downloadNesRom,
+  fetchCustomServerGames,
   isAllowedNesArchiveUrl,
   NES_CATEGORIES,
   NesArchiveItem,
+  searchGbaArchive,
   searchNesArchive,
 } from './cores/nes-archive';
-import { romCache } from './storage/rom-cache';
+import {
+  downloadPs1Disc,
+  PS1_CATEGORIES,
+  Ps1ArchiveItem,
+  resolvePlayablePs1File,
+  searchPs1Archive,
+} from './cores/ps1-archive';
+import { CachedRomMeta, romCache } from './storage/rom-cache';
 import {
   applyTheme,
   buildThemeTemplateJson,
@@ -142,7 +153,19 @@ const HOTKEY_DEFS: { key: keyof AppHotkeys; i18nKey: string }[] = [
   { key: 'quickLoad', i18nKey: 'hkQuickLoad' },
   { key: 'screenshot', i18nKey: 'hkScreenshot' },
   { key: 'fastForward', i18nKey: 'hkFastForward' },
+  { key: 'rewind', i18nKey: 'hkRewind' },
   { key: 'chat', i18nKey: 'hkChat' },
+];
+
+const AVATARS: { id: string; glyph: string; bg: string }[] = [
+  { id: 'arcade', glyph: 'A', bg: '#ff6a2b' },
+  { id: 'bolt', glyph: '⚡', bg: '#f0bf4c' },
+  { id: 'disc', glyph: '◎', bg: '#4c8bf5' },
+  { id: 'star', glyph: '★', bg: '#a3e36b' },
+  { id: 'knight', glyph: '♞', bg: '#9b6bff' },
+  { id: 'crown', glyph: '♛', bg: '#ec5a4a' },
+  { id: 'heart', glyph: '♥', bg: '#e85d9e' },
+  { id: 'omega', glyph: 'Ω', bg: '#26a69a' },
 ];
 
 type Tone = 'info' | 'ok' | 'warn' | 'err';
@@ -200,6 +223,16 @@ class Mrtcade {
   private flashLibDialog = $<HTMLDialogElement>('flash-library');
   private onboardingDialog = $<HTMLDialogElement>('onboarding');
   private saveSlotsDialog = $<HTMLDialogElement>('save-slots-dialog');
+  private cmdPaletteDialog = $<HTMLDialogElement>('cmd-palette');
+
+  // v2.4.0: Hybrid Concept A (Cinema Deck) + Concept B (Console Hub) state
+  private activeView: 'hub' | 'play' = 'hub';
+  private hubConsoleFilter = 'all';
+  private hubSearchQuery = '';
+  private cachedHubGames: CachedRomMeta[] = [];
+  private customServerGames: CustomServerGameItem[] = [];
+  private latestLobbyRooms: LobbyRoomItem[] = [];
+  private latestLobbyOnline = 0;
 
   // v2.3.0: Capture, Chat, Lobby & Spectator state
   private mediaRecorder: MediaRecorder | null = null;
@@ -210,16 +243,23 @@ class Mrtcade {
   private spectatingCleanup: (() => void) | null = null;
   private spectatingPc: RTCPeerConnection | null = null;
 
-  // Unified Archive Library state (Flash Internet Archive & NES Homebrew Hub)
-  private flibMode: 'flash' | 'nes' = 'flash';
-  private flibLoadedModes: Record<'flash' | 'nes', boolean> = { flash: false, nes: false };
-  private flibCategory = 'popular-2p';
+  // Unified Archive Library state (Custom Server, NES, GBA, PS1, Flash)
+  private flibMode: 'custom' | 'nes' | 'gba' | 'ps1' | 'flash' = 'custom';
+  private flibLoadedModes: Record<'custom' | 'nes' | 'gba' | 'ps1' | 'flash', boolean> = {
+    custom: false,
+    nes: false,
+    gba: false,
+    ps1: false,
+    flash: false,
+  };
+  private flibCategory = 'all';
   private flibQuery = '';
   private flibPage = 1;
   private flibTotal = 0;
   private flibNesPageTotal = 1;
   private flibItems: FlashArchiveItem[] = [];
   private flibNesItems: NesArchiveItem[] = [];
+  private flibPs1Items: Ps1ArchiveItem[] = [];
   private flibBusy = false;
 
   // Zero-Desync WebRTC Remote Play state (Flash & HTML5)
@@ -296,6 +336,7 @@ class Mrtcade {
     this.bindChat();
     this.bindSpectatorHostHooks();
     this.bindAudioOutputDevices();
+    this.bindV24HubAndCinema();
 
     this.populateThemeSelect();
     this.applyLanguage();
@@ -491,6 +532,10 @@ class Mrtcade {
       this.setConsole('gba');
       this.setStatus('Game Boy Advance (mGBA) seçildi. Bir .gba, .gb veya .gbc dosyası aç.');
     });
+    $('console-sega').addEventListener('click', () => {
+      this.setConsole('sega');
+      this.setStatus('SEGA Mega Drive / Genesis (Genesis Plus GX) seçildi. Bir .md, .gen veya .smd dosyası aç.');
+    });
     $('console-ps1').addEventListener('click', () => {
       this.setConsole('ps1');
       this.setStatus('PlayStation seçildi. Bir .chd, .pbp, .bin veya .iso dosyası aç.');
@@ -527,15 +572,19 @@ class Mrtcade {
     $('console-nes').classList.toggle('active', type === 'nes');
     $('console-snes').classList.toggle('active', type === 'snes');
     $('console-gba').classList.toggle('active', type === 'gba');
+    $('console-sega').classList.toggle('active', type === 'sega');
     $('console-ps1').classList.toggle('active', type === 'ps1');
     $('console-web').classList.toggle('active', isWebLike);
     $('btn-open-nes-lib-side').classList.toggle('hidden', type !== 'nes');
+    $('btn-open-gba-lib-side').classList.toggle('hidden', type !== 'gba');
+    $('btn-open-ps1-lib-side').classList.toggle('hidden', type !== 'ps1');
     $('btn-open-flash-lib-side').classList.toggle('hidden', !isWebLike);
 
     const plateMap: Record<ConsoleType, string> = {
       nes: 'NES · LIBRETRO',
       snes: 'SNES · SNES9X',
       gba: 'GBA · MGBA',
+      sega: 'SEGA · GENESIS GX',
       ps1: 'PS1 · LIBRETRO',
       flash: 'FLASH · RUFFLE',
       web: 'HTML5 · SANDBOX',
@@ -554,6 +603,9 @@ class Mrtcade {
     } else if (type === 'gba') {
       slotTitle.textContent = tr(lang, 'slotGbaTitle');
       slotSub.textContent = tr(lang, 'slotGbaSub');
+    } else if (type === 'sega') {
+      slotTitle.textContent = tr(lang, 'slotSegaTitle');
+      slotSub.textContent = tr(lang, 'slotSegaSub');
     } else if (type === 'ps1') {
       slotTitle.textContent = tr(lang, 'slotPs1Title');
       slotSub.textContent = tr(lang, 'slotPs1Sub');
@@ -576,6 +628,7 @@ class Mrtcade {
     if (ext === 'nes') type = 'nes';
     else if (ext === 'sfc' || ext === 'smc') type = 'snes';
     else if (ext === 'gba' || ext === 'gb' || ext === 'gbc') type = 'gba';
+    else if (ext === 'md' || ext === 'gen' || ext === 'smd') type = 'sega';
     else if (ext === 'swf') type = 'flash';
     else if (ext === 'html' || ext === 'htm' || (ext === 'zip' && this.consoleType !== 'ps1')) {
       type = 'web';
@@ -600,8 +653,10 @@ class Mrtcade {
   }
 
   private async selectAndSyncRom(rom: RomInfo): Promise<void> {
+    this.setView('play');
     this.stopRemotePlay(false);
     await this.loadRom(rom, this.connected);
+    void this.refreshHubLibrary();
 
     if (!this.connected) {
       this.setStatus(`"${rom.name}" hazır${this.fpsNote()}.`, 'ok');
@@ -1066,7 +1121,7 @@ class Mrtcade {
         await jsCore.loadRom(rom);
         this.core = jsCore;
       }
-    } else if (rom.consoleType === 'snes' || rom.consoleType === 'gba') {
+    } else if (rom.consoleType === 'snes' || rom.consoleType === 'gba' || rom.consoleType === 'sega') {
       try {
         const libCore = new LibretroWasmCore({
           system: rom.consoleType,
@@ -1176,6 +1231,14 @@ class Mrtcade {
         this.setStatus(`Davet kodu (${hostOffer.value}) kopyalandı.`, 'ok');
       }
     });
+    $('btn-copy-invite-link').addEventListener('click', async () => {
+      if (!hostOffer.value) return;
+      const base = (this.resolveEffectiveServerUrl() || 'https://mrtcade.online').replace(/\/+$/, '');
+      const inviteUrl = `${base}/lobi?join=${encodeURIComponent(hostOffer.value)}`;
+      if (await copyText(inviteUrl)) {
+        this.setStatus(`Oda davet bağlantısı kopyalandı: ${inviteUrl}`, 'ok');
+      }
+    });
 
     $('btn-create-answer').addEventListener('click', () => void this.joinWithCode());
     guestInput.addEventListener('keydown', (e) => {
@@ -1249,6 +1312,7 @@ class Mrtcade {
     const box = $<HTMLInputElement>('txt-host-offer');
     box.value = roomCode;
     $<HTMLButtonElement>('btn-copy-offer').disabled = false;
+    $<HTMLButtonElement>('btn-copy-invite-link').disabled = false;
     await copyText(roomCode, box);
 
     this.setConnLed('wait', `oda: ${roomCode}`);
@@ -1432,15 +1496,29 @@ class Mrtcade {
 
       case 'ROM_ARCHIVE_PUSH': {
         const p = msg.payload ?? {};
-        const kind: 'flash-ia' | 'nes-hh' = p.kind === 'nes-hh' || p.consoleType === 'nes' ? 'nes-hh' : 'flash-ia';
+        const validKinds = ['flash-ia', 'nes-hh', 'gba-hh', 'ps1-ia', 'custom-server'] as const;
+        const kind = (validKinds.includes(p.kind) ? p.kind : p.consoleType === 'nes' ? 'nes-hh' : 'flash-ia') as
+          | 'flash-ia'
+          | 'nes-hh'
+          | 'gba-hh'
+          | 'ps1-ia'
+          | 'custom-server';
         const targetHash = String(p.sha256 ?? '');
         const id = String(p.id ?? '');
         const fileName = String(p.fileName ?? '');
         const title = String(p.title ?? p.name ?? id);
         const size = Number(p.size ?? 0);
         const downloadUrl = String(p.downloadUrl ?? '');
-        const defaultExt = kind === 'nes-hh' ? '.nes' : '.swf';
-        const romName = String(p.name ?? `${title}${defaultExt}`);
+        const consoleType: ConsoleType = (['nes', 'snes', 'gba', 'sega', 'ps1', 'flash', 'web'].includes(p.consoleType)
+          ? p.consoleType
+          : kind === 'nes-hh'
+            ? 'nes'
+            : kind === 'gba-hh'
+              ? 'gba'
+              : kind === 'ps1-ia'
+                ? 'ps1'
+                : 'flash') as ConsoleType;
+        const romName = String(p.name ?? fileName ?? `${title}.rom`);
         const backgroundCacheOnly = Boolean(p.backgroundCacheOnly);
 
         if (!id || !fileName) break;
@@ -1449,7 +1527,6 @@ class Mrtcade {
           this.engine?.setPaused(true);
         }
 
-        // 1. Check if we already have this exact ROM/SWF in RAM or IndexedDB cache
         if (this.currentRom && targetHash && this.currentRom.hash === targetHash) {
           if (!backgroundCacheOnly) {
             this.transport.sendControl({ type: 'ROM_HAVE', payload: { sha256: targetHash } });
@@ -1460,6 +1537,7 @@ class Mrtcade {
           const cached = await romCache.get(targetHash);
           if (cached) {
             if (!backgroundCacheOnly) {
+              this.setView('play');
               await this.loadRom(cached, true);
               this.engine?.setPaused(true);
               this.transport.sendControl({ type: 'ROM_HAVE', payload: { sha256: targetHash } });
@@ -1469,23 +1547,26 @@ class Mrtcade {
           }
         }
 
-        // 2. Download directly from the archive link pushed by Host (Homebrew Hub NES or Internet Archive Flash)
         try {
           if (!backgroundCacheOnly) {
-            this.setStatus(
-              kind === 'nes-hh'
-                ? `"${title}" doğrudan NES Arşivi bağlantısından indiriliyor…`
-                : `"${title}" doğrudan Flash Arşivi bağlantısından indiriliyor…`,
-              'info'
-            );
+            this.setStatus(`"${title}" doğrudan arşiv bağlantısından indiriliyor…`, 'info');
           }
           this.onRomTransferProgress('recv', romName, 1);
           let bytes: Uint8Array;
-          if (kind === 'nes-hh') {
+          if (kind === 'nes-hh' || kind === 'gba-hh') {
             if (!isAllowedNesArchiveUrl(downloadUrl)) {
-              throw new Error('Geçersiz NES arşiv URL');
+              throw new Error('Geçersiz Homebrew Hub URL');
             }
             bytes = await downloadNesRom(downloadUrl, (pct) => {
+              this.onRomTransferProgress('recv', romName, pct);
+            });
+          } else if (kind === 'ps1-ia') {
+            bytes = await downloadPs1Disc(id, fileName, size, (pct) => {
+              this.onRomTransferProgress('recv', romName, pct);
+            });
+          } else if (kind === 'custom-server') {
+            if (!downloadUrl) throw new Error('Özel kütüphane indirme URL eksik');
+            bytes = await downloadCustomGameRom(downloadUrl, (pct) => {
               this.onRomTransferProgress('recv', romName, pct);
             });
           } else {
@@ -1499,7 +1580,7 @@ class Mrtcade {
             name: romName,
             size: bytes.byteLength,
             hash: sha256,
-            consoleType: kind === 'nes-hh' ? 'nes' : 'flash',
+            consoleType,
             data: bytes,
             archiveSource: {
               kind,
@@ -1507,12 +1588,13 @@ class Mrtcade {
               fileName,
               size: bytes.byteLength,
               title,
-              downloadUrl: kind === 'nes-hh' ? downloadUrl : undefined,
+              downloadUrl: downloadUrl || undefined,
             },
           };
           void romCache.put(rom);
 
           if (!backgroundCacheOnly) {
+            this.setView('play');
             await this.loadRom(rom, true);
             this.engine?.setPaused(true);
             this.transport.sendControl({ type: 'ROM_HAVE', payload: { sha256: targetHash || sha256 } });
@@ -1749,6 +1831,7 @@ class Mrtcade {
     const authBtn = $<HTMLButtonElement>('btn-mouse-auth');
     const lockBtn = $<HTMLButtonElement>('btn-pointer-lock');
     const swapBtn = $<HTMLButtonElement>('btn-swap-players');
+    const rewindBtn = $<HTMLButtonElement>('btn-rewind');
     const ffBtn = $<HTMLButtonElement>('btn-fast-forward');
     const saveBtn = $<HTMLButtonElement>('btn-save-slots');
     const chatBtn = $<HTMLButtonElement>('btn-chat-toggle');
@@ -1756,6 +1839,7 @@ class Mrtcade {
     authBtn.classList.toggle('hidden', !isWebLike || !this.connected);
     lockBtn.classList.toggle('hidden', !isWebLike);
     swapBtn.classList.toggle('hidden', !isRetroCore || !this.connected);
+    rewindBtn.classList.toggle('hidden', !isRetroCore || this.connected || !this.currentRom);
     ffBtn.classList.toggle('hidden', !isRetroCore || this.connected || !this.currentRom);
     saveBtn.classList.toggle('hidden', !isRetroCore || !this.currentRom);
     chatBtn.classList.toggle('hidden', !this.connected);
@@ -1847,12 +1931,28 @@ class Mrtcade {
       this.core?.setVolume?.(active ? this.effectiveVolume() * 0.25 : this.effectiveVolume());
     };
 
+    const setRewinding = (on: boolean) => {
+      if (!this.engine) return;
+      const active = this.engine.setRewinding(on);
+      $('btn-rewind').classList.toggle('active', active);
+    };
+
+    const rewindBtnEl = $('btn-rewind');
+    rewindBtnEl.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      setRewinding(true);
+    });
+    rewindBtnEl.addEventListener('pointerup', () => setRewinding(false));
+    rewindBtnEl.addEventListener('pointerleave', () => setRewinding(false));
+    rewindBtnEl.addEventListener('pointercancel', () => setRewinding(false));
+
     $('btn-fast-forward').addEventListener('click', () => {
       if (!this.engine) return;
       setFastForward(!this.engine.isFastForward());
     });
     window.addEventListener('blur', () => {
       if (this.engine?.isFastForward()) setFastForward(false);
+      if (this.engine?.isRewinding()) setRewinding(false);
     });
 
     $('btn-stop-spectate').addEventListener('click', () => this.stopSpectating());
@@ -1903,6 +2003,9 @@ class Mrtcade {
       } else if (hk.fastForward && e.code === hk.fastForward && !this.connected && !this.input.webGameMode && !e.repeat) {
         e.preventDefault();
         setFastForward(true);
+      } else if (hk.rewind && e.code === hk.rewind && !this.connected && !this.input.webGameMode && !e.repeat) {
+        e.preventDefault();
+        setRewinding(true);
       } else if (hk.chat && e.code === hk.chat && this.connected && !this.input.isKeyBound(hk.chat)) {
         e.preventDefault();
         this.toggleChatInput(true);
@@ -1913,6 +2016,9 @@ class Mrtcade {
       const hk = this.settings.hotkeys;
       if (hk.fastForward && e.code === hk.fastForward && this.engine?.isFastForward()) {
         setFastForward(false);
+      }
+      if (hk.rewind && e.code === hk.rewind && this.engine?.isRewinding()) {
+        setRewinding(false);
       }
     });
 
@@ -1928,7 +2034,17 @@ class Mrtcade {
   private bindFlashLibrary(): void {
     $('btn-open-flash-lib-side').addEventListener('click', () => this.openArchiveLibrary('flash'));
     $('btn-open-nes-lib-side').addEventListener('click', () => this.openArchiveLibrary('nes'));
+    $('btn-open-gba-lib-side').addEventListener('click', () => this.openArchiveLibrary('gba'));
+    $('btn-open-ps1-lib-side').addEventListener('click', () => this.openArchiveLibrary('ps1'));
+    $('btn-open-custom-lib-side').addEventListener('click', () => this.openArchiveLibrary('custom'));
     $('btn-close-flib').addEventListener('click', () => this.flashLibDialog.close());
+
+    document.querySelectorAll<HTMLButtonElement>('[data-arch-src]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const src = btn.dataset.archSrc as 'custom' | 'nes' | 'gba' | 'ps1' | 'flash';
+        if (src) this.openArchiveLibrary(src);
+      });
+    });
 
     this.flashLibDialog.addEventListener('click', (e) => {
       if (e.target === this.flashLibDialog) this.flashLibDialog.close();
@@ -1943,7 +2059,7 @@ class Mrtcade {
       if (this.flibQuery) {
         this.flibCategory = '';
       } else if (!this.flibCategory) {
-        this.flibCategory = this.flibMode === 'nes' ? 'all' : 'popular-2p';
+        this.flibCategory = this.flibMode === 'flash' ? 'popular-2p' : this.flibMode === 'ps1' ? 'homebrew' : 'all';
       }
       this.renderFlashCategories();
       void this.fetchFlashLibrary(false);
@@ -1958,20 +2074,39 @@ class Mrtcade {
     this.renderFlashCategories();
   }
 
-  private openArchiveLibrary(mode: 'flash' | 'nes'): void {
+  private openArchiveLibrary(mode: 'custom' | 'nes' | 'gba' | 'ps1' | 'flash'): void {
     const modeChanged = this.flibMode !== mode;
     this.flibMode = mode;
+
+    document.querySelectorAll<HTMLButtonElement>('[data-arch-src]').forEach((b) => {
+      b.classList.toggle('active', b.dataset.archSrc === mode);
+    });
 
     const heading = $('flib-heading');
     const countEl = $('flib-count');
     const iconEl = $('flib-icon');
     const searchInput = $<HTMLInputElement>('flib-search-input');
     const lang = this.settings.lang;
-    if (mode === 'nes') {
+    if (mode === 'custom') {
+      heading.textContent = 'mrtcade Özel Oyun Kütüphanesi';
+      countEl.textContent = 'NES · SNES · GBA · SEGA · PS1 · Flash · Sunucu Kataloğu';
+      iconEl.innerHTML = '<path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/>';
+      searchInput.placeholder = 'Özel kütüphanede ara…';
+    } else if (mode === 'nes') {
       heading.textContent = tr(lang, 'archNesTitle');
       countEl.textContent = tr(lang, 'archNesSub');
       iconEl.innerHTML = '<rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 12h4M9 10v4"/><circle cx="15.5" cy="11" r="1"/><circle cx="17.5" cy="13" r="1"/>';
       searchInput.placeholder = tr(lang, 'archNesPh');
+    } else if (mode === 'gba') {
+      heading.textContent = 'GBA / GBC Açık Arşivi';
+      countEl.textContent = 'Homebrew Hub · Açık Kaynak GBA & GBC Oyunları';
+      iconEl.innerHTML = '<rect x="2.5" y="7" width="19" height="10" rx="3"/><path d="M7 12h3M8.5 10.5v3"/>';
+      searchInput.placeholder = 'GBA oyunu ara (örn: celeste, puzzle, rpg)…';
+    } else if (mode === 'ps1') {
+      heading.textContent = 'PlayStation 1 Açık Arşivi';
+      countEl.textContent = 'Internet Archive · PS1 Homebrew, Net Yaroze & Demolar';
+      iconEl.innerHTML = '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3"/>';
+      searchInput.placeholder = 'PS1 homebrew veya demo ara…';
     } else {
       heading.textContent = tr(lang, 'archFlashTitle');
       countEl.textContent = tr(lang, 'archFlashSub');
@@ -1983,7 +2118,7 @@ class Mrtcade {
       this.flibQuery = '';
       searchInput.value = '';
       this.flibPage = 1;
-      this.flibCategory = mode === 'nes' ? 'all' : 'popular-2p';
+      this.flibCategory = mode === 'flash' ? 'popular-2p' : mode === 'ps1' ? 'homebrew' : 'all';
       this.renderFlashCategories();
     }
 
@@ -1991,7 +2126,7 @@ class Mrtcade {
       this.flashLibDialog.showModal();
     }
 
-    if (modeChanged || !this.flibLoadedModes[mode] || this.flibCategory === 'cached') {
+    if (modeChanged || !this.flibLoadedModes[mode] || this.flibCategory === 'cached' || mode === 'custom') {
       this.flibLoadedModes[mode] = true;
       void this.fetchFlashLibrary(false);
     }
@@ -2000,7 +2135,23 @@ class Mrtcade {
   private renderFlashCategories(): void {
     const bar = $('flib-cats');
     bar.innerHTML = '';
-    const cats = this.flibMode === 'nes' ? NES_CATEGORIES : FLASH_CATEGORIES;
+    const customCats = [
+      { id: 'all', label: 'Tümü' },
+      { id: 'nes', label: 'NES' },
+      { id: 'snes', label: 'SNES' },
+      { id: 'gba', label: 'GBA' },
+      { id: 'sega', label: 'SEGA' },
+      { id: 'ps1', label: 'PS1' },
+      { id: 'flash', label: 'Flash' },
+    ];
+    const cats =
+      this.flibMode === 'custom'
+        ? customCats
+        : this.flibMode === 'nes' || this.flibMode === 'gba'
+          ? NES_CATEGORIES
+          : this.flibMode === 'ps1'
+            ? PS1_CATEGORIES
+            : FLASH_CATEGORIES;
     for (const cat of cats) {
       const btn = document.createElement('button');
       btn.type = 'button';
@@ -2037,6 +2188,7 @@ class Mrtcade {
     if (!append) {
       this.flibItems = [];
       this.flibNesItems = [];
+      this.flibPs1Items = [];
       this.renderFlashSkeletons();
       moreBtn.classList.add('hidden');
     } else {
@@ -2045,27 +2197,46 @@ class Mrtcade {
     }
 
     try {
-      if (mode === 'nes') {
+      if (mode === 'custom') {
+        const list = await fetchCustomServerGames(this.resolveEffectiveServerUrl(), this.flibCategory);
+        this.customServerGames = list;
+        const q = this.flibQuery.toLowerCase();
+        const filtered = q
+          ? list.filter((g) => `${g.title} ${g.consoleType} ${g.description} ${g.tags.join(' ')}`.toLowerCase().includes(q))
+          : list;
+        countEl.textContent = `${filtered.length} özel oyun · mrtcade Sunucu Kütüphanesi`;
+        statusEl.textContent =
+          filtered.length > 0
+            ? 'Admin panelinden eklenen tüm konsol oyunları tek tıkla indirilir ve arkadaşınla eşitlenir.'
+            : 'Henüz bu konsolda özel oyun eklenmemiş. Admin Paneli → 09 · Oyun Kütüphanesi üzerinden ekleyebilirsin.';
+        this.renderCustomArchiveCards(filtered);
+        moreBtn.classList.add('hidden');
+        return;
+      }
+
+      if (mode === 'nes' || mode === 'gba') {
+        const targetCon: 'nes' | 'gba' = mode;
+        const labelUpper = targetCon.toUpperCase();
         if (this.flibCategory === 'cached') {
-          const cachedList = await romCache.listMeta('nes');
+          const cachedList = await romCache.listMeta(targetCon);
           this.flibNesItems = cachedList.map((c) => ({
             id: c.hash,
-            title: c.name.replace(/\.nes$/i, '').replace(/[_-]+/g, ' '),
+            title: c.name.replace(/\.(nes|gba|gb|gbc)$/i, '').replace(/[_-]+/g, ' '),
             developer: `${(c.size / 1024).toFixed(0)} KB · Yerel Önbellek`,
             year: '',
             tags: [],
             fileName: c.name,
             downloadUrl: '',
-            thumbUrl: '',
+            thumbUrl: c.coverUrl || '',
             license: '',
             cachedHash: c.hash,
             cachedSize: c.size,
           }));
-          countEl.textContent = `${this.flibNesItems.length} önbelleklenmiş NES oyunu`;
+          countEl.textContent = `${this.flibNesItems.length} önbelleklenmiş ${labelUpper} oyunu`;
           statusEl.textContent =
             this.flibNesItems.length > 0
-              ? 'Önbellekteki NES oyunları indirme olmadan anında açılır.'
-              : 'Henüz önbellekte NES oyunu yok. Diğer sekmelerden bir homebrew oyun seç!';
+              ? `Önbellekteki ${labelUpper} oyunları indirme olmadan anında açılır.`
+              : `Henüz önbellekte ${labelUpper} oyunu yok.`;
           this.renderNesCards();
           moreBtn.classList.add('hidden');
           return;
@@ -2073,10 +2244,11 @@ class Mrtcade {
 
         const activeCat = NES_CATEGORIES.find((c) => c.id === this.flibCategory);
         statusEl.textContent = this.flibQuery
-          ? `"${this.flibQuery}" NES arşivinde aranıyor…`
-          : `${activeCat?.label ?? 'NES Arşivi'} yükleniyor…`;
+          ? `"${this.flibQuery}" ${labelUpper} arşivinde aranıyor…`
+          : `${activeCat?.label ?? `${labelUpper} Arşivi`} yükleniyor…`;
 
-        const { items, pageCurrent, pageTotal, totalCount } = await searchNesArchive({
+        const fetcher = targetCon === 'gba' ? searchGbaArchive : searchNesArchive;
+        const { items, pageCurrent, pageTotal, totalCount } = await fetcher({
           query: this.flibQuery,
           tag: activeCat?.tag ?? '',
           page: this.flibPage,
@@ -2086,15 +2258,63 @@ class Mrtcade {
 
         this.flibNesPageTotal = pageTotal;
         this.flibNesItems = append ? [...this.flibNesItems, ...items] : items;
-        countEl.textContent = `${totalCount} açık kaynak NES oyunu · Homebrew Hub`;
+        countEl.textContent = `${totalCount} açık kaynak ${labelUpper} oyunu · Homebrew Hub`;
         statusEl.textContent =
           this.flibNesItems.length > 0
-            ? 'Bir NES oyununa tıkla — doğrudan indirilir, arkadaşınla link paylaşılır ve 0. kareden senkron başlar.'
-            : 'Sonuç bulunamadı. Farklı bir İngilizce anahtar kelime dene veya kendi .nes dosyanı yükle.';
+            ? `Bir ${labelUpper} oyununa tıkla — doğrudan indirilir ve arkadaşınla senkron başlar.`
+            : 'Sonuç bulunamadı. Farklı bir anahtar kelime dene veya kendi ROM dosyanı yükle.';
 
         this.renderNesCards();
 
         const hasMore = pageCurrent < this.flibNesPageTotal && items.length > 0;
+        moreBtn.classList.toggle('hidden', !hasMore);
+        moreBtn.disabled = false;
+        moreBtn.textContent = 'Daha fazla yükle';
+        return;
+      }
+
+      if (mode === 'ps1') {
+        if (this.flibCategory === 'cached') {
+          const cachedList = await romCache.listMeta('ps1');
+          this.flibPs1Items = cachedList.map((c) => ({
+            id: c.hash,
+            title: c.name.replace(/\.(chd|pbp|iso|bin|img)$/i, '').replace(/[_-]+/g, ' '),
+            creator: `${(c.size / (1024 * 1024)).toFixed(1)} MB · Yerel Önbellek`,
+            year: '',
+            downloads: 0,
+            thumbUrl: c.coverUrl || '',
+            cachedHash: c.hash,
+            cachedSize: c.size,
+          }));
+          countEl.textContent = `${this.flibPs1Items.length} önbelleklenmiş PS1 diski`;
+          statusEl.textContent = this.flibPs1Items.length > 0 ? 'Önbellekteki PS1 diskleri anında açılır.' : 'Henüz önbellekte PS1 diski yok.';
+          this.renderPs1ArchiveCards();
+          moreBtn.classList.add('hidden');
+          return;
+        }
+
+        const activeCat = PS1_CATEGORIES.find((c) => c.id === this.flibCategory);
+        statusEl.textContent = this.flibQuery
+          ? `"${this.flibQuery}" PS1 açık arşivinde aranıyor…`
+          : `${activeCat?.label ?? 'PS1 Açık Arşivi'} yükleniyor…`;
+
+        const { items, total } = await searchPs1Archive({
+          query: this.flibQuery,
+          categoryQuery: activeCat?.query ?? '',
+          sort: activeCat?.sort ?? 'downloads desc',
+          page: this.flibPage,
+          rows: 20,
+        });
+        this.flibTotal = total;
+        this.flibPs1Items = append ? [...this.flibPs1Items, ...items] : items;
+        countEl.textContent = `${total.toLocaleString('tr-TR')} açık PS1 homebrew/demo · Internet Archive`;
+        statusEl.textContent =
+          this.flibPs1Items.length > 0
+            ? 'Bir PS1 homebrew veya demo diskine tıkla — otomatik çözümlenip indirilir ve önbelleklenir.'
+            : 'Sonuç bulunamadı. Farklı bir arama terimi dene (ör. "net yaroze", "demo", "homebrew").';
+        this.renderPs1ArchiveCards();
+
+        const hasMore = this.flibPs1Items.length < this.flibTotal && items.length > 0;
         moreBtn.classList.toggle('hidden', !hasMore);
         moreBtn.disabled = false;
         moreBtn.textContent = 'Daha fazla yükle';
@@ -2271,20 +2491,23 @@ class Mrtcade {
 
       txtEl.textContent = 'Hazırlanıyor…';
       const sha256 = await computeSha256Hex(romBytes);
-      const safeName = `${item.title.replace(/[\\/:*?"<>|]+/g, '').trim() || item.id}.nes`;
+      const targetCon: 'nes' | 'gba' = this.flibMode === 'gba' ? 'gba' : 'nes';
+      const defaultExt = targetCon === 'gba' ? (item.fileName.toLowerCase().endsWith('.gbc') ? '.gbc' : item.fileName.toLowerCase().endsWith('.gb') ? '.gb' : '.gba') : '.nes';
+      const safeName = `${item.title.replace(/[\\/:*?"<>|]+/g, '').trim() || item.id}${defaultExt}`;
       const rom: RomInfo = {
         name: safeName,
         size: romBytes.byteLength,
         hash: sha256,
-        consoleType: 'nes',
+        consoleType: targetCon,
         data: romBytes,
         archiveSource: {
-          kind: 'nes-hh',
+          kind: targetCon === 'gba' ? 'gba-hh' : 'nes-hh',
           id: item.id,
           fileName: item.fileName,
           size: romBytes.byteLength,
           title: item.title,
           downloadUrl: item.downloadUrl,
+          coverUrl: item.thumbUrl || undefined,
         },
       };
 
@@ -2513,6 +2736,18 @@ class Mrtcade {
 
   private applyDisplay(): void {
     const s = this.settings;
+    $('app-shell').classList.toggle('cinema-focus', Boolean(s.cinemaFocus));
+    $('rail-cinema').classList.toggle('active', Boolean(s.cinemaFocus));
+    $('btn-cinema-toggle').classList.toggle('active', Boolean(s.cinemaFocus));
+    const tvFrame = $('tv-frame');
+    if (tvFrame) tvFrame.dataset.bezel = s.bezel || 'none';
+    const b = Math.max(60, Math.min(140, Number(s.brightness || 100)));
+    const c = Math.max(60, Math.min(150, Number(s.contrast || 100)));
+    const sat = Math.max(0, Math.min(180, Number(s.saturation ?? 100)));
+    const colorFilter = b === 100 && c === 100 && sat === 100 ? '' : `brightness(${b}%) contrast(${c}%) saturate(${sat}%)`;
+    this.canvas.style.filter = colorFilter;
+    this.remoteVideo.style.filter = colorFilter;
+
     this.screen.classList.toggle('crt', s.scanlines);
     this.screen.style.setProperty('--scan', String((s.scanlineStrength / 100) * 0.6));
     this.screen.classList.toggle('filter-crt-curve', s.videoFilter === 'crt-curve');
@@ -2661,6 +2896,9 @@ class Mrtcade {
     const text: Record<string, string> = {
       volume: s.muted ? (isEn ? 'muted' : 'kapalı') : `${isEn ? '' : '%'}${s.volume}${isEn ? '%' : ''}`,
       scanlineStrength: `${isEn ? '' : '%'}${s.scanlineStrength}${isEn ? '%' : ''}`,
+      brightness: `${s.brightness ?? 100}%`,
+      contrast: `${s.contrast ?? 100}%`,
+      saturation: `${s.saturation ?? 100}%`,
       deadzone: `${isEn ? '' : '%'}${s.deadzone}${isEn ? '%' : ''}`,
       frameDelay: `${s.frameDelay} ${isEn ? 'f' : 'kare'} · ${Math.round(s.frameDelay * 16.67)} ms`,
     };
@@ -2691,6 +2929,11 @@ class Mrtcade {
       case 'scanlines':
       case 'scanlineStrength':
       case 'videoFilter':
+      case 'bezel':
+      case 'brightness':
+      case 'contrast':
+      case 'saturation':
+      case 'cinemaFocus':
       case 'smoothing':
       case 'aspect':
       case 'showStats':
@@ -3711,6 +3954,12 @@ class Mrtcade {
     const label = $('top-nick-label');
     const nick = this.settings.nick.trim() || (this.settings.lang === 'en' ? 'Player' : 'Oyuncu');
     label.textContent = nick;
+    const glyphEl = document.getElementById('top-avatar-glyph');
+    if (glyphEl) {
+      const av = AVATARS.find((a) => a.id === this.settings.avatarId) || AVATARS[0];
+      glyphEl.textContent = av.glyph;
+      glyphEl.style.background = av.bg;
+    }
   }
 
   private bindOnboarding(): void {
@@ -4249,6 +4498,827 @@ class Mrtcade {
     set('ro-frame', String(stats.currentFrame));
     set('ro-delay', `${stats.frameDelay}f`);
     set('ro-rollback', stats.rollbackCount > 0 ? `${stats.rollbackCount} · ${stats.lastRollbackDepth}f` : '0');
+  }
+
+  // =====================================================================
+  // v2.4: Hybrid Concept A (Cinema Deck) + Concept B (Console Hub)
+  // =====================================================================
+
+  private setView(view: 'hub' | 'play'): void {
+    this.activeView = view;
+    const shell = $('app-shell');
+    shell.classList.toggle('view-hub', view === 'hub');
+    shell.classList.toggle('view-play', view === 'play');
+    $('nav-view-hub').classList.toggle('active', view === 'hub');
+    $('nav-view-play').classList.toggle('active', view === 'play');
+    $('rail-hub').classList.toggle('active', view === 'hub');
+    $('rail-play').classList.toggle('active', view === 'play');
+    if (view === 'hub') {
+      void this.refreshHubLibrary();
+      void this.refreshHubLobby();
+    }
+  }
+
+  private bindV24HubAndCinema(): void {
+    $('btn-logo-home').addEventListener('click', () => this.setView('hub'));
+    $('nav-view-hub').addEventListener('click', () => this.setView('hub'));
+    $('nav-view-play').addEventListener('click', () => this.setView('play'));
+    $('nav-open-archives').addEventListener('click', () => this.openArchiveLibrary('custom'));
+    $('rail-hub').addEventListener('click', () => this.setView('hub'));
+    $('rail-play').addEventListener('click', () => this.setView('play'));
+    $('rail-archives').addEventListener('click', () => this.openArchiveLibrary('custom'));
+    $('rail-settings').addEventListener('click', () => this.openSettings());
+
+    const toggleCinema = () => {
+      if (this.activeView !== 'play') this.setView('play');
+      this.settings.cinemaFocus = !this.settings.cinemaFocus;
+      saveSettings(this.settings);
+      this.applyDisplay();
+    };
+    $('rail-cinema').addEventListener('click', toggleCinema);
+    $('btn-cinema-toggle').addEventListener('click', toggleCinema);
+
+    // Hub console filter pills & search
+    document.querySelectorAll<HTMLButtonElement>('[data-hub-con]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.hubConsoleFilter = btn.dataset.hubCon || 'all';
+        document.querySelectorAll('[data-hub-con]').forEach((x) => x.classList.toggle('active', x === btn));
+        this.renderHubGrid();
+      });
+    });
+
+    $<HTMLInputElement>('hub-search').addEventListener('input', (e) => {
+      this.hubSearchQuery = (e.target as HTMLInputElement).value.trim().toLowerCase();
+      this.renderHubGrid();
+    });
+
+    $('btn-hub-upload').addEventListener('click', () => $<HTMLInputElement>('rom-file-input').click());
+
+    document.querySelectorAll<HTMLButtonElement>('[data-open-arch]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const src = btn.dataset.openArch as 'custom' | 'nes' | 'gba' | 'ps1' | 'flash';
+        if (src) this.openArchiveLibrary(src);
+      });
+    });
+
+    $('btn-hero-play').addEventListener('click', async () => {
+      if (this.currentRom) {
+        this.setView('play');
+        return;
+      }
+      if (this.cachedHubGames.length > 0) {
+        const rom = await romCache.get(this.cachedHubGames[0].hash);
+        if (rom) {
+          await this.selectAndSyncRom(rom);
+          return;
+        }
+      }
+      if (this.customServerGames.length > 0) {
+        await this.launchCustomServerGame(this.customServerGames[0]);
+        return;
+      }
+      $<HTMLInputElement>('rom-file-input').click();
+    });
+
+    $('btn-hero-host').addEventListener('click', async () => {
+      if (!this.currentRom && this.cachedHubGames.length > 0) {
+        const rom = await romCache.get(this.cachedHubGames[0].hash);
+        if (rom) await this.selectAndSyncRom(rom);
+      }
+      this.setView('play');
+      this.settings.cinemaFocus = false;
+      this.applyDisplay();
+      this.setPanelMode('host');
+      if (this.currentRom) {
+        void this.createOffer();
+      } else {
+        this.setStatus('Oda kurmak için önce bir oyun seç.', 'warn');
+      }
+    });
+
+    $('btn-hub-lobby-refresh').addEventListener('click', () => void this.refreshHubLobby());
+    $('btn-hub-go-join').addEventListener('click', () => {
+      this.setView('play');
+      this.settings.cinemaFocus = false;
+      this.applyDisplay();
+      this.setPanelMode('guest');
+      setTimeout(() => $<HTMLInputElement>('txt-guest-offer-input').focus(), 40);
+    });
+
+    // Global Drag & Drop ROM loader
+    let dragDepth = 0;
+    const dropOverlay = $('drop-overlay');
+    window.addEventListener('dragenter', (e) => {
+      if (e.dataTransfer?.types?.includes('Files')) {
+        dragDepth++;
+        dropOverlay.classList.remove('hidden');
+      }
+    });
+    window.addEventListener('dragover', (e) => {
+      if (e.dataTransfer?.types?.includes('Files')) e.preventDefault();
+    });
+    window.addEventListener('dragleave', () => {
+      dragDepth = Math.max(0, dragDepth - 1);
+      if (dragDepth === 0) dropOverlay.classList.add('hidden');
+    });
+    window.addEventListener('drop', (e) => {
+      dragDepth = 0;
+      dropOverlay.classList.add('hidden');
+      const file = e.dataTransfer?.files?.[0];
+      if (!file) return;
+      if ((e.target as HTMLElement | null)?.closest('#rom-slot')) return;
+      e.preventDefault();
+      void this.openRomFile(file);
+    });
+
+    // Ctrl+K Command Palette
+    $('btn-cmd-palette').addEventListener('click', () => this.openCommandPalette());
+    this.cmdPaletteDialog.addEventListener('click', (e) => {
+      if (e.target === this.cmdPaletteDialog) this.cmdPaletteDialog.close();
+    });
+    const cmdInput = $<HTMLInputElement>('cmd-input');
+    cmdInput.addEventListener('input', () => this.renderCommandResults(cmdInput.value));
+    cmdInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        const first = $('cmd-results').querySelector<HTMLButtonElement>('.cmd-item');
+        first?.click();
+      }
+    });
+    window.addEventListener('keydown', (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        if (this.cmdPaletteDialog.open) this.cmdPaletteDialog.close();
+        else this.openCommandPalette();
+      }
+    });
+
+    // Avatar Picker & Profile JSON Backup
+    this.renderAvatarPicker();
+    $('btn-export-profile').addEventListener('click', () => {
+      const blob = new Blob([JSON.stringify(this.settings, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `mrtcade-profile-${(this.settings.nick || 'player').replace(/[^a-z0-9_-]/gi, '')}.json`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1500);
+      this.setStatus('Profil & ayar yedeği indirildi (.json).', 'ok');
+    });
+    const impInput = $<HTMLInputElement>('profile-import-input');
+    $('btn-import-profile').addEventListener('click', () => impInput.click());
+    impInput.addEventListener('change', async () => {
+      const f = impInput.files?.[0];
+      impInput.value = '';
+      if (!f) return;
+      try {
+        const parsed = JSON.parse(await f.text());
+        if (parsed && typeof parsed === 'object') {
+          this.settings = { ...this.settings, ...parsed };
+          saveSettings(this.settings);
+          applyTheme(this.settings.theme);
+          this.syncSettingInputs();
+          this.applyLanguage();
+          this.updateProfileBadge();
+          this.renderAvatarPicker();
+          this.applyDisplay();
+          this.setStatus('Profil yedeği başarıyla yüklendi!', 'ok');
+        }
+      } catch {
+        this.setStatus('Geçersiz profil JSON dosyası.', 'err');
+      }
+    });
+
+    // Play time tracker (every 30s while an active game is unpaused)
+    window.setInterval(() => {
+      if (this.currentRom && !this.currentRom.isBuiltIn && this.engine && !this.engine.isPaused()) {
+        void romCache.addPlayTime(this.currentRom.hash, 30);
+      }
+    }, 30_000);
+
+    // Initial Hub hydration & periodic live lobby refresh
+    void this.refreshHubLibrary();
+    void this.refreshHubLobby();
+    window.setInterval(() => {
+      if (this.activeView === 'hub') void this.refreshHubLobby();
+    }, 10_000);
+  }
+
+  private renderAvatarPicker(): void {
+    const host = document.getElementById('avatar-picker');
+    if (!host) return;
+    host.innerHTML = '';
+    for (const av of AVATARS) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'avatar-opt' + (this.settings.avatarId === av.id ? ' active' : '');
+      btn.textContent = av.glyph;
+      btn.style.boxShadow = this.settings.avatarId === av.id ? `0 0 0 2px ${av.bg}` : '';
+      btn.addEventListener('click', () => {
+        this.settings.avatarId = av.id;
+        saveSettings(this.settings);
+        this.updateProfileBadge();
+        this.renderAvatarPicker();
+      });
+      host.appendChild(btn);
+    }
+  }
+
+  private async refreshHubLibrary(): Promise<void> {
+    this.cachedHubGames = await romCache.listMeta();
+    try {
+      const serverBase = this.resolveEffectiveServerUrl() || 'https://mrtcade.online';
+      this.customServerGames = await fetchCustomServerGames(serverBase);
+      const countEl = document.getElementById('hub-custom-count');
+      if (countEl) {
+        countEl.textContent =
+          this.customServerGames.length > 0
+            ? `${this.customServerGames.length} özel oyun hazır · Tüm konsollar`
+            : 'Tüm konsollar · Sunucu kataloğu';
+      }
+    } catch {}
+    await this.renderHubHero();
+    this.renderHubGrid();
+  }
+
+  private formatPlayTime(sec: number): string {
+    if (!sec || sec < 60) return 'Yeni';
+    const mins = Math.floor(sec / 60);
+    if (mins < 60) return `${mins} dk oynandı`;
+    return `${(mins / 60).toFixed(1)} sa oynandı`;
+  }
+
+  private async renderHubHero(): Promise<void> {
+    const activeMeta = this.currentRom
+      ? this.cachedHubGames.find((g) => g.hash === this.currentRom?.hash)
+      : this.cachedHubGames[0];
+
+    const titleEl = $('hub-hero-title');
+    const conEl = $('hub-hero-console');
+    const timeEl = $('hub-hero-time');
+    const subEl = $('hub-hero-sub');
+    const artEl = $('hub-hero-art');
+    const savesEl = $('hub-hero-saves');
+
+    if (this.currentRom || activeMeta) {
+      const name = (this.currentRom?.name || activeMeta?.name || 'mrtcade').replace(/\.(nes|sfc|smc|gba|gb|gbc|md|gen|smd|chd|pbp|iso|bin|swf|html)$/i, '');
+      const con = (this.currentRom?.consoleType || activeMeta?.consoleType || 'nes').toUpperCase();
+      const hash = this.currentRom?.hash || activeMeta?.hash || '';
+      const cover = this.currentRom?.archiveSource?.coverUrl || activeMeta?.coverUrl || '';
+
+      titleEl.textContent = name;
+      conEl.textContent = `${con} · ${this.currentRom ? 'ŞU AN YÜKLÜ' : 'SON OYNANAN'}`;
+      timeEl.textContent = this.formatPlayTime(activeMeta?.playTimeSec || 0);
+      subEl.textContent = 'Kaldığın yerden devam et veya tek tıkla arkadaşın için şifreli Netplay odası kur.';
+      artEl.innerHTML = cover
+        ? `<img src="${cover}" alt="" />`
+        : `<div class="hub-hero-disc"><span>${con}</span></div>`;
+
+      savesEl.innerHTML = '';
+      if (hash) {
+        const slots = await romCache.listStateSlots(hash);
+        if (slots.length > 0) {
+          savesEl.classList.remove('hidden');
+          for (const sl of slots.slice(0, 3)) {
+            const chip = document.createElement('button');
+            chip.type = 'button';
+            chip.className = 'hero-save-chip';
+            if (sl.thumbDataUrl) {
+              const img = document.createElement('img');
+              img.src = sl.thumbDataUrl;
+              chip.appendChild(img);
+            }
+            const sp = document.createElement('span');
+            sp.textContent = `Slot #${sl.slot}`;
+            chip.appendChild(sp);
+            chip.addEventListener('click', async () => {
+              if (!this.currentRom || this.currentRom.hash !== hash) {
+                const rom = await romCache.get(hash);
+                if (rom) await this.selectAndSyncRom(rom);
+              } else {
+                this.setView('play');
+              }
+              void this.loadFromSlot(sl.slot);
+            });
+            savesEl.appendChild(chip);
+          }
+        } else {
+          savesEl.classList.add('hidden');
+        }
+      }
+    } else if (this.customServerGames.length > 0) {
+      const feat = this.customServerGames.find((g) => g.featured) || this.customServerGames[0];
+      titleEl.textContent = feat.title;
+      conEl.textContent = `${feat.consoleType.toUpperCase()} · ÖNE ÇIKAN`;
+      timeEl.textContent = 'mrtcade Özel Kütüphane';
+      subEl.textContent = feat.description || 'Tek tıkla indirip tek başına veya arkadaşınla oyna.';
+      artEl.innerHTML = feat.coverUrl
+        ? `<img src="${feat.coverUrl}" alt="" />`
+        : `<div class="hub-hero-disc"><span>${feat.consoleType.toUpperCase()}</span></div>`;
+      savesEl.classList.add('hidden');
+    } else {
+      titleEl.textContent = 'mrtcade v2.4';
+      conEl.textContent = 'NES · SNES · GBA · SEGA · PS1 · FLASH';
+      timeEl.textContent = 'Hazır';
+      subEl.textContent = 'Kütüphanenden bir oyun seç, pencereye ROM sürükle-bırak veya aşağıdaki açık arşivlerden tek tıkla başlat.';
+      artEl.innerHTML = '<div class="hub-hero-disc"><span>MRTCADE</span></div>';
+      savesEl.classList.add('hidden');
+    }
+  }
+
+  private renderHubGrid(): void {
+    const grid = $('hub-grid');
+    grid.innerHTML = '';
+    const filter = this.hubConsoleFilter;
+    const q = this.hubSearchQuery;
+
+    type HubEntry =
+      | { kind: 'local'; meta: CachedRomMeta }
+      | { kind: 'server'; item: CustomServerGameItem };
+
+    const entries: HubEntry[] = [];
+    for (const meta of this.cachedHubGames) {
+      const conMatch = filter === 'all' || meta.consoleType === filter || (filter === 'flash' && meta.consoleType === 'web');
+      const qMatch = !q || meta.name.toLowerCase().includes(q) || meta.consoleType.includes(q);
+      if (conMatch && qMatch) entries.push({ kind: 'local', meta });
+    }
+    for (const item of this.customServerGames) {
+      const conMatch = filter === 'all' || item.consoleType === filter;
+      const qMatch = !q || `${item.title} ${item.consoleType} ${item.description}`.toLowerCase().includes(q);
+      if (conMatch && qMatch) entries.push({ kind: 'server', item });
+    }
+
+    $('hub-grid-count').textContent = `${entries.length} oyun`;
+
+    if (entries.length === 0) {
+      grid.innerHTML = '<div class="flib-empty" style="grid-column:1/-1;">Henüz bu filtrede oyun yok. Yukarıdan <strong>+ ROM Seç</strong> butonuna bas veya açık arşivlerden bir oyun başlat.</div>';
+      return;
+    }
+
+    for (const entry of entries) {
+      const card = document.createElement('div');
+      card.className = 'gcard';
+      card.tabIndex = 0;
+
+      const isLocal = entry.kind === 'local';
+      const con = isLocal ? entry.meta.consoleType : entry.item.consoleType;
+      const title = isLocal
+        ? entry.meta.name.replace(/\.(nes|sfc|smc|gba|gb|gbc|md|gen|smd|chd|pbp|iso|bin|swf|html)$/i, '')
+        : entry.item.title;
+      const cover = isLocal ? entry.meta.coverUrl : entry.item.coverUrl;
+
+      const coverDiv = document.createElement('div');
+      coverDiv.className = 'gcard-cover';
+      const spine = document.createElement('span');
+      spine.className = `gcard-spine con-${con}`;
+      coverDiv.appendChild(spine);
+
+      if (cover) {
+        const img = document.createElement('img');
+        img.src = cover;
+        img.alt = title;
+        img.loading = 'lazy';
+        img.onerror = () => {
+          img.remove();
+          const m = document.createElement('span');
+          m.className = 'gcard-mono';
+          m.textContent = con.toUpperCase();
+          coverDiv.appendChild(m);
+        };
+        coverDiv.appendChild(img);
+      } else {
+        const m = document.createElement('span');
+        m.className = 'gcard-mono';
+        m.textContent = con.toUpperCase();
+        coverDiv.appendChild(m);
+      }
+
+      if (!isLocal) {
+        const srcTag = document.createElement('span');
+        srcTag.className = 'gcard-src';
+        srcTag.textContent = 'SUNUCU';
+        coverDiv.appendChild(srcTag);
+      } else {
+        const favBtn = document.createElement('button');
+        favBtn.type = 'button';
+        favBtn.className = 'gcard-fav' + (entry.meta.favorite ? ' on' : '');
+        favBtn.textContent = entry.meta.favorite ? '★' : '☆';
+        favBtn.addEventListener('click', async (ev) => {
+          ev.stopPropagation();
+          await romCache.toggleFavorite(entry.meta.hash);
+          void this.refreshHubLibrary();
+          void this.renderRecentShelf();
+        });
+        coverDiv.appendChild(favBtn);
+      }
+
+      const tag = document.createElement('span');
+      tag.className = 'gcard-tag';
+      tag.textContent = con.toUpperCase();
+      coverDiv.appendChild(tag);
+
+      const body = document.createElement('div');
+      body.className = 'gcard-body';
+      const tEl = document.createElement('div');
+      tEl.className = 'gcard-title';
+      tEl.textContent = title;
+      const mEl = document.createElement('div');
+      mEl.className = 'gcard-meta';
+      mEl.textContent = isLocal
+        ? `${(entry.meta.size / 1024).toFixed(0)} KB · ${this.formatPlayTime(entry.meta.playTimeSec)}`
+        : entry.item.description || (entry.item.size > 0 ? `${(entry.item.size / 1024).toFixed(0)} KB` : 'mrtcade Özel');
+      body.append(tEl, mEl);
+
+      card.append(coverDiv, body);
+      card.addEventListener('click', async () => {
+        if (isLocal) {
+          const rom = await romCache.get(entry.meta.hash);
+          if (rom) await this.selectAndSyncRom(rom);
+        } else {
+          await this.launchCustomServerGame(entry.item);
+        }
+      });
+      grid.appendChild(card);
+    }
+  }
+
+  private async refreshHubLobby(): Promise<void> {
+    const listEl = $('hub-lobby-list');
+    const metaEl = $('hub-lobby-meta');
+    const base = (this.resolveEffectiveServerUrl() || 'https://mrtcade.online').replace(/\/+$/, '');
+    try {
+      const res = await fetch(`${base}/api/lobby`, { cache: 'no-store' });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const data = await res.json();
+      this.latestLobbyRooms = Array.isArray(data.rooms) ? data.rooms : [];
+      this.latestLobbyOnline = Number(data.onlinePlayers ?? 0);
+      metaEl.textContent = `${this.latestLobbyOnline} çevrimiçi · ${this.latestLobbyRooms.length} oda`;
+
+      listEl.innerHTML = '';
+      if (this.latestLobbyRooms.length === 0) {
+        listEl.innerHTML = '<div class="hint">Şu an açık oda yok. İlk odayı sen kur!</div>';
+        return;
+      }
+
+      for (const r of this.latestLobbyRooms) {
+        const card = document.createElement('div');
+        card.className = 'hub-room-card';
+        const top = document.createElement('div');
+        top.className = 'hub-room-top';
+        const game = document.createElement('div');
+        game.className = 'hub-room-game';
+        game.textContent = `${r.hasPassword ? '🔒 ' : ''}${r.romName}`;
+        const plat = document.createElement('span');
+        plat.className = 'hub-badge';
+        plat.textContent = String(r.consoleType || 'NES').toUpperCase();
+        top.append(game, plat);
+
+        const pl = document.createElement('div');
+        pl.className = 'hub-room-players';
+        pl.textContent = r.guestNick
+          ? `${r.hostNick} vs ${r.guestNick} · 2/2`
+          : `${r.hostNick} · 1/2 bekliyor`;
+
+        const btns = document.createElement('div');
+        btns.className = 'hub-room-btns';
+        if (r.state === 'waiting' && !r.isDemo) {
+          const joinBtn = document.createElement('button');
+          joinBtn.type = 'button';
+          joinBtn.className = 'btn btn-accent btn-sm';
+          joinBtn.textContent = 'Katıl';
+          joinBtn.addEventListener('click', () => {
+            this.setView('play');
+            this.setPanelMode('guest');
+            $<HTMLInputElement>('txt-guest-offer-input').value = r.roomCode;
+            if (r.hasPassword) {
+              const pw = window.prompt('Oda şifresi:') ?? '';
+              $<HTMLInputElement>('txt-guest-password').value = pw;
+            }
+            void this.joinWithCode();
+          });
+          btns.appendChild(joinBtn);
+        }
+        if (!r.isDemo) {
+          const watchBtn = document.createElement('button');
+          watchBtn.type = 'button';
+          watchBtn.className = 'btn btn-sm';
+          watchBtn.textContent = 'İzle';
+          watchBtn.addEventListener('click', () => {
+            this.setView('play');
+            const pw = r.hasPassword ? (window.prompt('Oda şifresi:') ?? '') : '';
+            this.startSpectating(r.roomCode, pw);
+          });
+          btns.appendChild(watchBtn);
+        }
+        if (r.isDemo) {
+          const demoTag = document.createElement('span');
+          demoTag.className = 'hint';
+          demoTag.style.margin = '0';
+          demoTag.textContent = `Demo · Kod: ${r.roomCode}`;
+          btns.appendChild(demoTag);
+        }
+
+        card.append(top, pl, btns);
+        listEl.appendChild(card);
+      }
+    } catch {
+      metaEl.textContent = 'Lobi erişilemedi';
+    }
+  }
+
+  private renderCustomArchiveCards(items: CustomServerGameItem[]): void {
+    const grid = $('flib-grid');
+    grid.innerHTML = '';
+    if (items.length === 0) {
+      grid.innerHTML = '<div class="flib-empty">Bu kategoride özel oyun bulunamadı.</div>';
+      return;
+    }
+    for (const item of items) {
+      const card = document.createElement('button');
+      card.type = 'button';
+      card.className = 'fcard';
+      const thumb = document.createElement('div');
+      thumb.className = 'fcard-thumb';
+      const fallback = document.createElement('div');
+      fallback.className = 'fcard-fallback';
+      fallback.innerHTML = `<span>${item.consoleType.toUpperCase()}</span>`;
+      if (item.coverUrl) {
+        const img = document.createElement('img');
+        img.src = item.coverUrl;
+        img.alt = item.title;
+        img.loading = 'lazy';
+        img.onerror = () => {
+          img.remove();
+          thumb.appendChild(fallback);
+        };
+        thumb.appendChild(img);
+      } else {
+        thumb.appendChild(fallback);
+      }
+      const badge = document.createElement('span');
+      badge.className = 'fcard-badge';
+      badge.textContent = item.consoleType.toUpperCase();
+      thumb.appendChild(badge);
+
+      const veil = document.createElement('div');
+      veil.className = 'fcard-play-veil';
+      veil.innerHTML = '<span class="fcard-play-pill">▶ OYNAT</span>';
+      thumb.appendChild(veil);
+
+      const info = document.createElement('div');
+      info.className = 'fcard-info';
+      const t = document.createElement('div');
+      t.className = 'fcard-title';
+      t.textContent = item.title;
+      const m = document.createElement('div');
+      m.className = 'fcard-meta';
+      m.textContent = item.description || (item.tags.length ? item.tags.join(' · ') : 'mrtcade Özel');
+      info.append(t, m);
+
+      card.append(thumb, info);
+      card.addEventListener('click', () => void this.launchCustomServerGame(item, card, thumb));
+      grid.appendChild(card);
+    }
+  }
+
+  private async launchCustomServerGame(
+    item: CustomServerGameItem,
+    card?: HTMLButtonElement,
+    thumb?: HTMLDivElement
+  ): Promise<void> {
+    const statusEl = $('flib-status');
+    let prog: HTMLDivElement | null = null;
+    let txtEl: HTMLElement | null = null;
+    let fillEl: HTMLElement | null = null;
+    if (card && thumb) {
+      card.classList.add('loading');
+      prog = document.createElement('div');
+      prog.className = 'fcard-prog';
+      prog.innerHTML = `<span class="fcard-prog-txt">İndiriliyor %0</span><div class="fcard-prog-bar"><div class="fcard-prog-fill"></div></div>`;
+      thumb.appendChild(prog);
+      txtEl = prog.querySelector('.fcard-prog-txt');
+      fillEl = prog.querySelector('.fcard-prog-fill');
+    }
+
+    try {
+      this.setStatus(`"${item.title}" mrtcade özel kütüphanesinden indiriliyor…`);
+      if (statusEl) statusEl.textContent = `"${item.title}" indiriliyor…`;
+      const bytes = await downloadCustomGameRom(item.downloadUrl, (pct) => {
+        if (txtEl) txtEl.textContent = `İndiriliyor %${pct}`;
+        if (fillEl) fillEl.style.width = `${Math.max(10, pct)}%`;
+      });
+      const sha256 = await computeSha256Hex(bytes);
+      const rom: RomInfo = {
+        name: item.fileName || `${item.title}.${item.consoleType}`,
+        size: bytes.byteLength,
+        hash: sha256,
+        consoleType: item.consoleType,
+        data: bytes,
+        archiveSource: {
+          kind: 'custom-server',
+          id: item.id,
+          fileName: item.fileName,
+          size: bytes.byteLength,
+          title: item.title,
+          downloadUrl: item.downloadUrl,
+          coverUrl: item.coverUrl || undefined,
+        },
+      };
+      await romCache.put(rom);
+      if (this.flashLibDialog.open) this.flashLibDialog.close();
+      this.roomSignaler.updateActiveGame(rom.name, rom.consoleType);
+      await this.selectAndSyncRom(rom);
+    } catch (err: any) {
+      const msg = `"${item.title}" açılamadı: ${err?.message ?? err}`;
+      this.setStatus(msg, 'err');
+      if (statusEl) statusEl.textContent = msg;
+      prog?.remove();
+      card?.classList.remove('loading');
+    }
+  }
+
+  private renderPs1ArchiveCards(): void {
+    const grid = $('flib-grid');
+    grid.innerHTML = '';
+    if (this.flibPs1Items.length === 0) {
+      grid.innerHTML = '<div class="flib-empty">Gösterilecek açık PS1 diski bulunamadı.</div>';
+      return;
+    }
+    for (const item of this.flibPs1Items) {
+      const card = document.createElement('button');
+      card.type = 'button';
+      card.className = 'fcard';
+      const thumb = document.createElement('div');
+      thumb.className = 'fcard-thumb';
+      const fallback = document.createElement('div');
+      fallback.className = 'fcard-fallback';
+      fallback.innerHTML = '<span>PS1</span>';
+      if (item.thumbUrl) {
+        const img = document.createElement('img');
+        img.src = item.thumbUrl;
+        img.alt = item.title;
+        img.loading = 'lazy';
+        img.onerror = () => {
+          img.remove();
+          thumb.appendChild(fallback);
+        };
+        thumb.appendChild(img);
+      } else {
+        thumb.appendChild(fallback);
+      }
+      const badge = document.createElement('span');
+      badge.className = 'fcard-badge' + (item.cachedHash ? ' cached' : '');
+      badge.textContent = item.cachedHash ? 'ÖNBELLEK' : 'PS1';
+      thumb.appendChild(badge);
+      if (!item.cachedHash && item.downloads > 0) {
+        const dl = document.createElement('span');
+        dl.className = 'fcard-dl';
+        dl.textContent = `↓ ${formatDownloadCount(item.downloads)}`;
+        thumb.appendChild(dl);
+      }
+      const veil = document.createElement('div');
+      veil.className = 'fcard-play-veil';
+      veil.innerHTML = '<span class="fcard-play-pill">▶ OYNAT</span>';
+      thumb.appendChild(veil);
+
+      const info = document.createElement('div');
+      info.className = 'fcard-info';
+      const t = document.createElement('div');
+      t.className = 'fcard-title';
+      t.textContent = item.title;
+      const m = document.createElement('div');
+      m.className = 'fcard-meta';
+      m.textContent = [item.creator, item.year].filter(Boolean).join(' · ') || item.id;
+      info.append(t, m);
+
+      card.append(thumb, info);
+      card.addEventListener('click', () => void this.launchPs1ArchiveItem(item, card, thumb));
+      grid.appendChild(card);
+    }
+  }
+
+  private async launchPs1ArchiveItem(
+    item: Ps1ArchiveItem,
+    card: HTMLButtonElement,
+    thumb: HTMLDivElement
+  ): Promise<void> {
+    const statusEl = $('flib-status');
+    if (item.cachedHash) {
+      const cached = await romCache.get(item.cachedHash);
+      if (cached) {
+        this.flashLibDialog.close();
+        this.roomSignaler.updateActiveGame(cached.name, cached.consoleType);
+        await this.selectAndSyncRom(cached);
+        return;
+      }
+    }
+
+    card.classList.add('loading');
+    const prog = document.createElement('div');
+    prog.className = 'fcard-prog';
+    prog.innerHTML = `<span class="fcard-prog-txt">PS1 diski bulunuyor…</span><div class="fcard-prog-bar"><div class="fcard-prog-fill"></div></div>`;
+    thumb.appendChild(prog);
+    const txtEl = prog.querySelector('.fcard-prog-txt') as HTMLElement;
+    const fillEl = prog.querySelector('.fcard-prog-fill') as HTMLElement;
+
+    try {
+      statusEl.textContent = `"${item.title}" için oynanabilir PS1 imajı aranıyor…`;
+      const { fileName, size } = await resolvePlayablePs1File(item.id);
+      const mb = (size / (1024 * 1024)).toFixed(1);
+      txtEl.textContent = `İndiriliyor %0 (${mb} MB)`;
+      statusEl.textContent = `"${item.title}" indiriliyor (${mb} MB)…`;
+
+      const bytes = await downloadPs1Disc(item.id, fileName, size, (pct) => {
+        txtEl.textContent = `İndiriliyor %${pct}`;
+        fillEl.style.width = `${Math.max(6, pct)}%`;
+      });
+
+      txtEl.textContent = 'Hazırlanıyor…';
+      const sha256 = await computeSha256Hex(bytes);
+      const ext = fileName.slice(fileName.lastIndexOf('.')) || '.bin';
+      const safeName = `${item.title.replace(/[\\/:*?"<>|]+/g, '').trim() || item.id}${ext}`;
+      const rom: RomInfo = {
+        name: safeName,
+        size: bytes.byteLength,
+        hash: sha256,
+        consoleType: 'ps1',
+        data: bytes,
+        archiveSource: {
+          kind: 'ps1-ia',
+          id: item.id,
+          fileName,
+          size: bytes.byteLength,
+          title: item.title,
+          coverUrl: item.thumbUrl || undefined,
+        },
+      };
+      void romCache.put(rom);
+      this.flashLibDialog.close();
+      this.roomSignaler.updateActiveGame(rom.name, rom.consoleType);
+      await this.selectAndSyncRom(rom);
+    } catch (err: any) {
+      statusEl.textContent = `"${item.title}" açılamadı: ${err?.message ?? err}`;
+      prog.remove();
+      card.classList.remove('loading');
+    }
+  }
+
+  private openCommandPalette(): void {
+    const input = $<HTMLInputElement>('cmd-input');
+    input.value = '';
+    this.renderCommandResults('');
+    if (!this.cmdPaletteDialog.open) this.cmdPaletteDialog.showModal();
+    setTimeout(() => input.focus(), 20);
+  }
+
+  private renderCommandResults(rawQuery: string): void {
+    const q = rawQuery.trim().toLowerCase();
+    const list = $('cmd-results');
+    list.innerHTML = '';
+
+    const actions: Array<{ label: string; meta: string; run: () => void }> = [
+      { label: 'Kütüphane & Canlı Lobi (Hub)', meta: 'Görünüm', run: () => this.setView('hub') },
+      { label: 'Oyun Ekranı (Cinema Deck)', meta: 'Görünüm', run: () => this.setView('play') },
+      { label: 'Sinema Odak Modunu Aç / Kapat', meta: 'Arayüz', run: () => { this.setView('play'); this.settings.cinemaFocus = !this.settings.cinemaFocus; saveSettings(this.settings); this.applyDisplay(); } },
+      { label: 'mrtcade Özel Oyun Kütüphanesi', meta: 'Arşiv', run: () => this.openArchiveLibrary('custom') },
+      { label: 'NES Homebrew Arşivi', meta: 'Arşiv', run: () => this.openArchiveLibrary('nes') },
+      { label: 'GBA Homebrew Arşivi', meta: 'Arşiv', run: () => this.openArchiveLibrary('gba') },
+      { label: 'PS1 Açık Arşivi (Internet Archive)', meta: 'Arşiv', run: () => this.openArchiveLibrary('ps1') },
+      { label: 'Flash 100K+ Arşivi', meta: 'Arşiv', run: () => this.openArchiveLibrary('flash') },
+      { label: 'Ayarlar · Ses Çıkış Cihazı', meta: 'Ayar', run: () => this.openSettings('audio') },
+      { label: 'Ayarlar · Tema & Bezel', meta: 'Ayar', run: () => this.openSettings('display') },
+    ];
+
+    for (const g of this.cachedHubGames.slice(0, 12)) {
+      actions.push({
+        label: g.name,
+        meta: `Önbellek · ${g.consoleType.toUpperCase()}`,
+        run: async () => {
+          const rom = await romCache.get(g.hash);
+          if (rom) await this.selectAndSyncRom(rom);
+        },
+      });
+    }
+    for (const g of this.customServerGames.slice(0, 12)) {
+      actions.push({
+        label: g.title,
+        meta: `Sunucu · ${g.consoleType.toUpperCase()}`,
+        run: () => void this.launchCustomServerGame(g),
+      });
+    }
+
+    const filtered = q ? actions.filter((a) => `${a.label} ${a.meta}`.toLowerCase().includes(q)) : actions.slice(0, 10);
+    for (const item of filtered.slice(0, 12)) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'cmd-item';
+      btn.innerHTML = `<span>${item.label}</span><small>${item.meta}</small>`;
+      btn.addEventListener('click', () => {
+        this.cmdPaletteDialog.close();
+        item.run();
+      });
+      list.appendChild(btn);
+    }
   }
 }
 

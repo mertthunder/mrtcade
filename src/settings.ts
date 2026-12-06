@@ -5,6 +5,7 @@ export type WebKeyLayout = 'full-passthrough' | 'auto-p1-wasd' | 'auto-p1-arrows
 export type NesCoreEngine = 'libretro' | 'jsnes';
 export type WebSyncMode = 'remote-play' | 'lockstep-seed';
 export type VideoFilterMode = 'none' | 'crt-curve' | 'phosphor' | 'gb-lcd';
+export type BezelMode = 'none' | 'crt-pvm' | 'gba-handheld' | 'arcade-cabinet';
 
 export interface KeyRemapRule {
   from: string; // Physical KeyboardEvent.code pressed locally
@@ -21,6 +22,7 @@ export interface AppHotkeys {
   quickLoad: string;
   screenshot: string;
   fastForward: string;
+  rewind: string;
   chat: string;
 }
 
@@ -34,11 +36,13 @@ export const DEFAULT_HOTKEYS: AppHotkeys = {
   quickLoad: 'F7',
   screenshot: 'F12',
   fastForward: 'Tab',
+  rewind: 'Backspace',
   chat: 'KeyT',
 };
 
 export interface AppSettings {
   nick: string;
+  avatarId: string;
   profileConfigured: boolean;
   lang: AppLang;
   autoUpdate: boolean;
@@ -47,6 +51,11 @@ export interface AppSettings {
   scanlines: boolean;
   scanlineStrength: number; // 0-100
   videoFilter: VideoFilterMode;
+  bezel: BezelMode;
+  brightness: number; // 50-150
+  contrast: number; // 50-150
+  saturation: number; // 0-200
+  cinemaFocus: boolean;
   smoothing: boolean;
   aspect: '4:3' | 'native' | 'stretch';
   showStats: boolean;
@@ -82,6 +91,7 @@ export interface AppSettings {
 
 export const DEFAULT_SETTINGS: AppSettings = {
   nick: 'Oyuncu',
+  avatarId: 'arcade',
   profileConfigured: false,
   lang: detectDefaultLang(),
   autoUpdate: true,
@@ -93,6 +103,11 @@ export const DEFAULT_SETTINGS: AppSettings = {
   scanlines: false,
   scanlineStrength: 40,
   videoFilter: 'none',
+  bezel: 'none',
+  brightness: 100,
+  contrast: 100,
+  saturation: 100,
+  cinemaFocus: false,
   smoothing: false,
   aspect: '4:3',
   showStats: true,

@@ -27,6 +27,10 @@ export class NetplayEngine {
   private paused = false;
   private playersSwapped = false;
   private fastForward = false;
+  private rewinding = false;
+  private rewindSnapshots: Array<{ frame: number; state: Uint8Array | string }> = [];
+  private rewindBusy = false;
+  private lastRewindPopMs = 0;
   private rafId: number | null = null;
   private lastTickTime = 0;
   private timeAccumulator = 0;
@@ -197,8 +201,10 @@ export class NetplayEngine {
   public setConnected(connected: boolean): void {
     this.stats.connected = connected;
     if (connected) {
-      // Safety: strictly disable Fast-Forward whenever online to prevent desync
+      // Safety: strictly disable Fast-Forward & Rewind whenever online to prevent desync
       this.fastForward = false;
+      this.rewinding = false;
+      this.rewindSnapshots.length = 0;
     }
   }
 
@@ -225,6 +231,88 @@ export class NetplayEngine {
 
   public isFastForward(): boolean {
     return this.fastForward && !this.stats.connected;
+  }
+
+  /**
+   * Safe singleplayer Rewind (up to ~15 seconds):
+   * Strictly disabled while online or on Flash/HTML5 cores so it never causes desync.
+   */
+  public setRewinding(enabled: boolean): boolean {
+    const allowed =
+      !this.stats.connected &&
+      this.core.consoleType !== 'flash' &&
+      this.core.consoleType !== 'web';
+    this.rewinding = enabled && allowed;
+    return this.rewinding;
+  }
+
+  public isRewinding(): boolean {
+    return this.rewinding && !this.stats.connected;
+  }
+
+  private captureSoloRewindSnapshot(): void {
+    if (
+      this.stats.connected ||
+      this.rewinding ||
+      this.rewindBusy ||
+      this.core.consoleType === 'flash' ||
+      this.core.consoleType === 'web'
+    ) {
+      return;
+    }
+    const interval = this.core.consoleType === 'ps1' ? 45 : 20;
+    if (this.currentFrame % interval !== 0) return;
+    const maxSnaps = this.core.consoleType === 'ps1' ? 14 : 45;
+    if (this.core.saveStateSync) {
+      try {
+        const st = this.core.saveStateSync();
+        this.rewindSnapshots.push({ frame: this.currentFrame, state: st });
+        if (this.rewindSnapshots.length > maxSnaps) this.rewindSnapshots.shift();
+      } catch {}
+      return;
+    }
+    this.rewindBusy = true;
+    const snapFrame = this.currentFrame;
+    this.core
+      .saveStateAsync()
+      .then((bytes) => {
+        if (!this.stats.connected && bytes && bytes.byteLength > 0) {
+          this.rewindSnapshots.push({ frame: snapFrame, state: bytes });
+          if (this.rewindSnapshots.length > maxSnaps) this.rewindSnapshots.shift();
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        this.rewindBusy = false;
+      });
+  }
+
+  private stepSoloRewind(now: number): void {
+    if (this.rewindBusy || this.rewindSnapshots.length === 0) return;
+    if (now - this.lastRewindPopMs < 95) return;
+    this.lastRewindPopMs = now;
+    const snap = this.rewindSnapshots.pop();
+    if (!snap) return;
+    this.currentFrame = snap.frame;
+    if (this.core.loadStateSync && !(snap.state instanceof Uint8Array && !this.core.supportsFastRollback)) {
+      try {
+        this.core.loadStateSync(snap.state);
+        this.core.stepFrame(0, 0, true);
+      } catch {}
+      return;
+    }
+    if (snap.state instanceof Uint8Array) {
+      this.rewindBusy = true;
+      this.core
+        .loadStateAsync(snap.state)
+        .then(() => {
+          this.core.stepFrame(0, 0, true);
+        })
+        .catch(() => {})
+        .finally(() => {
+          this.rewindBusy = false;
+        });
+    }
   }
 
   public setNetcodeMode(mode: NetcodeMode): void {
@@ -341,6 +429,11 @@ export class NetplayEngine {
 
     const delta = Math.min(100, now - this.lastTickTime);
     this.lastTickTime = now;
+
+    if (this.rewinding && !this.stats.connected) {
+      this.stepSoloRewind(now);
+      return;
+    }
 
     const rawAdvantage = this.currentFrame - (this.highestRemoteFrame - this.frameDelay);
     this.stats.frameAdvantage = rawAdvantage;
@@ -508,6 +601,7 @@ export class NetplayEngine {
 
     this.core.stepFrame(p1, p2, render);
     this.currentFrame++;
+    this.captureSoloRewindSnapshot();
 
     if (
       this.stats.connected &&

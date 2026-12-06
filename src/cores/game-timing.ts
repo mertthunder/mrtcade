@@ -98,6 +98,10 @@ export function detectGameTiming(consoleType: ConsoleType, name: string, data: U
   if (consoleType === 'gba') {
     return { fps: 59.7275, region: 'NTSC', source: 'GBA/GB donanım hızı' };
   }
+  if (consoleType === 'sega') {
+    if (PAL_NAME_TAGS.test(name)) return { fps: 50, region: 'PAL', source: 'Mega Drive PAL' };
+    return { fps: 59.94, region: 'NTSC', source: 'Sega Genesis NTSC' };
+  }
   if (consoleType === 'ps1') return detectPs1Timing(name, data);
   return { fps: 60, region: 'NTSC', source: 'tarayıcı' };
 }

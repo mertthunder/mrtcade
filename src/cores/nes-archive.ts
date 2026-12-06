@@ -76,7 +76,7 @@ function extractDeveloper(raw: unknown): string {
   return '';
 }
 
-function pickPlayableNesFile(files: unknown): string {
+function pickPlayableRomFile(files: unknown, platform: 'NES' | 'GBA'): string {
   if (!Array.isArray(files)) return '';
   const list = files.filter((f) => f && typeof (f as any).filename === 'string') as Array<{
     filename: string;
@@ -84,16 +84,21 @@ function pickPlayableNesFile(files: unknown): string {
     default?: boolean;
   }>;
 
-  const isNes = (name: string) => name.toLowerCase().endsWith('.nes');
+  const isTarget = (name: string) => {
+    const lo = name.toLowerCase();
+    if (platform === 'GBA') return lo.endsWith('.gba') || lo.endsWith('.gb') || lo.endsWith('.gbc');
+    return lo.endsWith('.nes');
+  };
   const preferred =
-    list.find((f) => f.default && f.playable && isNes(f.filename)) ||
-    list.find((f) => f.playable && isNes(f.filename)) ||
-    list.find((f) => isNes(f.filename));
+    list.find((f) => f.default && f.playable && isTarget(f.filename)) ||
+    list.find((f) => f.playable && isTarget(f.filename)) ||
+    list.find((f) => isTarget(f.filename));
 
   return preferred ? preferred.filename : '';
 }
 
-export async function searchNesArchive(options: {
+export async function searchHomebrewArchive(options: {
+  platform: 'NES' | 'GBA';
   query?: string;
   tag?: string;
   page?: number;
@@ -102,9 +107,10 @@ export async function searchNesArchive(options: {
 }): Promise<{ items: NesArchiveItem[]; pageCurrent: number; pageTotal: number; totalCount: number }> {
   const page = Math.max(1, options.page ?? 1);
   const results = Math.max(6, Math.min(30, options.results ?? 24));
+  const platform = options.platform === 'GBA' ? 'GBA' : 'NES';
 
   const params = new URLSearchParams({
-    platform: 'NES',
+    platform,
     results: String(results),
     page: String(page),
   });
@@ -121,7 +127,8 @@ export async function searchNesArchive(options: {
   }
   const serverBase = (options.serverBaseUrl || 'https://mrtcade.online').trim().replace(/\/+$/, '');
   if (serverBase) {
-    endpoints.push(`${serverBase}/api/nes-archive/search?${qs}`);
+    endpoints.push(`${serverBase}/api/hh-archive/search?${qs}`);
+    if (platform === 'NES') endpoints.push(`${serverBase}/api/nes-archive/search?${qs}`);
   }
   endpoints.push(`${HH_BASE}/api/search?${qs}`);
 
@@ -142,7 +149,7 @@ export async function searchNesArchive(options: {
   }
 
   if (!data) {
-    throw new Error(`NES arşivi alınamadı: ${lastErr instanceof Error ? lastErr.message : String(lastErr)}`);
+    throw new Error(`${platform} arşivi alınamadı: ${lastErr instanceof Error ? lastErr.message : String(lastErr)}`);
   }
 
   const entries: any[] = Array.isArray(data?.entries) ? data.entries : [];
@@ -153,10 +160,11 @@ export async function searchNesArchive(options: {
   const items: NesArchiveItem[] = [];
   for (const e of entries) {
     if (!e || typeof e.slug !== 'string') continue;
-    const fileName = pickPlayableNesFile(e.files);
+    const fileName = pickPlayableRomFile(e.files, platform);
     if (!fileName) continue;
 
-    const basepath = typeof e.basepath === 'string' && e.basepath ? e.basepath : 'database-nes';
+    const fallbackBase = platform === 'GBA' ? 'database-gba' : 'database-nes';
+    const basepath = typeof e.basepath === 'string' && e.basepath ? e.basepath : fallbackBase;
     const slugEnc = encodeURIComponent(e.slug);
     const downloadUrl = `${HH_BASE}/static/${encodePathSegments(basepath)}/entries/${slugEnc}/${encodePathSegments(fileName)}`;
 
@@ -183,6 +191,82 @@ export async function searchNesArchive(options: {
   }
 
   return { items, pageCurrent, pageTotal, totalCount };
+}
+
+export async function searchNesArchive(options: {
+  query?: string;
+  tag?: string;
+  page?: number;
+  results?: number;
+  serverBaseUrl?: string;
+}): Promise<{ items: NesArchiveItem[]; pageCurrent: number; pageTotal: number; totalCount: number }> {
+  return searchHomebrewArchive({ ...options, platform: 'NES' });
+}
+
+export async function searchGbaArchive(options: {
+  query?: string;
+  tag?: string;
+  page?: number;
+  results?: number;
+  serverBaseUrl?: string;
+}): Promise<{ items: NesArchiveItem[]; pageCurrent: number; pageTotal: number; totalCount: number }> {
+  return searchHomebrewArchive({ ...options, platform: 'GBA' });
+}
+
+export interface CustomServerGameItem {
+  id: string;
+  title: string;
+  consoleType: 'nes' | 'snes' | 'gba' | 'sega' | 'ps1' | 'flash';
+  fileName: string;
+  downloadUrl: string;
+  coverUrl: string;
+  description: string;
+  tags: string[];
+  size: number;
+  featured: boolean;
+  createdAt: number;
+}
+
+export async function fetchCustomServerGames(
+  serverBaseUrl?: string,
+  consoleFilter?: string
+): Promise<CustomServerGameItem[]> {
+  const base = (serverBaseUrl || 'https://mrtcade.online').trim().replace(/\/+$/, '');
+  const qs = consoleFilter && consoleFilter !== 'all' ? `?console=${encodeURIComponent(consoleFilter)}` : '';
+  const res = await fetch(`${base}/api/custom-games${qs}`, { cache: 'no-store' });
+  if (!res.ok) throw new Error(`Özel kütüphane alınamadı (HTTP ${res.status})`);
+  const data = await res.json();
+  const list: any[] = Array.isArray(data?.games) ? data.games : [];
+  return list.map((g) => {
+    const rawUrl = String(g.downloadUrl || '');
+    const resolvedUrl = rawUrl.startsWith('/') ? `${base}${rawUrl}` : rawUrl;
+    const rawCover = String(g.coverUrl || '');
+    const resolvedCover = rawCover.startsWith('/') ? `${base}${rawCover}` : rawCover;
+    return {
+      id: String(g.id || ''),
+      title: String(g.title || g.fileName || 'Oyun'),
+      consoleType: (['nes', 'snes', 'gba', 'sega', 'ps1', 'flash'].includes(g.consoleType) ? g.consoleType : 'nes') as CustomServerGameItem['consoleType'],
+      fileName: String(g.fileName || 'game.rom'),
+      downloadUrl: resolvedUrl,
+      coverUrl: resolvedCover,
+      description: String(g.description || ''),
+      tags: Array.isArray(g.tags) ? g.tags.map(String).slice(0, 4) : [],
+      size: Number(g.size || 0),
+      featured: Boolean(g.featured),
+      createdAt: Number(g.createdAt || 0),
+    };
+  });
+}
+
+export async function downloadCustomGameRom(
+  downloadUrl: string,
+  onProgress?: (pct: number) => void
+): Promise<Uint8Array> {
+  const res = await fetch(downloadUrl);
+  if (!res.ok) throw new Error(`ROM indirilemedi (HTTP ${res.status})`);
+  const bytes = await readStreamWithProgress(res, onProgress);
+  if (bytes.byteLength < 16) throw new Error('İndirilen ROM dosyası boş veya geçersiz.');
+  return bytes;
 }
 
 export function isAllowedNesArchiveUrl(url: string): boolean {

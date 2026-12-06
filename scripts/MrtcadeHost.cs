@@ -18,8 +18,8 @@ using Microsoft.Win32;
 [assembly: AssemblyTitle("mrtcade")]
 [assembly: AssemblyDescription("mrtcade — Hibrit Retro & Tarayıcı Oyun İstasyonu")]
 [assembly: AssemblyProduct("mrtcade")]
-[assembly: AssemblyVersion("2.3.1.0")]
-[assembly: AssemblyFileVersion("2.3.1.0")]
+[assembly: AssemblyVersion("2.4.0.0")]
+[assembly: AssemblyFileVersion("2.4.0.0")]
 
 namespace MrtcadeHost
 {
@@ -857,9 +857,12 @@ namespace MrtcadeHost
 
                 using (WebClient wc = new WebClient())
                 {
-                    wc.Headers.Add("User-Agent", "mrtcade/2.1");
+                    wc.Headers.Add("User-Agent", "mrtcade/2.4");
                     byte[] data = wc.DownloadData(targetUrl);
-                    WriteResponse(stream, "200 OK", "application/x-shockwave-flash", data);
+                    string ct = file.EndsWith(".swf", StringComparison.OrdinalIgnoreCase)
+                        ? "application/x-shockwave-flash"
+                        : "application/octet-stream";
+                    WriteResponse(stream, "200 OK", ct, data);
                 }
             }
             catch (Exception ex)
@@ -872,6 +875,8 @@ namespace MrtcadeHost
         {
             try
             {
+                string platform = GetQueryParam(query, "platform").Trim().ToUpperInvariant();
+                if (platform != "GBA" && platform != "GB" && platform != "GBC") platform = "NES";
                 string page = GetQueryParam(query, "page").Trim();
                 string results = GetQueryParam(query, "results").Trim();
                 string q = GetQueryParam(query, "q").Trim();
@@ -879,7 +884,8 @@ namespace MrtcadeHost
                 if (string.IsNullOrEmpty(page)) page = "1";
                 if (string.IsNullOrEmpty(results)) results = "24";
 
-                var sb = new StringBuilder("https://hh3.gbdev.io/api/search?platform=NES");
+                var sb = new StringBuilder("https://hh3.gbdev.io/api/search?platform=");
+                sb.Append(Uri.EscapeDataString(platform));
                 sb.Append("&page=").Append(Uri.EscapeDataString(page));
                 sb.Append("&results=").Append(Uri.EscapeDataString(results));
                 if (!string.IsNullOrEmpty(q)) sb.Append("&q=").Append(Uri.EscapeDataString(q));
@@ -888,7 +894,7 @@ namespace MrtcadeHost
                 ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072 | SecurityProtocolType.Tls12;
                 using (WebClient wc = new WebClient())
                 {
-                    wc.Headers.Add("User-Agent", "mrtcade/2.2");
+                    wc.Headers.Add("User-Agent", "mrtcade/2.4");
                     byte[] data = wc.DownloadData(sb.ToString());
                     WriteResponse(stream, "200 OK", "application/json; charset=utf-8", data);
                 }
