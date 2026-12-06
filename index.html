@@ -32,12 +32,6 @@
           <span id="runtime-badge" class="runtime-badge">WEB</span>
         </div>
 
-        <nav class="top-views" aria-label="Views">
-          <button id="nav-view-hub" class="top-view-btn active" type="button" data-i18n="navHub">Kütüphane</button>
-          <button id="nav-view-play" class="top-view-btn" type="button" data-i18n="navPlay">Oyun Ekranı</button>
-          <button id="nav-open-archives" class="top-view-btn" type="button" data-i18n="navArchives">Arşivler</button>
-        </nav>
-
         <button id="btn-cmd-palette" class="cmd-trigger" type="button" title="Ctrl+K">
           <svg class="i" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7" /><path d="M20 20l-3.5-3.5" /></svg>
           <span data-i18n="cmdTrigger">Oyun veya komut ara…</span>
@@ -66,7 +60,10 @@
         </button>
 
         <button id="btn-profile-pill" class="profile-pill" type="button" data-i18n-title="profileTooltip">
-          <span id="top-avatar-glyph" class="avatar-badge">A</span>
+          <span class="pp-wrap">
+            <span id="top-avatar-glyph" class="avatar-badge">A</span>
+            <i id="top-pp-status" class="pp-status-dot"></i>
+          </span>
           <span id="top-nick-label">Oyuncu</span>
         </button>
 
@@ -813,14 +810,18 @@
             <div class="field stack">
               <span class="lbl">Profil Fotoğrafı (PP) &amp; Avatar</span>
               <div class="pp-editor">
-                <div id="pp-preview" class="pp-preview">A</div>
+                <button id="btn-pp-circle" class="pp-wrap pp-lg pp-clickable" type="button" title="Profil fotoğrafını değiştir">
+                  <span id="pp-preview" class="pp-preview">A</span>
+                  <span class="pp-hover-veil">Değiştir</span>
+                  <i class="pp-status-dot on"></i>
+                </button>
                 <div class="pp-editor-actions">
                   <input id="pp-file-input" type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden />
                   <div style="display:flex;gap:8px;flex-wrap:wrap;">
                     <button id="btn-upload-pp" class="btn btn-sm btn-accent" type="button">Fotoğraf Yükle (PP)</button>
                     <button id="btn-remove-pp" class="btn btn-sm btn-ghost hidden" type="button">Fotoğrafı Kaldır</button>
                   </div>
-                  <span class="hint" style="margin:0;">PNG/JPG/WebP seç — otomatik 128×128 kırpılıp profiline kaydedilir.</span>
+                  <span id="pp-size-hint" class="hint" style="margin:0;">Otomatik sıkıştırılır (Discord PP formatı · 128×128 WebP/JPG).</span>
                 </div>
               </div>
               <div id="avatar-picker" class="avatar-picker"></div>

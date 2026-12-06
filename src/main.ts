@@ -1786,7 +1786,8 @@ class Mrtcade {
       case 'CHAT': {
         const nick = String(msg.payload?.nick || 'Arkadaş').slice(0, 24);
         const text = String(msg.payload?.text || '').slice(0, 160);
-        if (text) this.appendChatMessage(nick, text);
+        const pp = typeof msg.payload?.pp === 'string' && msg.payload.pp.length < 28000 ? msg.payload.pp : '';
+        if (text) this.appendChatMessage(nick, text, pp);
         break;
       }
     }
@@ -3355,14 +3356,22 @@ class Mrtcade {
     const text = raw.trim().slice(0, 160);
     if (!text || !this.connected) return;
     const nick = this.settings.nick.trim() || 'Oyuncu';
-    this.transport.sendControl({ type: 'CHAT', payload: { nick, text } });
-    this.appendChatMessage(nick, text);
+    const pp = this.settings.profilePhoto && this.settings.profilePhoto.length < 28000 ? this.settings.profilePhoto : '';
+    this.transport.sendControl({ type: 'CHAT', payload: { nick, text, pp } });
+    this.appendChatMessage(nick, text, pp);
   }
 
-  private appendChatMessage(nick: string, text: string): void {
+  private appendChatMessage(nick: string, text: string, pp = ''): void {
     const log = $('chat-log');
     const div = document.createElement('div');
     div.className = 'chat-msg';
+    if (pp && pp.startsWith('data:image/')) {
+      const img = document.createElement('img');
+      img.src = pp;
+      img.className = 'chat-pp';
+      img.alt = '';
+      div.appendChild(img);
+    }
     const b = document.createElement('b');
     b.textContent = nick;
     div.append(b, document.createTextNode(text));
@@ -3976,6 +3985,15 @@ class Mrtcade {
     applyAvatarContent(document.getElementById('pp-preview'));
     const rmBtn = document.getElementById('btn-remove-pp');
     if (rmBtn) rmBtn.classList.toggle('hidden', !pp);
+    const sizeHint = document.getElementById('pp-size-hint');
+    if (sizeHint) {
+      if (pp) {
+        const kb = Math.max(1, Math.round((pp.length * 0.75) / 1024));
+        sizeHint.textContent = `Sıkıştırılmış PP aktif (${kb} KB · 128×128 Discord formatı).`;
+      } else {
+        sizeHint.textContent = 'Otomatik sıkıştırılır (Discord PP formatı · 128×128 WebP/JPG).';
+      }
+    }
   }
 
   private bindOnboarding(): void {
@@ -4485,6 +4503,10 @@ class Mrtcade {
   private setConnLed(state: '' | 'on' | 'wait' | 'err', text: string): void {
     $('conn-led').className = 'led' + (state ? ` ${state}` : '');
     $('conn-text').textContent = text;
+    const ppDot = document.getElementById('top-pp-status');
+    if (ppDot) {
+      ppDot.className = 'pp-status-dot' + (state === 'wait' ? ' wait' : state === 'err' ? ' off' : '');
+    }
   }
 
   private renderStats(stats: NetplayStats): void {
@@ -4525,8 +4547,6 @@ class Mrtcade {
     const shell = $('app-shell');
     shell.classList.toggle('view-hub', view === 'hub');
     shell.classList.toggle('view-play', view === 'play');
-    $('nav-view-hub').classList.toggle('active', view === 'hub');
-    $('nav-view-play').classList.toggle('active', view === 'play');
     $('rail-hub').classList.toggle('active', view === 'hub');
     $('rail-play').classList.toggle('active', view === 'play');
     if (view === 'hub') {
@@ -4537,9 +4557,6 @@ class Mrtcade {
 
   private bindV24HubAndCinema(): void {
     $('btn-logo-home').addEventListener('click', () => this.setView('hub'));
-    $('nav-view-hub').addEventListener('click', () => this.setView('hub'));
-    $('nav-view-play').addEventListener('click', () => this.setView('play'));
-    $('nav-open-archives').addEventListener('click', () => this.openArchiveLibrary('custom'));
     $('rail-hub').addEventListener('click', () => this.setView('hub'));
     $('rail-play').addEventListener('click', () => this.setView('play'));
     $('rail-archives').addEventListener('click', () => this.openArchiveLibrary('custom'));
@@ -4669,10 +4686,12 @@ class Mrtcade {
       }
     });
 
-    // Avatar Picker, Profile Photo (PP) Upload & Profile JSON Backup
+    // Avatar Picker, Auto-Compressed Discord-Style Profile Photo (PP) & Profile JSON Backup
     this.renderAvatarPicker();
     const ppInput = document.getElementById('pp-file-input') as HTMLInputElement | null;
-    document.getElementById('btn-upload-pp')?.addEventListener('click', () => ppInput?.click());
+    const openPpPicker = () => ppInput?.click();
+    document.getElementById('btn-upload-pp')?.addEventListener('click', openPpPicker);
+    document.getElementById('btn-pp-circle')?.addEventListener('click', openPpPicker);
     document.getElementById('btn-remove-pp')?.addEventListener('click', () => {
       this.settings.profilePhoto = '';
       saveSettings(this.settings);
@@ -4683,28 +4702,50 @@ class Mrtcade {
       const f = ppInput.files?.[0];
       ppInput.value = '';
       if (!f) return;
-      if (f.size > 8 * 1024 * 1024) {
-        this.setStatus('Profil fotoğrafı 8 MB sınırını aşamaz.', 'warn');
+      if (f.size > 25 * 1024 * 1024) {
+        this.setStatus('Görsel 25 MB sınırını aşıyor.', 'warn');
         return;
       }
       const reader = new FileReader();
       reader.onload = () => {
         const img = new Image();
         img.onload = () => {
-          const size = 128;
-          const c = document.createElement('canvas');
-          c.width = size;
-          c.height = size;
-          const ctx = c.getContext('2d');
-          if (!ctx) return;
-          const side = Math.min(img.width, img.height);
-          const sx = Math.floor((img.width - side) / 2);
-          const sy = Math.floor((img.height - side) / 2);
-          ctx.drawImage(img, sx, sy, side, side, 0, 0, size, size);
-          this.settings.profilePhoto = c.toDataURL('image/jpeg', 0.82);
+          const compressSquare = (px: number, mime: string, q: number): string => {
+            const c = document.createElement('canvas');
+            c.width = px;
+            c.height = px;
+            const ctx = c.getContext('2d');
+            if (!ctx) return '';
+            ctx.imageSmoothingEnabled = true;
+            ctx.imageSmoothingQuality = 'high';
+            const side = Math.min(img.width, img.height);
+            const sx = Math.floor((img.width - side) / 2);
+            const sy = Math.floor((img.height - side) / 2);
+            ctx.drawImage(img, sx, sy, side, side, 0, 0, px, px);
+            return c.toDataURL(mime, q);
+          };
+
+          // Prefer crisp WebP (fallback JPEG), iteratively compress until <= 18 KB like Discord avatars
+          const testWebp = compressSquare(16, 'image/webp', 0.8);
+          const mime = testWebp.startsWith('data:image/webp') ? 'image/webp' : 'image/jpeg';
+          const attempts: Array<[number, number]> = [
+            [128, 0.82],
+            [128, 0.68],
+            [128, 0.54],
+            [96, 0.62],
+            [96, 0.48],
+          ];
+          let best = '';
+          for (const [px, q] of attempts) {
+            best = compressSquare(px, mime, q);
+            if (best && best.length <= 24_000) break; // ~18 KB raw bytes
+          }
+          if (!best) return;
+          this.settings.profilePhoto = best;
           saveSettings(this.settings);
           this.updateProfileBadge();
-          this.setStatus('Profil fotoğrafı güncellendi!', 'ok');
+          const kb = Math.max(1, Math.round((best.length * 0.75) / 1024));
+          this.setStatus(`Profil fotoğrafı otomatik sıkıştırıldı (${kb} KB)!`, 'ok');
         };
         img.src = String(reader.result || '');
       };
