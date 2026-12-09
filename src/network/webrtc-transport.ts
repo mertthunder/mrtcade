@@ -901,9 +901,27 @@ export class WebRtcP2PTransport {
 
   public destroy(): void {
     this.stopPingLoop();
-    this.fastChannel?.close();
-    this.reliableChannel?.close();
-    this.pc?.close();
-    this.pc = null;
+    if (this.fastChannel) {
+      this.fastChannel.onopen = null;
+      this.fastChannel.onclose = null;
+      this.fastChannel.onmessage = null;
+      try { this.fastChannel.close(); } catch {}
+      this.fastChannel = null;
+    }
+    if (this.reliableChannel) {
+      this.reliableChannel.onopen = null;
+      this.reliableChannel.onclose = null;
+      this.reliableChannel.onmessage = null;
+      try { this.reliableChannel.close(); } catch {}
+      this.reliableChannel = null;
+    }
+    if (this.pc) {
+      this.pc.onconnectionstatechange = null;
+      this.pc.oniceconnectionstatechange = null;
+      this.pc.ontrack = null;
+      this.pc.ondatachannel = null;
+      try { this.pc.close(); } catch {}
+      this.pc = null;
+    }
   }
 }

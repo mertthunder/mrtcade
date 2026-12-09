@@ -349,6 +349,10 @@ export class BigPictureController {
 
   public async enter(): Promise<void> {
     if (this.active) return;
+    // Close any running desktop game before entering Big Picture main surface so nothing runs underneath
+    if (this.bridge.isPlayingView()) {
+      this.bridge.returnToHub();
+    }
     this.active = true;
     document.body.classList.add('bp-active');
     this.applyOverscan();

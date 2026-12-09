@@ -1129,6 +1129,7 @@ class Mrtcade {
     this.engine = null;
     this.core?.destroy();
     this.core = null;
+    this.resetStageCanvas();
 
     this.currentRom = rom;
     this.setConsole(rom.consoleType);
@@ -4627,7 +4628,102 @@ class Mrtcade {
   // v2.4: Hybrid Concept A (Cinema Deck) + Concept B (Console Hub)
   // =====================================================================
 
+  /**
+   * Replace the stage <canvas> with a fresh element so switching between 2D (JSNES)
+   * and WebGL (Libretro WASM) cores never hits HTML5 canvas context conflicts or ghost frames.
+   */
+  private resetStageCanvas(): void {
+    const oldCanvas = this.canvas;
+    const fresh = document.createElement('canvas');
+    fresh.id = 'emu-canvas';
+    fresh.width = 256;
+    fresh.height = 240;
+    if (oldCanvas.style.filter) {
+      fresh.style.filter = oldCanvas.style.filter;
+    }
+    oldCanvas.replaceWith(fresh);
+    this.canvas = fresh;
+    this.screen.querySelectorAll('.web-game-frame, .ghost-cursor').forEach((el) => el.remove());
+  }
+
+  /**
+   * Completely halt and tear down any running game, emulator core, audio context,
+   * remote stream, recording, or active P2P room when returning to the main menu.
+   */
+  private closeActiveGame(): void {
+    // Cancel any in-flight async ROM load or archive download boot
+    this.romLoadSeq++;
+
+    // Stop active clip recording if running
+    try {
+      if (this.mediaRecorder && this.mediaRecorder.state === 'recording') {
+        this.mediaRecorder.stop();
+      }
+    } catch {}
+
+    // Stop WebRTC host/guest remote play stream & spectator peers
+    this.stopRemotePlay(this.connected);
+    this.stopSpectating();
+    for (const pc of this.spectatorPcs.values()) {
+      try {
+        pc.close();
+      } catch {}
+    }
+    this.spectatorPcs.clear();
+
+    // Stop NetplayEngine loop and destroy active emulator core (audio + WASM/iframe)
+    this.engine?.stop();
+    this.engine = null;
+    this.core?.destroy();
+    this.core = null;
+
+    // Tear down any active online lobby / WebRTC P2P connection cleanly
+    this.roomSignaler.destroy();
+    if (this.connected || this.peerRomHash || this.peerFakeIp) {
+      this.transport.destroy();
+    }
+    this.connected = false;
+    this.peerRomHash = '';
+    this.peerFakeIp = '';
+    this.pendingSeed = null;
+    this.currentRom = null;
+    this.input.webGameMode = false;
+
+    // Close game-scoped modals & overlays and reset stage UI
+    if (this.saveSlotsDialog.open) this.saveSlotsDialog.close();
+    this.toggleChatInput(false);
+    $('chat-overlay').classList.add('hidden');
+    $('btn-save-slots').classList.add('hidden');
+    $<HTMLButtonElement>('btn-resync').disabled = true;
+    this.remoteVideo.classList.add('hidden');
+    try {
+      this.remoteVideo.pause();
+      this.remoteVideo.srcObject = null;
+    } catch {}
+    $('rom-name-label').textContent = '—';
+    $('rom-size-label').textContent = '—';
+    $('rom-hash-label').textContent = '—';
+    this.setConnLed('', 'bağlı değil');
+    this.resetStageCanvas();
+    this.updateWebMouseToolbar();
+  }
+
   private setView(view: 'hub' | 'play'): void {
+    const returningToMenu =
+      view === 'hub' &&
+      (this.activeView === 'play' ||
+        Boolean(
+          this.core ||
+            this.engine ||
+            this.currentRom ||
+            this.connected ||
+            this.remotePlayMode !== 'none' ||
+            this.spectatingCleanup
+        ));
+    if (returningToMenu) {
+      this.closeActiveGame();
+    }
+
     this.activeView = view;
     const shell = $('app-shell');
     shell.classList.toggle('view-hub', view === 'hub');
