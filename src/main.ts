@@ -207,6 +207,7 @@ class Mrtcade {
   private currentRom: RomInfo | null = null;
   private core: EmulatorCore | null = null;
   private engine: NetplayEngine | null = null;
+  private romLoadSeq = 0;
   private input = new InputManager();
   private transport: WebRtcP2PTransport;
   private roomSignaler = new NanoidRoomSignaler();
@@ -1080,8 +1081,11 @@ class Mrtcade {
   }
 
   private async loadRom(rom: RomInfo, connected: boolean, seedInit?: SeedInitPayload): Promise<void> {
+    const loadSeq = ++this.romLoadSeq;
     this.engine?.stop();
+    this.engine = null;
     this.core?.destroy();
+    this.core = null;
 
     this.currentRom = rom;
     this.setConsole(rom.consoleType);
@@ -1093,17 +1097,29 @@ class Mrtcade {
     const serverBase = this.resolveEffectiveServerUrl().replace(/\/+$/, '');
     const customRuffleUrl = serverBase ? `${serverBase}/ruffle/ruffle.js` : '';
 
+    let nextCore: EmulatorCore | null = null;
+
     if (rom.consoleType === 'nes') {
       if (this.settings.nesCoreEngine === 'libretro') {
+        const libCore = new LibretroWasmCore({
+          system: 'nes',
+          volume: this.effectiveVolume(),
+        });
         try {
-          const libCore = new LibretroWasmCore({
-            system: 'nes',
-            volume: this.effectiveVolume(),
-          });
           await libCore.init(this.canvas);
+          if (loadSeq !== this.romLoadSeq) {
+            libCore.destroy();
+            return;
+          }
           await libCore.loadRom(rom);
-          this.core = libCore;
+          if (loadSeq !== this.romLoadSeq) {
+            libCore.destroy();
+            return;
+          }
+          nextCore = libCore;
         } catch (err) {
+          libCore.destroy();
+          if (loadSeq !== this.romLoadSeq) return;
           console.warn('Libretro FCEUmm yüklenemedi, JSNES yedeğine geçiliyor:', err);
           const jsCore = new NesEmulatorCore({
             bufferSize: AUDIO_BUFFER_SIZES[this.settings.audioLatency],
@@ -1111,7 +1127,11 @@ class Mrtcade {
           });
           await jsCore.init(this.canvas);
           await jsCore.loadRom(rom);
-          this.core = jsCore;
+          if (loadSeq !== this.romLoadSeq) {
+            jsCore.destroy();
+            return;
+          }
+          nextCore = jsCore;
         }
       } else {
         const jsCore = new NesEmulatorCore({
@@ -1120,18 +1140,32 @@ class Mrtcade {
         });
         await jsCore.init(this.canvas);
         await jsCore.loadRom(rom);
-        this.core = jsCore;
+        if (loadSeq !== this.romLoadSeq) {
+          jsCore.destroy();
+          return;
+        }
+        nextCore = jsCore;
       }
     } else if (rom.consoleType === 'snes' || rom.consoleType === 'gba' || rom.consoleType === 'sega') {
+      const libCore = new LibretroWasmCore({
+        system: rom.consoleType,
+        volume: this.effectiveVolume(),
+      });
       try {
-        const libCore = new LibretroWasmCore({
-          system: rom.consoleType,
-          volume: this.effectiveVolume(),
-        });
         await libCore.init(this.canvas);
+        if (loadSeq !== this.romLoadSeq) {
+          libCore.destroy();
+          return;
+        }
         await libCore.loadRom(rom);
-        this.core = libCore;
+        if (loadSeq !== this.romLoadSeq) {
+          libCore.destroy();
+          return;
+        }
+        nextCore = libCore;
       } catch (err: any) {
+        libCore.destroy();
+        if (loadSeq !== this.romLoadSeq) return;
         this.setStatus(`${rom.consoleType.toUpperCase()} oyunu açılamadı: ${err?.message ?? err}`, 'err');
         return;
       }
@@ -1160,19 +1194,39 @@ class Mrtcade {
       }
       await webCore.init(this.canvas);
       await webCore.loadRom(rom);
+      if (loadSeq !== this.romLoadSeq) {
+        webCore.destroy();
+        return;
+      }
       webCore.setPointerLockEnabled(this.settings.pointerLock);
-      this.core = webCore;
+      nextCore = webCore;
     } else {
       const ps1Core = new Ps1LibretroCore(this.effectiveVolume());
       try {
         await ps1Core.init(this.canvas);
+        if (loadSeq !== this.romLoadSeq) {
+          ps1Core.destroy();
+          return;
+        }
         await ps1Core.loadRom(rom);
-        this.core = ps1Core;
+        if (loadSeq !== this.romLoadSeq) {
+          ps1Core.destroy();
+          return;
+        }
+        nextCore = ps1Core;
       } catch (err: any) {
+        ps1Core.destroy();
+        if (loadSeq !== this.romLoadSeq) return;
         this.setStatus(`PlayStation oyunu açılamadı: ${err?.message ?? err}`, 'err');
         return;
       }
     }
+
+    if (!nextCore || loadSeq !== this.romLoadSeq) {
+      nextCore?.destroy();
+      return;
+    }
+    this.core = nextCore;
 
     const isWebLike = rom.consoleType === 'flash' || rom.consoleType === 'web';
     this.input.webGameMode = isWebLike;

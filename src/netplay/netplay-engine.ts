@@ -260,31 +260,20 @@ export class NetplayEngine {
     ) {
       return;
     }
-    const interval = this.core.consoleType === 'ps1' ? 45 : 20;
-    if (this.currentFrame % interval !== 0) return;
-    const maxSnaps = this.core.consoleType === 'ps1' ? 14 : 45;
-    if (this.core.saveStateSync) {
-      try {
-        const st = this.core.saveStateSync();
-        this.rewindSnapshots.push({ frame: this.currentFrame, state: st });
-        if (this.rewindSnapshots.length > maxSnaps) this.rewindSnapshots.shift();
-      } catch {}
+    // Only take lightweight sync rewind snapshots when supported; avoid async RetroArch SAVE_STATE spam that stutters audio
+    if (!this.core.supportsFastRollback || !this.core.saveStateSync) {
       return;
     }
-    this.rewindBusy = true;
-    const snapFrame = this.currentFrame;
-    this.core
-      .saveStateAsync()
-      .then((bytes) => {
-        if (!this.stats.connected && bytes && bytes.byteLength > 0) {
-          this.rewindSnapshots.push({ frame: snapFrame, state: bytes });
-          if (this.rewindSnapshots.length > maxSnaps) this.rewindSnapshots.shift();
-        }
-      })
-      .catch(() => {})
-      .finally(() => {
-        this.rewindBusy = false;
-      });
+    const interval = 30; // every 0.5s
+    if (this.currentFrame % interval !== 0) return;
+    const maxSnaps = 30; // up to ~15 seconds of rewind
+    try {
+      const st = this.core.saveStateSync();
+      if (st && (typeof st === 'string' ? st.length > 0 : st.byteLength > 0)) {
+        this.rewindSnapshots.push({ frame: this.currentFrame, state: st });
+        if (this.rewindSnapshots.length > maxSnaps) this.rewindSnapshots.shift();
+      }
+    } catch {}
   }
 
   private stepSoloRewind(now: number): void {
@@ -588,7 +577,7 @@ export class NetplayEngine {
       return false;
     }
 
-    if (this.core.saveStateSync) {
+    if (this.stats.connected && this.core.saveStateSync) {
       this.stateRingBuffer.set(this.currentFrame, this.core.saveStateSync());
     }
 

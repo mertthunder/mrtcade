@@ -82,6 +82,9 @@ export class LibretroWasmCore implements EmulatorCore {
   private canvas: HTMLCanvasElement | null = null;
   private nostalgist: Nostalgist | null = null;
   private emscriptenModule: any = null;
+  private emscriptenBrowser: any = null;
+  private emscriptenAL: any = null;
+  private usingManualMainLoop = false;
   private p1Mask = 0;
   private p2Mask = 0;
   private frameCounter = 0;
@@ -213,14 +216,26 @@ export class LibretroWasmCore implements EmulatorCore {
     }
 
     this.nostalgist = await Nostalgist.launch(launchOpts);
-    this.emscriptenModule = this.nostalgist.getEmscriptenModule();
+    const ems = (this.nostalgist as any).getEmscripten?.() ?? null;
+    this.emscriptenModule = ems?.Module ?? this.nostalgist.getEmscriptenModule();
+    this.emscriptenBrowser = ems?.Browser ?? this.emscriptenModule?.Browser ?? null;
+    this.emscriptenAL = ems?.AL ?? null;
 
-    // Pause autonomous Emscripten loop so NetplayEngine steps each frame deterministically
-    if (this.emscriptenModule && typeof this.emscriptenModule.pauseMainLoop === 'function') {
+    // Pause Emscripten's autonomous rAF loop so NetplayEngine steps each frame exactly once
+    const ml = this.emscriptenBrowser?.mainLoop;
+    if (ml && typeof ml.pause === 'function' && typeof ml.runIter === 'function' && typeof ml.func === 'function') {
+      ml.pause();
+      this.usingManualMainLoop = true;
+    } else if (this.emscriptenModule && typeof this.emscriptenModule.pauseMainLoop === 'function' && ml?.runIter && ml?.func) {
       this.emscriptenModule.pauseMainLoop();
+      this.usingManualMainLoop = true;
     } else {
+      this.usingManualMainLoop = false;
       this.nostalgist.pause();
     }
+
+    // Apply initial volume to OpenAL context if available
+    this.setVolume(this.volume);
 
     // Detect if direct C-level retro_serialize / retro_unserialize exports exist for fast sync rollback
     this.probeDirectSerializeExports();
@@ -231,6 +246,25 @@ export class LibretroWasmCore implements EmulatorCore {
     // Advance 2 neutral warmup frames so core memory & serialize buffer are initialized cleanly
     this.stepFrame(0, 0, true);
     this.stepFrame(0, 0, true);
+  }
+
+  public setVolume(volume: number): void {
+    this.volume = Math.max(0, Math.min(1, volume));
+    try {
+      const ctx = this.emscriptenAL?.currentCtx;
+      if (ctx?.gain?.gain && ctx?.audioCtx) {
+        ctx.gain.gain.setTargetAtTime(this.volume, ctx.audioCtx.currentTime, 0.02);
+      }
+    } catch {}
+  }
+
+  public resumeAudio(): void {
+    try {
+      const audioCtx = this.emscriptenAL?.currentCtx?.audioCtx;
+      if (audioCtx && audioCtx.state === 'suspended') {
+        void audioCtx.resume();
+      }
+    } catch {}
   }
 
   private probeDirectSerializeExports(): void {
@@ -303,9 +337,13 @@ export class LibretroWasmCore implements EmulatorCore {
 
     if (!this.nostalgist) return;
 
-    const mod = this.emscriptenModule;
-    if (mod && mod.Browser && mod.Browser.mainLoop && typeof mod.Browser.mainLoop.runIter === 'function') {
-      mod.Browser.mainLoop.runIter(mod.Browser.mainLoop.func);
+    const ml = this.emscriptenBrowser?.mainLoop;
+    if (this.usingManualMainLoop && ml && typeof ml.runIter === 'function' && typeof ml.func === 'function') {
+      // Safeguard: ensure RetroArch's own rAF loop stays paused so it never double-steps!
+      if (!ml.paused && typeof ml.pause === 'function') {
+        ml.pause();
+      }
+      ml.runIter(ml.func);
     } else {
       this.nostalgist.sendCommand('FRAMEADVANCE');
     }
@@ -377,11 +415,37 @@ export class LibretroWasmCore implements EmulatorCore {
   public reset(): void {
     this.frameCounter = 0;
     if (this.nostalgist) {
-      this.nostalgist.restart();
+      this.nostalgist.sendCommand('RESET');
+      if (this.usingManualMainLoop) {
+        this.emscriptenBrowser?.mainLoop?.pause?.();
+      }
     }
   }
 
   public destroy(): void {
+    // 1. Immediately halt Emscripten's mainLoop so no further frames can run
+    try {
+      const ml = this.emscriptenBrowser?.mainLoop;
+      if (ml) {
+        if (typeof ml.pause === 'function') ml.pause();
+        ml.func = null;
+      }
+    } catch {}
+    this.usingManualMainLoop = false;
+
+    // 2. Immediately silence and close OpenAL WebAudio context to prevent ghost/double audio
+    try {
+      const alCtx = this.emscriptenAL?.currentCtx;
+      if (alCtx?.gain?.gain) {
+        alCtx.gain.gain.value = 0;
+      }
+      if (alCtx?.audioCtx && alCtx.audioCtx.state !== 'closed') {
+        void alCtx.audioCtx.close();
+      }
+    } catch {}
+    this.emscriptenAL = null;
+    this.emscriptenBrowser = null;
+
     if (this.emscriptenModule && this.serializePtr && typeof this.emscriptenModule._free === 'function') {
       try {
         this.emscriptenModule._free(this.serializePtr);
