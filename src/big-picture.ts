@@ -107,8 +107,11 @@ export class BigPictureController {
     setText('[data-bp-tab="settings"]', t.tabSettings);
     setText('#bp-btn-exit', t.exitDesktop);
     setText('#bp-hero-host', t.hostBtn);
-    setText('#bp-ingame-trigger span', t.ovTrigger);
+    setText('#bp-ingame-trigger .bp-trigger-lbl', t.ovTrigger);
     setText('.bp-ov-head small', t.ovKicker);
+    setText('#bp-ov-resume span:last-child', t.ovResume);
+    setText('#bp-ov-room span:last-child', t.ovRoom);
+    setText('#bp-drawer-title', t.ovRoom);
     setText('#bp-ov-saves span:last-child', t.ovSaves);
     setText('#bp-ov-shot span:last-child', t.ovShot);
     setText('#bp-ov-reset span:last-child', t.ovReset);
@@ -188,6 +191,10 @@ export class BigPictureController {
       this.setInGameOverlay(false);
       document.body.classList.toggle('bp-room-drawer');
     });
+    this.el('bp-drawer-close')?.addEventListener('click', () => {
+      this.playSfx('back');
+      document.body.classList.remove('bp-room-drawer');
+    });
 
     this.el('bp-ov-saves')?.addEventListener('click', () => {
       this.setInGameOverlay(false);
@@ -242,11 +249,22 @@ export class BigPictureController {
 
       if (!this.active) return;
 
+      // Never hijack keys while a native modal dialog (Save Slots, Settings, Archives, Cmd Palette) is open
+      if (document.querySelector('dialog[open]')) return;
+
       // Boot skip on any key
       const bootEl = this.el('bp-boot');
       if (bootEl && !bootEl.classList.contains('hidden')) {
         e.preventDefault();
         this.finishBoot(true);
+        return;
+      }
+
+      // Close Room / Netplay side drawer with Esc
+      if (e.code === 'Escape' && document.body.classList.contains('bp-room-drawer')) {
+        e.preventDefault();
+        this.playSfx('back');
+        document.body.classList.remove('bp-room-drawer');
         return;
       }
 

@@ -61,6 +61,8 @@ export interface BpStrings {
   promptExit: string;
   ovTrigger: string;
   ovKicker: string;
+  ovResume: string;
+  ovRoom: string;
   ovVol: string;
   ovMuted: string;
   ovFilter: string;
@@ -146,6 +148,8 @@ export const BP_I18N: Record<AppLang, BpStrings> = {
     promptExit: 'Çık',
     ovTrigger: 'TV Menü',
     ovKicker: 'GENİŞ EKRAN HIZLI MENÜ',
+    ovResume: 'Oyuna Dön',
+    ovRoom: 'Oda / Netplay',
     ovVol: 'Ses Seviyesi',
     ovMuted: 'Kapalı',
     ovFilter: 'Görüntü Filtresi',
@@ -229,6 +233,8 @@ export const BP_I18N: Record<AppLang, BpStrings> = {
     promptExit: 'Exit',
     ovTrigger: 'TV Menu',
     ovKicker: 'BIG PICTURE QUICK MENU',
+    ovResume: 'Resume Game',
+    ovRoom: 'Room / Netplay',
     ovVol: 'Volume',
     ovMuted: 'Muted',
     ovFilter: 'Video Filter',
@@ -312,6 +318,8 @@ export const BP_I18N: Record<AppLang, BpStrings> = {
     promptExit: 'Beenden',
     ovTrigger: 'TV-Menü',
     ovKicker: 'GROSSBILD SCHNELLMENÜ',
+    ovResume: 'Fortsetzen',
+    ovRoom: 'Raum / Netplay',
     ovVol: 'Lautstärke',
     ovMuted: 'Stumm',
     ovFilter: 'Videofilter',
@@ -395,6 +403,8 @@ export const BP_I18N: Record<AppLang, BpStrings> = {
     promptExit: 'Salir',
     ovTrigger: 'Menú TV',
     ovKicker: 'MENÚ RÁPIDO PANTALLA GRANDE',
+    ovResume: 'Volver al juego',
+    ovRoom: 'Sala / Netplay',
     ovVol: 'Volumen',
     ovMuted: 'Silencio',
     ovFilter: 'Filtro de Vídeo',
@@ -478,6 +488,8 @@ export const BP_I18N: Record<AppLang, BpStrings> = {
     promptExit: 'Quitter',
     ovTrigger: 'Menu TV',
     ovKicker: 'MENU RAPIDE GRAND ÉCRAN',
+    ovResume: 'Reprendre',
+    ovRoom: 'Salon / Netplay',
     ovVol: 'Volume',
     ovMuted: 'Muet',
     ovFilter: 'Filtre Vidéo',
@@ -561,6 +573,8 @@ export const BP_I18N: Record<AppLang, BpStrings> = {
     promptExit: 'Выход',
     ovTrigger: 'ТВ Меню',
     ovKicker: 'БЫСТРОЕ МЕНЮ',
+    ovResume: 'Продолжить',
+    ovRoom: 'Комната / Netplay',
     ovVol: 'Громкость',
     ovMuted: 'Выкл',
     ovFilter: 'Видеофильтр',
@@ -644,6 +658,8 @@ export const BP_I18N: Record<AppLang, BpStrings> = {
     promptExit: '退出',
     ovTrigger: '电视菜单',
     ovKicker: '大屏快捷菜单',
+    ovResume: '返回游戏',
+    ovRoom: '房间 / 联机',
     ovVol: '音量',
     ovMuted: '静音',
     ovFilter: '画面滤镜',
@@ -727,6 +743,8 @@ export const BP_I18N: Record<AppLang, BpStrings> = {
     promptExit: '나가기',
     ovTrigger: 'TV 메뉴',
     ovKicker: '빅 픽처 빠른 메뉴',
+    ovResume: '게임으로 돌아가기',
+    ovRoom: '방 / 넷플레이',
     ovVol: '볼륨',
     ovMuted: '음소거',
     ovFilter: '비디오 필터',
@@ -810,6 +828,8 @@ export const BP_I18N: Record<AppLang, BpStrings> = {
     promptExit: '終了',
     ovTrigger: 'TVメニュー',
     ovKicker: 'ビッグピクチャー クイックメニュー',
+    ovResume: 'ゲームに戻る',
+    ovRoom: 'ルーム / ネットプレイ',
     ovVol: '音量',
     ovMuted: 'ミュート',
     ovFilter: '映像フィルター',

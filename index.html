@@ -358,6 +358,10 @@
       </main>
 
       <aside class="side">
+        <div class="bp-drawer-bar">
+          <span id="bp-drawer-title">Oda / Netplay</span>
+          <button id="bp-drawer-close" class="bp-ov-x" type="button" title="Kapat (Esc)">✕</button>
+        </div>
         <!-- 01 Oyun -->
         <section class="sec">
           <div class="sec-head">
@@ -1027,16 +1031,16 @@
     </dialog>
 
     <!-- Save State Yuvaları (Slot 1-5) -->
-    <dialog id="save-slots-dialog" class="settings">
-      <div class="dlg" style="max-width:520px;">
+    <dialog id="save-slots-dialog" class="save-dialog">
+      <div class="save-dlg">
         <div class="dlg-head">
           <h3 data-i18n="saveSlotsHeading">Anlık Kayıt Yuvaları (Slot 1–5)</h3>
           <button id="btn-close-saves" class="btn btn-ghost icon-btn" type="button" title="Close">
             <svg class="i" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" /></svg>
           </button>
         </div>
-        <div class="dlg-body" style="padding:16px 20px;">
-          <p class="hint" style="margin:0 0 12px;" data-i18n="saveSlotsHint">F5 hızlı kaydet, F7 hızlı yükle. Online maçta oda sahibi yüklediğinde karşı tarafa otomatik eşitlenir.</p>
+        <div class="save-dlg-body">
+          <p class="hint save-dlg-hint" data-i18n="saveSlotsHint">F5 hızlı kaydet, F7 hızlı yükle. Online maçta oda sahibi yüklediğinde karşı tarafa otomatik eşitlenir.</p>
           <div id="save-slots-grid" class="save-slots-grid"></div>
         </div>
       </div>
@@ -1142,8 +1146,8 @@
 
     <!-- Big Picture Oyun İçi Hızlı Menü Tetikleyici & PlayStation-Tarzı Kontrol Merkezi (Shift+Tab / L1+R1+Start) -->
     <button id="bp-ingame-trigger" class="bp-ingame-trigger hidden" type="button" title="Hızlı Menü (Shift+Tab / L1+R1+Start)">
-      <span class="bp-ps-dot"></span>
-      <span>TV Menü</span>
+      <span class="bp-ps-dot" aria-hidden="true"></span>
+      <span class="bp-trigger-lbl">TV Menü</span>
       <kbd>Shift+Tab</kbd>
     </button>
 

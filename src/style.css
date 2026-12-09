@@ -843,6 +843,7 @@ dialog.settings::backdrop {
 }
 
 .dlg-body {
+  min-height: 0;
   overflow-y: auto;
   padding: 4px 26px 26px;
 }
@@ -2204,52 +2205,153 @@ dialog.onboarding::backdrop {
   border-color: var(--signal);
 }
 
-/* Save State Slots Dialog */
+/* Save State Slots Dialog (Dedicated Single-Column Modal — Desktop + Big Picture) */
+dialog.save-dialog {
+  margin: auto;
+  width: min(560px, 94vw);
+  max-height: min(640px, 88vh);
+  padding: 0;
+  border: 1px solid var(--line-2);
+  border-radius: 14px;
+  background: var(--panel);
+  color: var(--paper);
+  box-shadow: 0 36px 80px rgba(0, 0, 0, 0.72);
+  overflow: hidden;
+}
+dialog.save-dialog::backdrop {
+  background: rgba(8, 7, 6, 0.76);
+  backdrop-filter: blur(6px);
+}
+.save-dlg {
+  display: flex;
+  flex-direction: column;
+  max-height: min(640px, 88vh);
+  width: 100%;
+}
+.save-dlg-body {
+  padding: 16px 20px 20px;
+  overflow-y: auto;
+  min-height: 0;
+}
+.save-dlg-hint {
+  margin: 0 0 14px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--mute);
+}
 .save-slots-grid {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
+}
+.save-slots-empty {
+  padding: 24px 16px;
+  border-radius: 10px;
+  border: 1px dashed var(--line-2);
+  background: var(--ink);
+  color: var(--mute);
+  text-align: center;
+  font: 500 13px/1.5 var(--sans);
 }
 .save-slot-row {
   display: grid;
-  grid-template-columns: 76px 1fr auto;
+  grid-template-columns: 88px minmax(0, 1fr) auto;
   align-items: center;
-  gap: 10px;
-  padding: 8px 10px;
+  gap: 12px;
+  padding: 10px 12px;
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: 10px;
   background: var(--ink);
+  transition: border-color 0.14s ease, background-color 0.14s ease;
+}
+.save-slot-row:hover {
+  border-color: var(--line-2);
 }
 .save-slot-thumb {
-  width: 76px;
-  height: 54px;
-  border-radius: 5px;
+  width: 88px;
+  height: 60px;
+  border-radius: 6px;
   background: var(--panel-2);
   border: 1px solid var(--line);
   overflow: hidden;
   display: grid;
   place-items: center;
-  font: 700 11px var(--mono);
+  font: 700 12px var(--mono);
   color: var(--dim);
+  flex: none;
 }
 .save-slot-thumb img {
   width: 100%;
   height: 100%;
   object-fit: cover;
   image-rendering: pixelated;
+  display: block;
+}
+.save-slot-info {
+  min-width: 0;
 }
 .save-slot-info strong {
   display: block;
-  font: 700 12.5px var(--mono);
+  font: 700 13px/1.3 var(--mono);
   color: var(--paper);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .save-slot-info small {
-  font: 11px var(--mono);
+  display: block;
+  margin-top: 2px;
+  font: 11.5px var(--mono);
   color: var(--mute);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .save-slot-btns {
   display: flex;
-  gap: 5px;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.save-slot-btns .btn-sm {
+  height: 30px;
+  padding: 0 11px;
+  font-size: 12px;
+}
+
+/* Dark Frosted Glass Appearance for Save Slots when Opened from Big Picture */
+body.bp-active dialog.save-dialog {
+  --panel: rgba(20, 20, 24, 0.96);
+  --panel-2: #242329;
+  --ink: rgba(255, 255, 255, 0.045);
+  --paper: #f4efe3;
+  --mute: #b4ada0;
+  --dim: #7f796e;
+  --line: rgba(255, 255, 255, 0.1);
+  --line-2: rgba(255, 255, 255, 0.18);
+  background: linear-gradient(165deg, rgba(26, 26, 32, 0.97) 0%, rgba(14, 14, 18, 0.98) 100%);
+  backdrop-filter: blur(22px);
+  border-color: rgba(255, 255, 255, 0.16);
+  color: #f4efe3;
+}
+body.bp-active dialog.save-dialog::backdrop {
+  background: rgba(4, 4, 6, 0.72);
+  backdrop-filter: blur(8px);
+}
+
+@media (max-width: 500px) {
+  .save-slot-row {
+    grid-template-columns: 72px minmax(0, 1fr);
+    gap: 10px;
+  }
+  .save-slot-thumb {
+    width: 72px;
+    height: 50px;
+  }
+  .save-slot-btns {
+    grid-column: 1 / -1;
+    justify-content: flex-end;
+  }
 }
 
 /* Recording indicator & Retro Video Filters */
@@ -4053,8 +4155,9 @@ body.is-mobile .btn-bp-trigger span {
   height: 100%;
   display: flex;
   flex-direction: column;
-  padding: calc(22px + var(--bp-overscan, 0vmin)) calc(38px + var(--bp-overscan, 0vmin)) calc(18px + var(--bp-overscan, 0vmin));
-  gap: 18px;
+  overflow: hidden;
+  padding: calc(clamp(14px, 2.2vh, 22px) + var(--bp-overscan, 0vmin)) calc(clamp(20px, 3vw, 38px) + var(--bp-overscan, 0vmin)) calc(clamp(12px, 1.8vh, 18px) + var(--bp-overscan, 0vmin));
+  gap: clamp(10px, 1.6vh, 18px);
 }
 
 .bp-top {
@@ -4149,11 +4252,11 @@ body.is-mobile .btn-bp-trigger span {
 
 /* Focused Hero Info */
 .bp-hero {
-  flex: 1;
+  flex: 1 1 auto;
   display: flex;
   align-items: flex-end;
-  min-height: 180px;
-  padding-bottom: 6px;
+  min-height: 0;
+  padding-bottom: 4px;
 }
 .bp-hero-inner {
   max-width: 720px;
@@ -4167,18 +4270,22 @@ body.is-mobile .btn-bp-trigger span {
   color: var(--signal);
   font: 800 11.5px var(--mono);
   letter-spacing: 0.12em;
-  margin-bottom: 10px;
+  margin-bottom: 8px;
 }
 .bp-hero-title {
-  margin: 0 0 8px;
-  font: 800 clamp(28px, 4vw, 48px)/1.08 var(--display, system-ui);
+  margin: 0 0 6px;
+  font: 800 clamp(24px, 3.6vw, 44px)/1.08 var(--display, system-ui);
   letter-spacing: -0.03em;
   text-shadow: 0 8px 28px rgba(0, 0, 0, 0.65);
 }
 .bp-hero-sub {
-  margin: 0 0 18px;
-  font: 500 15.5px/1.5 var(--sans);
+  margin: 0 0 14px;
+  font: 500 clamp(13px, 1.45vw, 15.5px)/1.45 var(--sans);
   color: rgba(244, 239, 227, 0.78);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 .bp-hero-actions {
   display: flex;
@@ -4238,14 +4345,17 @@ body.is-mobile .btn-bp-trigger span {
 /* Horizontal 3D Focused Cover Carousel */
 .bp-shelf-wrap {
   width: 100%;
+  flex-shrink: 0;
   overflow: visible;
 }
 .bp-carousel {
   display: flex;
   align-items: stretch;
   gap: 18px;
-  padding: 16px 8px 20px;
+  padding: 26px 20px 28px;
+  margin: -12px -20px -10px;
   overflow-x: auto;
+  overflow-y: visible;
   scroll-behavior: smooth;
   scrollbar-width: none;
 }
@@ -4255,7 +4365,7 @@ body.is-mobile .btn-bp-trigger span {
 
 .bp-card {
   position: relative;
-  flex: 0 0 206px;
+  flex: 0 0 clamp(148px, 21vh, 200px);
   aspect-ratio: 3 / 4;
   display: flex;
   flex-direction: column;
@@ -4270,10 +4380,10 @@ body.is-mobile .btn-bp-trigger span {
   transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.2s ease, box-shadow 0.22s ease;
 }
 .bp-card.focused {
-  transform: scale(1.08) translateY(-8px);
+  transform: scale(1.07) translateY(-6px);
   border-color: var(--signal);
   box-shadow:
-    0 26px 50px -14px rgba(0, 0, 0, 0.9),
+    0 22px 44px -14px rgba(0, 0, 0, 0.9),
     0 0 0 3px color-mix(in srgb, var(--signal) 38%, transparent);
   z-index: 4;
 }
@@ -4676,48 +4786,84 @@ body.bp-playing .shell.view-play > .stage {
 }
 
 body.bp-playing .shell.view-play .tv {
+  --bp-bpad: 0px;
   width: 100vw !important;
   height: 100vh !important;
   max-width: none !important;
   max-height: none !important;
   border: 0 !important;
   border-radius: 0 !important;
-  padding: 0 !important;
+  padding: var(--bp-bpad) !important;
   background: #040404 !important;
   box-shadow: none !important;
   display: flex !important;
   align-items: center !important;
   justify-content: center !important;
 }
+body.bp-playing .shell.view-play .tv[data-bezel="crt-pvm"],
+body.bp-playing .shell.view-play .tv[data-bezel="gba-handheld"],
+body.bp-playing .shell.view-play .tv[data-bezel="arcade-cabinet"] {
+  --bp-bpad: 18px;
+}
 
 body.bp-playing .shell.view-play .screen {
-  width: auto !important;
-  height: 100vh !important;
+  aspect-ratio: auto !important;
+  width: min(calc(100vw - var(--bp-bpad, 0px) * 2), calc((100vh - var(--bp-bpad, 0px) * 2) * var(--ar-num, 1.3333))) !important;
+  height: min(calc(100vh - var(--bp-bpad, 0px) * 2), calc((100vw - var(--bp-bpad, 0px) * 2) / var(--ar-num, 1.3333))) !important;
   max-width: 100vw !important;
   max-height: 100vh !important;
+  margin: auto !important;
   border-radius: 0 !important;
   border: 0 !important;
   box-shadow: none !important;
 }
 
 body.bp-playing .shell.view-play .screen.stretch {
-  width: 100vw !important;
-  height: 100vh !important;
+  width: calc(100vw - var(--bp-bpad, 0px) * 2) !important;
+  height: calc(100vh - var(--bp-bpad, 0px) * 2) !important;
+}
+
+/* Big Picture Room / Netplay Slide-Over Drawer (Always Crisp Dark Glass Across All Themes) */
+.bp-drawer-bar {
+  display: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 12px;
+  margin-bottom: 12px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+  font: 800 14px var(--display, system-ui);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #f4efe3;
+}
+body.bp-playing.bp-room-drawer .bp-drawer-bar {
+  display: flex;
 }
 
 /* Hide side panel during Big Picture play unless user opens "Oda / Netplay" from Shift+Tab */
 body.bp-playing .shell.view-play > .side {
+  --panel: #19181c;
+  --panel-2: #242329;
+  --ink: #111014;
+  --paper: #f4efe3;
+  --mute: #b4ada0;
+  --dim: #7f796e;
+  --line: rgba(255, 255, 255, 0.1);
+  --line-2: rgba(255, 255, 255, 0.18);
   position: fixed !important;
   top: 0;
   right: 0;
   bottom: 0;
-  width: min(370px, 92vw) !important;
+  width: min(380px, 92vw) !important;
   z-index: 310;
-  background: rgba(18, 17, 15, 0.96);
-  backdrop-filter: blur(18px);
+  background: linear-gradient(165deg, rgba(24, 24, 28, 0.97) 0%, rgba(12, 12, 15, 0.98) 100%) !important;
+  color: #f4efe3 !important;
+  backdrop-filter: blur(22px);
   border-left: 1px solid rgba(255, 255, 255, 0.14);
   box-shadow: -24px 0 60px rgba(0, 0, 0, 0.85);
   padding: 18px !important;
+  overflow-y: auto !important;
   transform: translateX(106%) !important;
   opacity: 0 !important;
   pointer-events: none !important;
@@ -4750,12 +4896,25 @@ body.bp-playing.bp-room-drawer .shell.view-play > .side {
 /* PlayStation 5 Style Frosted Glass Control Center */
 .bp-ov-panel {
   width: min(410px, 94vw);
+  overflow-y: auto;
   background: linear-gradient(165deg, rgba(24, 24, 28, 0.94) 0%, rgba(12, 12, 14, 0.97) 100%);
   backdrop-filter: blur(26px) saturate(1.25);
   border-left: 1px solid rgba(255, 255, 255, 0.14);
 }
 .bp-ov-head-info {
   min-width: 0;
+  flex: 1;
+}
+.bp-ov-head strong {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.bp-ov-sec input[type='range'] {
+  width: 100%;
+  accent-color: var(--signal);
+  cursor: pointer;
 }
 .bp-ov-live-meta {
   margin-top: 4px;
@@ -4859,4 +5018,72 @@ body.bp-playing.bp-room-drawer .shell.view-play > .side {
   border-radius: 4px;
   background: rgba(255, 255, 255, 0.1);
   color: #f4efe3;
+}
+
+/* General Responsive Polish: Settings Dialog, Archives, Medium-Width Top Bar & Big Picture */
+.flib-body {
+  min-height: 0;
+}
+
+@media (max-width: 1220px) {
+  .bar {
+    gap: 10px;
+    padding: 10px 14px;
+  }
+  .cmd-trigger {
+    min-width: 145px;
+  }
+  .indicator {
+    max-width: 160px;
+  }
+  .bp-top {
+    gap: 12px;
+  }
+  .bp-tab {
+    padding: 8px 13px;
+    font-size: 12.5px;
+  }
+}
+
+@media (max-width: 720px) {
+  dialog.settings {
+    width: 96vw;
+    height: min(640px, 92vh);
+  }
+  dialog.settings .dlg {
+    grid-template-columns: 1fr;
+    grid-template-rows: auto auto 1fr;
+  }
+  dialog.settings .dlg-tabs {
+    flex-direction: row;
+    overflow-x: auto;
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+    padding: 8px 10px;
+    gap: 6px;
+    scrollbar-width: none;
+  }
+  dialog.settings .dlg-tabs::-webkit-scrollbar {
+    display: none;
+  }
+  dialog.settings .dlg-tabs button {
+    white-space: nowrap;
+    flex: none;
+    padding: 7px 12px;
+    font-size: 12px;
+  }
+  dialog.settings .dlg-tabs button.active {
+    box-shadow: inset 0 -2px 0 var(--signal);
+  }
+  dialog.settings .dlg-body {
+    padding: 8px 16px 20px;
+  }
+  dialog.settings .field {
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
+  dialog.settings input[type='range'] {
+    width: 100%;
+    max-width: none;
+  }
 }

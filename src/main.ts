@@ -3123,7 +3123,6 @@ class Mrtcade {
 
   private bindSaveSlots(): void {
     $('btn-save-slots').addEventListener('click', () => {
-      if (!this.currentRom || this.input.webGameMode) return;
       void this.renderSaveSlots();
       if (!this.saveSlotsDialog.open) this.saveSlotsDialog.showModal();
     });
@@ -3203,10 +3202,23 @@ class Mrtcade {
   private async renderSaveSlots(): Promise<void> {
     const grid = $('save-slots-grid');
     grid.innerHTML = '';
-    if (!this.currentRom) return;
+    const isTr = this.settings.lang === 'tr';
+    if (!this.currentRom || this.input.webGameMode) {
+      const empty = document.createElement('div');
+      empty.className = 'save-slots-empty';
+      empty.textContent = this.input.webGameMode
+        ? (isTr
+            ? 'Flash / Web oyunlarında anlık kayıt yuvaları desteklenmiyor (sadece NES, SNES, GBA, SEGA ve PS1).'
+            : 'Save slots are only supported for retro console ROMs (NES, SNES, GBA, SEGA, PS1).')
+        : (isTr
+            ? 'Önce bir oyun başlat — kayıt yuvaları burada görünecek.'
+            : 'Launch a retro game first to use save slots.');
+      grid.appendChild(empty);
+      return;
+    }
     const existing = await romCache.listStateSlots(this.currentRom.hash);
     const bySlot = new Map(existing.map((s) => [s.slot, s]));
-    const isEn = this.settings.lang === 'en';
+    const isEn = !isTr;
 
     for (let slot = 1; slot <= 5; slot++) {
       const meta = bySlot.get(slot);
