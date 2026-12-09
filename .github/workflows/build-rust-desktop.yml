@@ -4,6 +4,9 @@ on:
   push:
     branches: [main]
     paths:
+      - 'src/**'
+      - 'index.html'
+      - 'package.json'
       - 'src-tauri/**'
       - '.github/workflows/build-rust-desktop.yml'
   workflow_dispatch:

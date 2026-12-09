@@ -4444,3 +4444,70 @@ body.is-mobile .btn-bp-trigger span {
     display: none;
   }
 }
+
+
+/* On-Screen Stage Connection & ROM Transfer Overlay (prevents black screen on mobile lobby join) */
+.stage-status-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 25;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: radial-gradient(circle at 50% 40%, rgba(28, 26, 23, 0.92), rgba(10, 9, 8, 0.97));
+  text-align: center;
+}
+.stage-status-overlay.hidden {
+  display: none !important;
+}
+.sso-card {
+  width: min(360px, 92%);
+  padding: 22px 20px;
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--panel) 94%, transparent);
+  border: 1px solid var(--line-2);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  box-shadow: 0 20px 44px -16px rgba(0, 0, 0, 0.85);
+}
+.sso-spinner {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 3px solid color-mix(in srgb, var(--signal) 22%, transparent);
+  border-top-color: var(--signal);
+  animation: v24SpinSlow 0.85s linear infinite;
+}
+.sso-card strong {
+  font: 700 15px var(--sans);
+  color: var(--paper);
+}
+.sso-card p {
+  margin: 0;
+  font: 500 12.5px/1.45 var(--mono);
+  color: var(--mute);
+  word-break: break-word;
+}
+.sso-prog-wrap {
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--ink);
+  overflow: hidden;
+}
+.sso-prog-wrap.hidden {
+  display: none;
+}
+.sso-prog-fill {
+  height: 100%;
+  width: 0%;
+  background: var(--signal);
+  transition: width 0.16s ease;
+}
+.sso-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 4px;
+}

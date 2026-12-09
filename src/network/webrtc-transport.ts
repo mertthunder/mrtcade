@@ -167,6 +167,7 @@ export async function decodeInviteCode(code: string): Promise<SignalingPayload> 
 }
 
 function compactSdp(sdp: string, stripDirectIps: boolean): string {
+  const actuallyStrip = stripDirectIps && sdp.includes(' typ relay');
   return (
     sdp
       .split(/\r?\n/)
@@ -174,7 +175,8 @@ function compactSdp(sdp: string, stripDirectIps: boolean): string {
         if (!line) return false;
         if (line.startsWith('a=extmap:')) return false;
         // In Steam SDR / Fake IP relay mode, never expose host or reflexive (real home IP) candidates
-        if (stripDirectIps && line.startsWith('a=candidate:') && !line.includes(' typ relay')) {
+        // unless relay allocation yielded 0 candidates on a restricted mobile network
+        if (actuallyStrip && line.startsWith('a=candidate:') && !line.includes(' typ relay')) {
           return false;
         }
         return true;
@@ -293,7 +295,7 @@ export class WebRtcP2PTransport {
     return pc;
   }
 
-  private waitForIceGathering(pc: RTCPeerConnection, timeoutMs = 2600): Promise<void> {
+  private waitForIceGathering(pc: RTCPeerConnection, timeoutMs = 5500): Promise<void> {
     if (pc.iceGatheringState === 'complete') {
       return Promise.resolve();
     }

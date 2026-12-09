@@ -1,5 +1,7 @@
 import { nativeGetGamepads } from './cores/libretro-wasm-core';
 import type { CustomServerGameItem } from './cores/nes-archive';
+import type { AppLang } from './i18n';
+import { bpTr } from './bp-i18n';
 import type { LobbyRoomItem } from './network/room-signaling';
 import type { CachedRomMeta } from './storage/rom-cache';
 import type { AppSettings, BezelMode, VideoFilterMode } from './settings';
@@ -79,10 +81,65 @@ export class BigPictureController {
   constructor(bridge: BigPictureHostBridge) {
     this.bridge = bridge;
     this.bindDom();
+    this.applyLanguage(this.bridge.getSettings().lang);
   }
 
   public isActive(): boolean {
     return this.active;
+  }
+
+  private t() {
+    return bpTr(this.bridge.getSettings().lang);
+  }
+
+  public applyLanguage(lang: AppLang): void {
+    const t = bpTr(lang);
+    const setText = (sel: string, txt: string) => {
+      const node = document.querySelector<HTMLElement>(sel);
+      if (node) node.textContent = txt;
+    };
+    setText('#btn-big-picture span', t.triggerBtn);
+    setText('.bp-boot-skip', t.bootSkip);
+    setText('[data-bp-tab="home"]', t.tabHome);
+    setText('[data-bp-tab="library"]', t.tabLibrary);
+    setText('[data-bp-tab="lobby"]', t.tabLobby);
+    setText('[data-bp-tab="archives"]', t.tabArchives);
+    setText('[data-bp-tab="settings"]', t.tabSettings);
+    setText('#bp-btn-exit', t.exitDesktop);
+    setText('#bp-hero-host', t.hostBtn);
+    setText('#bp-ingame-trigger span', t.ovTrigger);
+    setText('.bp-ov-head small', t.ovKicker);
+    setText('#bp-ov-saves', t.ovSaves);
+    setText('#bp-ov-shot', t.ovShot);
+    setText('#bp-ov-reset', t.ovReset);
+    setText('#bp-ov-return-bp', t.ovReturnBp);
+    setText('#bp-ov-exit-desktop', t.ovExitDesktop);
+    setText('label[for="bp-ov-filter"]', t.ovFilter);
+    setText('label[for="bp-ov-bezel"]', t.ovBezel);
+    const volLbl = document.querySelector<HTMLElement>('.bp-ov-sec .bp-ov-lbl');
+    if (volLbl && volLbl.firstChild && volLbl.firstChild.nodeType === Node.TEXT_NODE) {
+      volLbl.firstChild.textContent = `${t.ovVol} `;
+    }
+    setText('#bp-ov-filter option[value="none"]', t.optFilterNone);
+    setText('#bp-ov-filter option[value="crt-curve"]', t.optFilterCrt);
+    setText('#bp-ov-filter option[value="phosphor"]', t.optFilterPhosphor);
+    setText('#bp-ov-filter option[value="gb-lcd"]', t.optFilterLcd);
+    setText('#bp-ov-bezel option[value="none"]', t.optBezelNone);
+    setText('#bp-ov-bezel option[value="crt-pvm"]', t.optBezelPvm);
+    setText('#bp-ov-bezel option[value="gba-handheld"]', t.optBezelGba);
+    setText('#bp-ov-bezel option[value="arcade-cabinet"]', t.optBezelArcade);
+    setText('label[for="s-bp-boot"]', t.setLblBoot);
+    setText('label[for="s-bp-sfx"]', t.setLblSfx);
+    setText('label[for="s-bp-autopad"]', t.setLblAutoPad);
+    setText('label[for="s-bp-overscan"]', t.setLblOverscan);
+
+    const allFilterBtn = document.querySelector<HTMLElement>('[data-bp-con="all"]');
+    if (allFilterBtn) allFilterBtn.textContent = t.allFilter;
+
+    this.updatePromptBar();
+    if (this.active) {
+      this.renderCurrentTab();
+    }
   }
 
   private el<T extends HTMLElement = HTMLElement>(id: string): T | null {
@@ -398,11 +455,12 @@ export class BigPictureController {
     const custom = this.bridge.getCustomGames();
     const rooms = this.bridge.getLobbyRooms();
     const s = this.bridge.getSettings();
+    const t = this.t();
 
     const formatTime = (sec?: number) => {
-      if (!sec || sec < 60) return 'Yeni';
+      if (!sec || sec < 60) return t.tagNew;
       const m = Math.floor(sec / 60);
-      return m < 60 ? `${m} dk` : `${(m / 60).toFixed(1)} sa`;
+      return m < 60 ? `${m}m` : `${(m / 60).toFixed(1)}h`;
     };
 
     if (this.activeTab === 'home' || this.activeTab === 'library') {
@@ -417,7 +475,7 @@ export class BigPictureController {
           kind: 'local',
           id: `loc-${g.hash}`,
           title: cleanTitle,
-          subtitle: `${g.consoleType.toUpperCase()} · Yerel Önbellek · ${formatTime(g.playTimeSec)}`,
+          subtitle: `${g.consoleType.toUpperCase()} · ${t.localCache} · ${formatTime(g.playTimeSec)}`,
           badge: g.consoleType.toUpperCase(),
           consoleKey: g.consoleType,
           coverUrl: g.coverUrl,
@@ -434,23 +492,22 @@ export class BigPictureController {
           kind: 'server',
           id: `srv-${item.id}`,
           title: item.title,
-          subtitle: item.description || `${item.consoleType.toUpperCase()} · mrtcade Özel Kütüphane`,
+          subtitle: item.description || `${item.consoleType.toUpperCase()} · ${t.serverCatalog}`,
           badge: item.consoleType.toUpperCase(),
           consoleKey: item.consoleType,
           coverUrl: item.coverUrl,
-          playTimeLabel: 'Sunucu',
+          playTimeLabel: t.tagServer,
           action: () => void this.bridge.launchCustomGame(item, false),
           hostAction: () => void this.bridge.launchCustomGame(item, true),
         });
       }
 
-      // Always offer ROM picker card as final card
       list.push({
         kind: 'archive',
         id: 'pick-rom',
-        title: '+ Bilgisayardan ROM / SWF Seç',
+        title: t.pickRomTitle,
         subtitle: '.nes · .sfc · .gba · .md · .chd · .iso · .swf',
-        badge: 'DOSYA',
+        badge: t.tagFile,
         consoleKey: 'nes',
         action: () => this.bridge.openRomPicker(),
       });
@@ -464,8 +521,8 @@ export class BigPictureController {
         id: `room-${r.roomCode}`,
         title: `${r.hasPassword ? '🔒 ' : ''}${r.romName}`,
         subtitle: r.guestNick
-          ? `${r.hostNick} vs ${r.guestNick} · 2/2 Maçta`
-          : `${r.hostNick} · 1/2 Bekliyor · Kod: ${r.roomCode}`,
+          ? `${r.hostNick} vs ${r.guestNick} · ${t.roomPlaying}`
+          : `${r.hostNick} · ${t.roomWaiting} · ${t.roomCode}: ${r.roomCode}`,
         badge: String(r.consoleType || 'NES').toUpperCase(),
         consoleKey: String(r.consoleType || 'nes').toLowerCase(),
         action: () => this.bridge.joinLobbyRoom(r),
@@ -474,9 +531,9 @@ export class BigPictureController {
         list.push({
           kind: 'archive',
           id: 'lobby-empty',
-          title: 'Şu an açık oda yok',
-          subtitle: 'Kütüphaneden bir oyun seçip X (veya Oda Kur) ile ilk odayı sen açabilirsin.',
-          badge: 'LOBİ',
+          title: t.lobbyEmptyTitle,
+          subtitle: t.lobbyEmptySub,
+          badge: t.tabLobby.toUpperCase(),
           consoleKey: 'ps1',
           action: () => this.setTab('home'),
         });
@@ -489,17 +546,17 @@ export class BigPictureController {
         {
           kind: 'archive',
           id: 'arch-custom',
-          title: 'mrtcade Özel Kütüphane',
-          subtitle: 'Yönetici tarafından seçilmiş tüm konsollar',
-          badge: 'ÖZEL',
+          title: t.archCustomTitle,
+          subtitle: t.archCustomSub,
+          badge: 'MRTCADE',
           consoleKey: 'flash',
           action: () => this.bridge.openArchive('custom'),
         },
         {
           kind: 'archive',
           id: 'arch-nes',
-          title: 'NES Açık Arşivi',
-          subtitle: 'Homebrew Hub · Anında JSNES başlatma',
+          title: t.archNesTitle,
+          subtitle: t.archNesSub,
           badge: 'NES',
           consoleKey: 'nes',
           action: () => this.bridge.openArchive('nes'),
@@ -507,8 +564,8 @@ export class BigPictureController {
         {
           kind: 'archive',
           id: 'arch-gba',
-          title: 'Game Boy Advance Arşivi',
-          subtitle: 'Homebrew Hub · mGBA çekirdeği',
+          title: t.archGbaTitle,
+          subtitle: t.archGbaSub,
           badge: 'GBA',
           consoleKey: 'gba',
           action: () => this.bridge.openArchive('gba'),
@@ -516,8 +573,8 @@ export class BigPictureController {
         {
           kind: 'archive',
           id: 'arch-ps1',
-          title: 'PlayStation 1 Açık Arşivi',
-          subtitle: 'Internet Archive · Homebrew & Demo Diskler',
+          title: t.archPs1Title,
+          subtitle: t.archPs1Sub,
           badge: 'PS1',
           consoleKey: 'ps1',
           action: () => this.bridge.openArchive('ps1'),
@@ -525,8 +582,8 @@ export class BigPictureController {
         {
           kind: 'archive',
           id: 'arch-flash',
-          title: 'Flash 100K+ Arşivi',
-          subtitle: 'Internet Archive · Ruffle + 60fps WebRTC Yayın',
+          title: t.archFlashTitle,
+          subtitle: t.archFlashSub,
           badge: 'FLASH',
           consoleKey: 'flash',
           action: () => this.bridge.openArchive('flash'),
@@ -534,14 +591,13 @@ export class BigPictureController {
       ];
     }
 
-    // Settings tab inside Big Picture
     return [
       {
         kind: 'setting',
         id: 'set-boot',
-        title: `Açılış Animasyonu: ${s.bpBootAnim ? 'AÇIK' : 'KAPALI'}`,
-        subtitle: 'Geniş Ekran açılırken CRT güç çizgisi + retro synth sesi oynatır.',
-        badge: s.bpBootAnim ? 'AÇIK' : 'KAPALI',
+        title: `${t.setBootTitle}: ${s.bpBootAnim ? t.setOn : t.setOff}`,
+        subtitle: t.setBootSub,
+        badge: s.bpBootAnim ? t.setOn : t.setOff,
         consoleKey: 'ps1',
         action: () => {
           this.bridge.updateSettings({ bpBootAnim: !s.bpBootAnim });
@@ -551,9 +607,9 @@ export class BigPictureController {
       {
         kind: 'setting',
         id: 'set-sfx',
-        title: `Arayüz Gezinme Sesleri: ${s.bpUiSfx ? 'AÇIK' : 'KAPALI'}`,
-        subtitle: 'Kartlar arasında gezerken hafif konsol tıklama sesi çalar.',
-        badge: s.bpUiSfx ? 'AÇIK' : 'KAPALI',
+        title: `${t.setSfxTitle}: ${s.bpUiSfx ? t.setOn : t.setOff}`,
+        subtitle: t.setSfxSub,
+        badge: s.bpUiSfx ? t.setOn : t.setOff,
         consoleKey: 'snes',
         action: () => {
           this.bridge.updateSettings({ bpUiSfx: !s.bpUiSfx });
@@ -563,9 +619,9 @@ export class BigPictureController {
       {
         kind: 'setting',
         id: 'set-autopad',
-        title: `Kol Takılıysa Otomatik Başlat: ${s.bpAutoGamepad ? 'AÇIK' : 'KAPALI'}`,
-        subtitle: 'Uygulama açıldığında oyun kolu algılanırsa doğrudan Geniş Ekran açılır.',
-        badge: s.bpAutoGamepad ? 'AÇIK' : 'KAPALI',
+        title: `${t.setAutoPadTitle}: ${s.bpAutoGamepad ? t.setOn : t.setOff}`,
+        subtitle: t.setAutoPadSub,
+        badge: s.bpAutoGamepad ? t.setOn : t.setOff,
         consoleKey: 'sega',
         action: () => {
           this.bridge.updateSettings({ bpAutoGamepad: !s.bpAutoGamepad });
@@ -575,9 +631,9 @@ export class BigPictureController {
       {
         kind: 'setting',
         id: 'set-overscan',
-        title: `TV Kenar Boşluğu (Overscan): %${s.bpOverscan}`,
-        subtitle: 'Televizyonlarda kenar kesilmesini önlemek için döngüsel artır (%0 → %8).',
-        badge: `%${s.bpOverscan}`,
+        title: `${t.setOverscanTitle}: ${s.bpOverscan}%`,
+        subtitle: t.setOverscanSub,
+        badge: `${s.bpOverscan}%`,
         consoleKey: 'gba',
         action: () => {
           const next = (s.bpOverscan + 2) % 10;
@@ -589,9 +645,9 @@ export class BigPictureController {
       {
         kind: 'setting',
         id: 'set-all',
-        title: 'Tüm Masaüstü Ayarlarını Aç',
-        subtitle: 'Tema, ses çıkış cihazı, tuş atamaları, ağ ve profil ayarları.',
-        badge: 'AYAR',
+        title: t.setAllTitle,
+        subtitle: t.setAllSub,
+        badge: t.tabSettings.toUpperCase(),
         consoleKey: 'flash',
         action: () => this.bridge.openDesktopSettings(),
       },
@@ -611,7 +667,7 @@ export class BigPictureController {
           const b = document.createElement('button');
           b.type = 'button';
           b.className = 'bp-filter-pill' + (this.consoleFilter === c ? ' active' : '');
-          b.textContent = c === 'all' ? 'Tümü' : c.toUpperCase();
+          b.textContent = c === 'all' ? this.t().allFilter : c.toUpperCase();
           b.dataset.bpCon = c;
           b.addEventListener('click', () => {
             this.consoleFilter = c;
@@ -724,14 +780,15 @@ export class BigPictureController {
       if (badgeEl) badgeEl.textContent = entry.badge;
       if (hostBtn) hostBtn.classList.toggle('hidden', !entry.hostAction);
       if (playBtn) {
+        const t = this.t();
         playBtn.textContent =
           entry.kind === 'setting'
-            ? 'Değiştir'
+            ? t.toggleBtn
             : entry.kind === 'room'
-              ? 'Odaya Katıl'
+              ? t.joinBtn
               : entry.kind === 'archive'
-                ? 'Aç'
-                : '▶ Oyna';
+                ? t.openBtn
+                : t.playBtn;
       }
       if (backdrop) {
         if (entry.coverUrl) {
@@ -762,7 +819,7 @@ export class BigPictureController {
       const ovVol = this.el<HTMLInputElement>('bp-ov-vol');
       if (ovVol) ovVol.value = String(s.muted ? 0 : s.volume);
       const ovVolOut = this.el('bp-ov-vol-out');
-      if (ovVolOut) ovVolOut.textContent = s.muted ? 'Kapalı' : `%${s.volume}`;
+      if (ovVolOut) ovVolOut.textContent = s.muted ? this.t().ovMuted : `%${s.volume}`;
       const ovFilter = this.el<HTMLSelectElement>('bp-ov-filter');
       if (ovFilter) ovFilter.value = s.videoFilter;
       const ovBezel = this.el<HTMLSelectElement>('bp-ov-bezel');
@@ -793,18 +850,19 @@ export class BigPictureController {
     const host = this.el('bp-prompts');
     const padLabel = this.el('bp-pad-label');
     if (!host) return;
+    const t = this.t();
     if (this.padStyle === 'ps') {
-      if (padLabel) padLabel.textContent = 'PlayStation Kol';
+      if (padLabel) padLabel.textContent = t.padPs;
       host.innerHTML =
-        '<span><kbd>✕</kbd> Seç</span><span><kbd>○</kbd> Geri</span><span><kbd>□</kbd> Oda Kur</span><span><kbd>L1/R1</kbd> Sekme</span><span><kbd>L1+R1+Start</kbd> Hızlı Menü</span>';
+        `<span><kbd>✕</kbd> ${t.promptSelect}</span><span><kbd>○</kbd> ${t.promptBack}</span><span><kbd>□</kbd> ${t.promptHost}</span><span><kbd>L1/R1</kbd> ${t.promptTab}</span><span><kbd>L1+R1+Start</kbd> ${t.promptQuickMenu}</span>`;
     } else if (this.padStyle === 'xbox') {
-      if (padLabel) padLabel.textContent = 'Xbox Kol';
+      if (padLabel) padLabel.textContent = t.padXbox;
       host.innerHTML =
-        '<span><kbd>A</kbd> Seç</span><span><kbd>B</kbd> Geri</span><span><kbd>X</kbd> Oda Kur</span><span><kbd>LB/RB</kbd> Sekme</span><span><kbd>LB+RB+Start</kbd> Hızlı Menü</span>';
+        `<span><kbd>A</kbd> ${t.promptSelect}</span><span><kbd>B</kbd> ${t.promptBack}</span><span><kbd>X</kbd> ${t.promptHost}</span><span><kbd>LB/RB</kbd> ${t.promptTab}</span><span><kbd>LB+RB+Start</kbd> ${t.promptQuickMenu}</span>`;
     } else {
-      if (padLabel) padLabel.textContent = 'Klavye + Fare';
+      if (padLabel) padLabel.textContent = t.padKb;
       host.innerHTML =
-        '<span><kbd>← →</kbd> Gezin</span><span><kbd>Enter</kbd> Seç</span><span><kbd>X</kbd> Oda Kur</span><span><kbd>Q / E</kbd> Sekme</span><span><kbd>Shift+Tab</kbd> Oyun İçi Menü</span><span><kbd>Esc</kbd> Çık</span>';
+        `<span><kbd>← →</kbd> ${t.promptNav}</span><span><kbd>Enter</kbd> ${t.promptSelect}</span><span><kbd>X</kbd> ${t.promptHost}</span><span><kbd>Q / E</kbd> ${t.promptTab}</span><span><kbd>Shift+Tab</kbd> ${t.promptInGame}</span><span><kbd>Esc</kbd> ${t.promptExit}</span>`;
     }
   }
 

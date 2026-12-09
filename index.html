@@ -214,6 +214,21 @@
             <canvas id="emu-canvas" width="256" height="240"></canvas>
             <video id="remote-video" class="remote-video hidden" autoplay playsinline></video>
             <div class="scanlines"></div>
+            <!-- Bağlantı / ROM Transfer Durum Katmanı (Mobilde siyah ekran yerine canlı bilgi gösterir) -->
+            <div id="stage-status-overlay" class="stage-status-overlay hidden">
+              <div class="sso-card">
+                <div class="sso-spinner"></div>
+                <strong id="sso-title">Odaya bağlanılıyor…</strong>
+                <p id="sso-text">Güvenli bağlantı ve oyun eşitlemesi hazırlanıyor.</p>
+                <div id="sso-prog-wrap" class="sso-prog-wrap hidden">
+                  <div id="sso-prog-fill" class="sso-prog-fill"></div>
+                </div>
+                <div class="sso-actions">
+                  <button id="sso-btn-drawer" class="btn btn-sm" type="button">Oda Paneli</button>
+                  <button id="sso-btn-back" class="btn btn-sm btn-ghost" type="button">Lobiye Dön</button>
+                </div>
+              </div>
+            </div>
             <!-- P2P Oyun İçi Sohbet Katmanı -->
             <div id="chat-overlay" class="chat-overlay hidden">
               <div id="chat-log" class="chat-log"></div>

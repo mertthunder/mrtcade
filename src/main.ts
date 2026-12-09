@@ -934,8 +934,19 @@ class Mrtcade {
     this.remoteVideo.classList.remove('hidden');
     this.remoteVideo.volume = this.effectiveVolume();
     this.remoteVideo.muted = this.settings.muted;
+    this.updateStageStatusOverlay();
     this.remoteVideo.play().catch(() => {
-      this.setStatus('Yayını ve sesi başlatmak için oyun ekranına bir kez tıkla.', 'warn');
+      // Mobile WebView blocks unmuted autoplay -> start muted so video is never black, unmute on first tap
+      this.remoteVideo.muted = true;
+      this.remoteVideo.play().catch(() => {});
+      this.setStatus('Yayın başladı — sesi açmak için ekrana bir kez dokun.', 'warn');
+      const unmuteOnce = () => {
+        if (!this.settings.muted) {
+          this.remoteVideo.muted = false;
+          this.remoteVideo.volume = this.effectiveVolume();
+        }
+      };
+      this.screen.addEventListener('pointerdown', unmuteOnce, { once: true });
     });
   }
 
@@ -1018,7 +1029,13 @@ class Mrtcade {
     if (pct >= 100) {
       fill.style.width = '100%';
       pctEl.textContent = '%100';
-      setTimeout(() => box.classList.add('hidden'), 900);
+      const ssoFill = document.getElementById('sso-prog-fill');
+      const ssoWrap = document.getElementById('sso-prog-wrap');
+      if (ssoFill) ssoFill.style.width = '100%';
+      setTimeout(() => {
+        box.classList.add('hidden');
+        ssoWrap?.classList.add('hidden');
+      }, 900);
       return;
     }
 
@@ -1026,6 +1043,15 @@ class Mrtcade {
     lbl.textContent = dir === 'send' ? `Gönderiliyor: ${name}` : `Alınıyor: ${name}`;
     pctEl.textContent = `%${pct}`;
     fill.style.width = `${pct}%`;
+    const ssoWrap = document.getElementById('sso-prog-wrap');
+    const ssoFill = document.getElementById('sso-prog-fill');
+    const ssoTitle = document.getElementById('sso-title');
+    if (ssoWrap && ssoFill) {
+      ssoWrap.classList.remove('hidden');
+      ssoFill.style.width = `${pct}%`;
+    }
+    if (ssoTitle) ssoTitle.textContent = `${dir === 'send' ? 'Gönderiliyor' : 'İndiriliyor'}: ${name} (%${pct})`;
+    this.updateStageStatusOverlay(true);
   }
 
   private async onRomReceivedFromPeer(rom: RomInfo): Promise<void> {
@@ -1275,6 +1301,7 @@ class Mrtcade {
     this.engine.start(connected);
     this.screen.classList.remove('paused');
     this.updateWebMouseToolbar();
+    this.updateStageStatusOverlay();
   }
 
   // =====================================================================
@@ -3924,6 +3951,7 @@ class Mrtcade {
   private applyLanguage(): void {
     const lang = this.settings.lang;
     document.documentElement.lang = lang;
+    this.bigPicture?.applyLanguage(lang);
 
     document.querySelectorAll<HTMLElement>('[data-i18n]').forEach((el) => {
       const k = el.dataset.i18n!;
@@ -4520,6 +4548,23 @@ class Mrtcade {
     const el = $('signal-status');
     el.textContent = text;
     el.className = 'status-line' + (tone === 'info' ? '' : ` ${tone}`);
+    const ssoText = document.getElementById('sso-text');
+    const ssoTitle = document.getElementById('sso-title');
+    if (ssoText) ssoText.textContent = text;
+    if (ssoTitle && tone === 'err') ssoTitle.textContent = 'Bağlantı Hatası';
+    else if (ssoTitle && tone === 'ok') ssoTitle.textContent = 'Eşitleniyor…';
+    else if (ssoTitle && !this.currentRom && this.remotePlayMode === 'none') ssoTitle.textContent = 'Odaya Bağlanılıyor…';
+    this.updateStageStatusOverlay();
+  }
+
+  private updateStageStatusOverlay(forceShow = false): void {
+    const ov = document.getElementById('stage-status-overlay');
+    if (!ov) return;
+    const hasVisual =
+      Boolean(this.currentRom && this.core) ||
+      (this.remotePlayMode === 'guest' && Boolean(this.remoteVideo.srcObject));
+    const show = this.activeView === 'play' && (forceShow || !hasVisual);
+    ov.classList.toggle('hidden', !show);
   }
 
   private setConnLed(state: '' | 'on' | 'wait' | 'err', text: string): void {
@@ -4582,6 +4627,7 @@ class Mrtcade {
       this.applyDisplay();
     }
     this.syncTouchGamepadVisibility();
+    this.updateStageStatusOverlay();
     this.bigPicture?.onViewChanged(view);
     if (view === 'hub') {
       void this.refreshHubLibrary();
@@ -5584,6 +5630,15 @@ class Mrtcade {
     $('mob-hud-drawer').addEventListener('click', () => {
       this.settings.cinemaFocus = !this.settings.cinemaFocus;
       this.applyDisplay();
+    });
+    document.getElementById('sso-btn-drawer')?.addEventListener('click', () => {
+      this.settings.cinemaFocus = false;
+      this.applyDisplay();
+    });
+    document.getElementById('sso-btn-back')?.addEventListener('click', () => {
+      this.roomSignaler.destroy();
+      this.setView('hub');
+      setMobTab('lobby');
     });
 
     // True Multi-Touch Ergonomic Gamepad Engine
