@@ -4925,6 +4925,7 @@ class Mrtcade {
       ? this.cachedHubGames.find((g) => g.hash === this.currentRom?.hash)
       : this.cachedHubGames[0];
 
+    const heroEl = $('hub-hero');
     const titleEl = $('hub-hero-title');
     const conEl = $('hub-hero-console');
     const timeEl = $('hub-hero-time');
@@ -4932,16 +4933,28 @@ class Mrtcade {
     const artEl = $('hub-hero-art');
     const savesEl = $('hub-hero-saves');
 
+    const applyHeroCoverBackdrop = (coverUrl: string) => {
+      if (coverUrl) {
+        heroEl.style.setProperty('--hero-cover', `url("${coverUrl.replace(/"/g, '\\"')}")`);
+        heroEl.classList.add('has-cover');
+      } else {
+        heroEl.style.removeProperty('--hero-cover');
+        heroEl.classList.remove('has-cover');
+      }
+    };
+
     if (this.currentRom || activeMeta) {
       const name = (this.currentRom?.name || activeMeta?.name || 'mrtcade').replace(/\.(nes|sfc|smc|gba|gb|gbc|md|gen|smd|chd|pbp|iso|bin|swf|html)$/i, '');
       const con = (this.currentRom?.consoleType || activeMeta?.consoleType || 'nes').toUpperCase();
       const hash = this.currentRom?.hash || activeMeta?.hash || '';
-      const cover = this.currentRom?.archiveSource?.coverUrl || activeMeta?.coverUrl || '';
+      const matchedServer = this.customServerGames.find((g) => g.title.toLowerCase() === name.toLowerCase());
+      const cover = this.currentRom?.archiveSource?.coverUrl || activeMeta?.coverUrl || matchedServer?.coverUrl || '';
 
       titleEl.textContent = name;
       conEl.textContent = `${con} · ${this.currentRom ? 'ŞU AN YÜKLÜ' : 'SON OYNANAN'}`;
       timeEl.textContent = this.formatPlayTime(activeMeta?.playTimeSec || 0);
       subEl.textContent = 'Kaldığın yerden devam et veya tek tıkla arkadaşın için şifreli Netplay odası kur.';
+      applyHeroCoverBackdrop(cover);
       artEl.innerHTML = cover
         ? `<img src="${cover}" alt="" />`
         : `<div class="hub-hero-disc"><span>${con}</span></div>`;
@@ -4984,6 +4997,7 @@ class Mrtcade {
       conEl.textContent = `${feat.consoleType.toUpperCase()} · ÖNE ÇIKAN`;
       timeEl.textContent = 'mrtcade Özel Kütüphane';
       subEl.textContent = feat.description || 'Tek tıkla indirip tek başına veya arkadaşınla oyna.';
+      applyHeroCoverBackdrop(feat.coverUrl || '');
       artEl.innerHTML = feat.coverUrl
         ? `<img src="${feat.coverUrl}" alt="" />`
         : `<div class="hub-hero-disc"><span>${feat.consoleType.toUpperCase()}</span></div>`;
@@ -4993,6 +5007,7 @@ class Mrtcade {
       conEl.textContent = 'NES · SNES · GBA · SEGA · PS1 · FLASH';
       timeEl.textContent = 'Hazır';
       subEl.textContent = 'Kütüphanenden bir oyun seç, pencereye ROM sürükle-bırak veya aşağıdaki açık arşivlerden tek tıkla başlat.';
+      applyHeroCoverBackdrop('');
       artEl.innerHTML = '<div class="hub-hero-disc"><span>MRTCADE</span></div>';
       savesEl.classList.add('hidden');
     }
@@ -5037,13 +5052,21 @@ class Mrtcade {
       const title = isLocal
         ? entry.meta.name.replace(/\.(nes|sfc|smc|gba|gb|gbc|md|gen|smd|chd|pbp|iso|bin|swf|html)$/i, '')
         : entry.item.title;
-      const cover = isLocal ? entry.meta.coverUrl : entry.item.coverUrl;
+      const serverCoverFallback = isLocal
+        ? this.customServerGames.find((g) => g.title.toLowerCase() === title.toLowerCase())?.coverUrl
+        : '';
+      const cover = (isLocal ? entry.meta.coverUrl : entry.item.coverUrl) || serverCoverFallback;
 
       const coverDiv = document.createElement('div');
       coverDiv.className = 'gcard-cover';
       const spine = document.createElement('span');
       spine.className = `gcard-spine con-${con}`;
       coverDiv.appendChild(spine);
+
+      const playBadge = document.createElement('span');
+      playBadge.className = 'gcard-play-badge';
+      playBadge.textContent = '▶';
+      coverDiv.appendChild(playBadge);
 
       if (cover) {
         const img = document.createElement('img');

@@ -1508,7 +1508,7 @@ dialog.flash-lib::backdrop {
 
 .flib-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(195px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(162px, 1fr));
   gap: 13px;
 }
 
@@ -1538,7 +1538,7 @@ dialog.flash-lib::backdrop {
 
 .fcard-thumb {
   position: relative;
-  aspect-ratio: 16 / 10;
+  aspect-ratio: 3 / 4;
   background: var(--panel-2);
   overflow: hidden;
   display: flex;
@@ -1551,6 +1551,10 @@ dialog.flash-lib::backdrop {
   height: 100%;
   object-fit: cover;
   display: block;
+  transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.fcard:hover .fcard-thumb img {
+  transform: scale(1.05);
 }
 
 .fcard-fallback {
@@ -2666,10 +2670,10 @@ dialog.onboarding::backdrop {
   border-color: var(--signal);
 }
 
-/* Hero Banner (100% theme-adaptive — zero hardcoded orange) */
+/* Hero Banner (Cover-Aware Cinema Backdrop + 3D Box-Art Showcase) */
 .hub-hero {
   position: relative;
-  border-radius: 14px;
+  border-radius: 16px;
   border: 1px solid var(--line-2);
   border-top: 2px solid var(--signal);
   background: linear-gradient(
@@ -2677,13 +2681,43 @@ dialog.onboarding::backdrop {
     var(--panel) 0%,
     color-mix(in srgb, var(--signal) 7%, var(--panel-2)) 100%
   );
-  padding: 22px 24px;
+  padding: 24px 28px;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 210px;
-  gap: 20px;
+  grid-template-columns: minmax(0, 1fr) 156px;
+  gap: 24px;
   align-items: center;
   overflow: hidden;
   animation: v24FadeIn 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.hub-hero.has-cover::before {
+  content: '';
+  position: absolute;
+  inset: -24px;
+  background-image: var(--hero-cover);
+  background-size: cover;
+  background-position: center;
+  filter: blur(34px) saturate(1.25) brightness(0.42);
+  opacity: 0.65;
+  z-index: 0;
+  pointer-events: none;
+}
+.hub-hero.has-cover::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--panel) 94%, transparent) 0%,
+    color-mix(in srgb, var(--panel) 78%, transparent) 55%,
+    color-mix(in srgb, var(--panel) 45%, transparent) 100%
+  );
+  z-index: 0;
+  pointer-events: none;
+}
+.hub-hero-copy,
+.hub-hero-art {
+  position: relative;
+  z-index: 1;
 }
 .hub-hero-kicker {
   display: flex;
@@ -2755,21 +2789,29 @@ dialog.onboarding::backdrop {
 }
 
 .hub-hero-art {
-  width: 210px;
-  height: 142px;
-  border-radius: 11px;
-  border: 1px solid var(--line-2);
+  width: 156px;
+  aspect-ratio: 3 / 4;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--paper) 18%, var(--line-2));
   background: var(--ink);
   overflow: hidden;
   display: flex;
   align-items: center;
   justify-content: center;
   position: relative;
+  box-shadow: 0 20px 36px -14px rgba(0, 0, 0, 0.85), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  transform: perspective(760px) rotateY(-6deg);
+  transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.2s ease;
+}
+.hub-hero:hover .hub-hero-art {
+  transform: perspective(760px) rotateY(0deg) scale(1.03);
+  border-color: var(--signal);
 }
 .hub-hero-art img {
   width: 100%;
   height: 100%;
   object-fit: cover;
+  display: block;
 }
 .hub-hero-disc {
   width: 104px;
@@ -2841,50 +2883,104 @@ dialog.onboarding::backdrop {
   color: var(--mute);
 }
 
-/* Jewel-Case / Cartridge Library Grid */
+/* Vertical Box-Art Poster Showcase Grid (Steam / PlayStation Library Style) */
 .hub-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
-  gap: 12px;
+  grid-template-columns: repeat(auto-fill, minmax(156px, 1fr));
+  gap: 14px;
 }
 .gcard {
   position: relative;
-  border-radius: 11px;
-  border: 1px solid var(--line-2);
-  background: var(--panel);
+  aspect-ratio: 3 / 4;
+  border-radius: 13px;
+  border: 1px solid color-mix(in srgb, var(--paper) 12%, var(--line-2));
+  background: var(--ink);
   overflow: hidden;
   display: flex;
   flex-direction: column;
   cursor: pointer;
   text-align: left;
-  transition: transform 0.16s ease, border-color 0.16s ease, box-shadow 0.2s ease;
+  box-shadow: 0 10px 24px -14px rgba(0, 0, 0, 0.72);
+  transition:
+    transform 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 0.18s ease,
+    box-shadow 0.22s ease;
 }
-.gcard:hover {
-  transform: translateY(-3px);
+.gcard:hover,
+.gcard:focus-visible {
+  transform: translateY(-5px) scale(1.015);
   border-color: var(--signal);
-  box-shadow: 0 12px 26px -14px rgba(0, 0, 0, 0.75);
+  box-shadow:
+    0 20px 36px -14px rgba(0, 0, 0, 0.88),
+    0 0 0 2px color-mix(in srgb, var(--signal) 34%, transparent);
+  outline: none;
 }
 .gcard-cover {
-  position: relative;
-  aspect-ratio: 16 / 10;
-  background: var(--ink);
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(155deg, var(--panel-2) 0%, var(--ink) 100%);
   display: flex;
   align-items: center;
   justify-content: center;
   overflow: hidden;
 }
+.gcard-cover::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    180deg,
+    rgba(10, 9, 8, 0.24) 0%,
+    rgba(10, 9, 8, 0.0) 32%,
+    rgba(10, 9, 8, 0.62) 68%,
+    rgba(10, 9, 8, 0.96) 100%
+  );
+  pointer-events: none;
+  z-index: 1;
+}
 .gcard-cover img {
   width: 100%;
   height: 100%;
   object-fit: cover;
+  display: block;
+  transition: transform 0.34s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.gcard:hover .gcard-cover img {
+  transform: scale(1.07);
+}
+.gcard-play-badge {
+  position: absolute;
+  left: 50%;
+  top: 44%;
+  transform: translate(-50%, -50%) scale(0.82);
+  width: 46px;
+  height: 46px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--signal) 94%, transparent);
+  color: var(--signal-ink, #170b04);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 16px;
+  padding-left: 3px;
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.65);
+  opacity: 0;
+  z-index: 3;
+  pointer-events: none;
+  transition: opacity 0.18s ease, transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.gcard:hover .gcard-play-badge {
+  opacity: 1;
+  transform: translate(-50%, -50%) scale(1);
 }
 .gcard-spine {
   position: absolute;
   left: 0;
+  right: 0;
   top: 0;
-  bottom: 0;
-  width: 5px;
+  height: 3px;
   background: var(--signal);
+  z-index: 3;
 }
 .gcard-spine.con-nes { background: #e84c3d; }
 .gcard-spine.con-snes { background: #7b68ee; }
@@ -2894,71 +2990,82 @@ dialog.onboarding::backdrop {
 .gcard-spine.con-flash, .gcard-spine.con-web { background: var(--warn); }
 
 .gcard-mono {
-  font: 800 18px var(--mono);
+  font: 900 22px var(--mono);
   letter-spacing: 0.12em;
-  color: color-mix(in srgb, var(--paper) 25%, transparent);
+  color: color-mix(in srgb, var(--paper) 22%, transparent);
 }
 .gcard-tag {
   position: absolute;
-  bottom: 7px;
-  right: 7px;
-  padding: 2px 6px;
-  border-radius: 4px;
-  background: color-mix(in srgb, var(--panel) 90%, transparent);
-  border: 1px solid var(--line-2);
-  font: 700 10px var(--mono);
-  color: var(--paper);
+  top: 9px;
+  left: 9px;
+  padding: 3px 7px;
+  border-radius: 6px;
+  background: rgba(14, 13, 12, 0.78);
+  backdrop-filter: blur(8px);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  font: 800 9.5px var(--mono);
+  letter-spacing: 0.06em;
+  color: #f4efe3;
+  z-index: 3;
 }
 .gcard-src {
   position: absolute;
-  top: 7px;
-  left: 11px;
-  padding: 2px 6px;
-  border-radius: 4px;
+  top: 9px;
+  right: 9px;
+  padding: 3px 7px;
+  border-radius: 6px;
   background: var(--signal);
-  color: var(--signal-ink);
-  font: 800 9.5px var(--mono);
+  color: var(--signal-ink, #170b04);
+  font: 800 9px var(--mono);
+  letter-spacing: 0.05em;
+  z-index: 3;
 }
 .gcard-fav {
   position: absolute;
-  top: 6px;
-  right: 6px;
-  width: 26px;
-  height: 26px;
-  border-radius: 6px;
-  border: 1px solid var(--line-2);
-  background: color-mix(in srgb, var(--panel) 88%, transparent);
-  color: var(--mute);
+  top: 8px;
+  right: 8px;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(14, 13, 12, 0.72);
+  backdrop-filter: blur(8px);
+  color: #cfc8bb;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  z-index: 2;
+  z-index: 4;
   transition: transform 0.14s ease, border-color 0.14s ease;
 }
 .gcard-fav:hover {
-  transform: scale(1.08);
+  transform: scale(1.1);
 }
 .gcard-fav.on {
   color: var(--warn);
   border-color: var(--warn);
 }
 .gcard-body {
-  padding: 10px 11px;
+  position: relative;
+  z-index: 2;
+  margin-top: auto;
+  padding: 12px 12px 11px;
   display: flex;
   flex-direction: column;
   gap: 3px;
 }
 .gcard-title {
-  font: 700 13px/1.3 var(--sans);
-  color: var(--paper);
+  font: 700 13.5px/1.25 var(--sans);
+  color: #f7f2e8;
+  text-shadow: 0 2px 8px rgba(0, 0, 0, 0.9);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 .gcard-meta {
-  font: 11px var(--mono);
-  color: var(--mute);
+  font: 600 10.5px var(--mono);
+  color: rgba(235, 229, 214, 0.72);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -4147,33 +4254,48 @@ body.is-mobile .btn-bp-trigger span {
 }
 
 .bp-card {
-  flex: 0 0 230px;
+  position: relative;
+  flex: 0 0 206px;
+  aspect-ratio: 3 / 4;
   display: flex;
   flex-direction: column;
   text-align: left;
   padding: 0;
   border-radius: 16px;
-  border: 2px solid rgba(255, 255, 255, 0.1);
-  background: rgba(22, 21, 19, 0.88);
+  border: 2px solid rgba(255, 255, 255, 0.12);
+  background: #141311;
   color: #f4efe3;
   overflow: hidden;
   cursor: pointer;
   transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.2s ease, box-shadow 0.22s ease;
 }
 .bp-card.focused {
-  transform: scale(1.08) translateY(-6px);
+  transform: scale(1.08) translateY(-8px);
   border-color: var(--signal);
   box-shadow:
-    0 22px 44px -14px rgba(0, 0, 0, 0.85),
-    0 0 0 3px color-mix(in srgb, var(--signal) 35%, transparent);
+    0 26px 50px -14px rgba(0, 0, 0, 0.9),
+    0 0 0 3px color-mix(in srgb, var(--signal) 38%, transparent);
   z-index: 4;
 }
 .bp-card-art {
-  position: relative;
-  height: 146px;
+  position: absolute;
+  inset: 0;
   display: grid;
   place-items: center;
   overflow: hidden;
+}
+.bp-card-art::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    180deg,
+    rgba(10, 9, 8, 0.18) 0%,
+    rgba(10, 9, 8, 0.0) 35%,
+    rgba(10, 9, 8, 0.65) 68%,
+    rgba(10, 9, 8, 0.96) 100%
+  );
+  pointer-events: none;
 }
 .bp-card-art img {
   width: 100%;
@@ -4182,33 +4304,40 @@ body.is-mobile .btn-bp-trigger span {
   display: block;
 }
 .bp-card-glyph {
-  font: 900 26px var(--mono);
+  font: 900 28px var(--mono);
   letter-spacing: 0.08em;
-  color: rgba(255, 255, 255, 0.24);
+  color: rgba(255, 255, 255, 0.22);
 }
 .bp-card-badge {
   position: absolute;
   top: 10px;
   left: 10px;
+  z-index: 2;
   padding: 3px 8px;
   border-radius: 6px;
-  background: rgba(12, 11, 10, 0.8);
-  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(12, 11, 10, 0.82);
+  backdrop-filter: blur(8px);
+  border: 1px solid rgba(255, 255, 255, 0.18);
   font: 800 10px var(--mono);
   letter-spacing: 0.08em;
   color: #f4efe3;
 }
 .bp-card-meta {
-  padding: 12px 14px 14px;
+  position: relative;
+  z-index: 2;
+  margin-top: auto;
+  padding: 14px 14px 14px;
   display: flex;
   flex-direction: column;
   gap: 4px;
 }
 .bp-card-meta strong {
-  font: 700 14.5px/1.25 var(--sans);
-  white-space: nowrap;
+  font: 700 15px/1.22 var(--sans);
+  text-shadow: 0 2px 8px rgba(0, 0, 0, 0.9);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
   overflow: hidden;
-  text-overflow: ellipsis;
 }
 .bp-card-meta span {
   font: 500 11.5px var(--mono);
@@ -4435,10 +4564,7 @@ body.is-mobile .btn-bp-trigger span {
     font-size: 13px;
   }
   .bp-card {
-    flex: 0 0 168px;
-  }
-  .bp-card-art {
-    height: 108px;
+    flex: 0 0 152px;
   }
   .bp-prompts {
     display: none;
