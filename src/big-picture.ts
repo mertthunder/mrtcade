@@ -109,10 +109,10 @@ export class BigPictureController {
     setText('#bp-hero-host', t.hostBtn);
     setText('#bp-ingame-trigger span', t.ovTrigger);
     setText('.bp-ov-head small', t.ovKicker);
-    setText('#bp-ov-saves', t.ovSaves);
-    setText('#bp-ov-shot', t.ovShot);
-    setText('#bp-ov-reset', t.ovReset);
-    setText('#bp-ov-return-bp', t.ovReturnBp);
+    setText('#bp-ov-saves span:last-child', t.ovSaves);
+    setText('#bp-ov-shot span:last-child', t.ovShot);
+    setText('#bp-ov-reset span:last-child', t.ovReset);
+    setText('#bp-ov-return-bp span:last-child', t.ovReturnBp);
     setText('#bp-ov-exit-desktop', t.ovExitDesktop);
     setText('label[for="bp-ov-filter"]', t.ovFilter);
     setText('label[for="bp-ov-bezel"]', t.ovBezel);
@@ -181,7 +181,13 @@ export class BigPictureController {
     // In-Game Quick Overlay Controls
     this.el('bp-ingame-trigger')?.addEventListener('click', () => this.toggleInGameOverlay());
     this.el('bp-ov-close')?.addEventListener('click', () => this.setInGameOverlay(false));
+    this.el('bp-ov-resume')?.addEventListener('click', () => this.setInGameOverlay(false));
     this.el('bp-ov-backdrop')?.addEventListener('click', () => this.setInGameOverlay(false));
+    this.el('bp-ov-room')?.addEventListener('click', () => {
+      this.playSfx('select');
+      this.setInGameOverlay(false);
+      document.body.classList.toggle('bp-room-drawer');
+    });
 
     this.el('bp-ov-saves')?.addEventListener('click', () => {
       this.setInGameOverlay(false);
@@ -257,9 +263,22 @@ export class BigPictureController {
       }
 
       if (this.inGameOverlayOpen) {
+        const tiles = Array.from(document.querySelectorAll<HTMLElement>('.bp-ov-tile, #bp-ov-exit-desktop'));
         if (e.code === 'Escape') {
           e.preventDefault();
           this.setInGameOverlay(false);
+        } else if (e.code === 'ArrowRight' || e.code === 'ArrowDown') {
+          e.preventDefault();
+          const cur = tiles.indexOf(document.activeElement as HTMLElement);
+          const next = tiles[(cur + 1 + tiles.length) % tiles.length];
+          next?.focus();
+          this.playSfx('move');
+        } else if (e.code === 'ArrowLeft' || e.code === 'ArrowUp') {
+          e.preventDefault();
+          const cur = tiles.indexOf(document.activeElement as HTMLElement);
+          const prev = tiles[(cur - 1 + tiles.length) % tiles.length];
+          prev?.focus();
+          this.playSfx('move');
         }
         return;
       }
@@ -349,7 +368,7 @@ export class BigPictureController {
     if (!this.active) return;
     this.active = false;
     this.inGameOverlayOpen = false;
-    document.body.classList.remove('bp-active', 'bp-playing');
+    document.body.classList.remove('bp-active', 'bp-playing', 'bp-room-drawer');
     this.el('bp-root')?.classList.add('hidden');
     this.el('bp-boot')?.classList.add('hidden');
     this.el('bp-ingame-overlay')?.classList.add('hidden');
@@ -391,7 +410,7 @@ export class BigPictureController {
 
   private showMainSurface(): void {
     if (!this.active) return;
-    document.body.classList.remove('bp-playing');
+    document.body.classList.remove('bp-playing', 'bp-room-drawer');
     this.el('bp-root')?.classList.remove('hidden');
     this.el('bp-ingame-trigger')?.classList.add('hidden');
     this.setInGameOverlay(false);
@@ -812,10 +831,17 @@ export class BigPictureController {
     if (!ov) return;
     ov.classList.toggle('hidden', !open);
     if (open) {
+      document.body.classList.remove('bp-room-drawer');
       this.playSfx('tab');
       const s = this.bridge.getSettings();
       const titleEl = this.el('bp-ov-game');
       if (titleEl) titleEl.textContent = this.bridge.getCurrentGameTitle() || 'Oyun';
+      const liveMeta = this.el('bp-ov-live-meta');
+      const fpsTxt = document.getElementById('ro-fps')?.textContent || '60';
+      const pingTxt = document.getElementById('ro-ping')?.textContent || '—';
+      if (liveMeta) {
+        liveMeta.textContent = pingTxt !== '—' ? `● ${fpsTxt} FPS · ${pingTxt}` : `● ${fpsTxt} FPS · Solo`;
+      }
       const ovVol = this.el<HTMLInputElement>('bp-ov-vol');
       if (ovVol) ovVol.value = String(s.muted ? 0 : s.volume);
       const ovVolOut = this.el('bp-ov-vol-out');
@@ -824,6 +850,7 @@ export class BigPictureController {
       if (ovFilter) ovFilter.value = s.videoFilter;
       const ovBezel = this.el<HTMLSelectElement>('bp-ov-bezel');
       if (ovBezel) ovBezel.value = s.bezel;
+      setTimeout(() => this.el('bp-ov-resume')?.focus(), 40);
     }
   }
 
@@ -899,8 +926,20 @@ export class BigPictureController {
         if (this.bridge.isPlayingView()) {
           if (down(4) && down(5) && justPressed(9)) {
             this.toggleInGameOverlay();
-          } else if (this.inGameOverlayOpen && justPressed(1)) {
-            this.setInGameOverlay(false);
+          } else if (this.inGameOverlayOpen) {
+            const tiles = Array.from(document.querySelectorAll<HTMLElement>('.bp-ov-tile, #bp-ov-exit-desktop'));
+            const cur = tiles.indexOf(document.activeElement as HTMLElement);
+            if (justPressed(1)) {
+              this.setInGameOverlay(false);
+            } else if (justPressed(15) || justPressed(13)) {
+              tiles[(cur + 1 + tiles.length) % tiles.length]?.focus();
+              this.playSfx('move');
+            } else if (justPressed(14) || justPressed(12)) {
+              tiles[(cur - 1 + tiles.length) % tiles.length]?.focus();
+              this.playSfx('move');
+            } else if (justPressed(0)) {
+              (document.activeElement as HTMLElement | null)?.click();
+            }
           }
         } else {
           // Skip boot intro on any primary button

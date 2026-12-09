@@ -1140,56 +1140,83 @@
       </div>
     </div>
 
-    <!-- Big Picture Oyun İçi Hızlı Menü Tetikleyici & Overlay (Shift+Tab / L1+R1+Start) -->
+    <!-- Big Picture Oyun İçi Hızlı Menü Tetikleyici & PlayStation-Tarzı Kontrol Merkezi (Shift+Tab / L1+R1+Start) -->
     <button id="bp-ingame-trigger" class="bp-ingame-trigger hidden" type="button" title="Hızlı Menü (Shift+Tab / L1+R1+Start)">
-      <span>TV Menü</span> <kbd>Shift+Tab</kbd>
+      <span class="bp-ps-dot"></span>
+      <span>TV Menü</span>
+      <kbd>Shift+Tab</kbd>
     </button>
 
     <div id="bp-ingame-overlay" class="bp-ingame-overlay hidden" role="dialog" aria-label="Oyun İçi Hızlı Menü">
       <div id="bp-ov-backdrop" class="bp-ov-backdrop"></div>
       <aside class="bp-ov-panel">
         <div class="bp-ov-head">
-          <div>
+          <div class="bp-ov-head-info">
             <small>GENİŞ EKRAN HIZLI MENÜ</small>
             <strong id="bp-ov-game">Oyun</strong>
+            <div id="bp-ov-live-meta" class="bp-ov-live-meta">● 60 FPS · Solo</div>
           </div>
-          <button id="bp-ov-close" class="btn btn-ghost icon-btn" type="button">✕</button>
+          <button id="bp-ov-close" class="bp-ov-x" type="button" title="Kapat (Shift+Tab / Esc)">✕</button>
         </div>
 
-        <div class="bp-ov-sec">
-          <label class="bp-ov-lbl">Ses Seviyesi <em id="bp-ov-vol-out">%70</em></label>
-          <input id="bp-ov-vol" type="range" min="0" max="100" value="70" />
+        <div class="bp-ov-tiles">
+          <button id="bp-ov-resume" class="bp-ov-tile primary" type="button">
+            <span class="bp-tile-ico">▶</span>
+            <span>Oyuna Dön</span>
+          </button>
+          <button id="bp-ov-room" class="bp-ov-tile" type="button">
+            <span class="bp-tile-ico">◎</span>
+            <span>Oda / Netplay</span>
+          </button>
+          <button id="bp-ov-saves" class="bp-ov-tile" type="button">
+            <span class="bp-tile-ico">▣</span>
+            <span>Kayıt Slotları</span>
+          </button>
+          <button id="bp-ov-shot" class="bp-ov-tile" type="button">
+            <span class="bp-tile-ico">◉</span>
+            <span>Ekran Görüntüsü</span>
+          </button>
+          <button id="bp-ov-reset" class="bp-ov-tile" type="button">
+            <span class="bp-tile-ico">↺</span>
+            <span>Oyunu Sıfırla</span>
+          </button>
+          <button id="bp-ov-return-bp" class="bp-ov-tile accent" type="button">
+            <span class="bp-tile-ico">⌂</span>
+            <span>Geniş Ekrana Dön</span>
+          </button>
         </div>
 
-        <div class="bp-ov-sec">
-          <label class="bp-ov-lbl" for="bp-ov-filter">Görüntü Filtresi</label>
-          <select id="bp-ov-filter">
-            <option value="none">Doğal Piksel</option>
-            <option value="crt-curve">CRT Kavisli Tüp</option>
-            <option value="phosphor">Fosfor Parlaklığı</option>
-            <option value="gb-lcd">Retro LCD</option>
-          </select>
+        <div class="bp-ov-card">
+          <div class="bp-ov-sec">
+            <label class="bp-ov-lbl">Ses Seviyesi <em id="bp-ov-vol-out">%70</em></label>
+            <input id="bp-ov-vol" type="range" min="0" max="100" value="70" />
+          </div>
+
+          <div class="bp-ov-row2">
+            <div class="bp-ov-sec">
+              <label class="bp-ov-lbl" for="bp-ov-filter">Görüntü Filtresi</label>
+              <select id="bp-ov-filter">
+                <option value="none">Doğal Piksel</option>
+                <option value="crt-curve">CRT Kavisli Tüp</option>
+                <option value="phosphor">Fosfor Parlaklığı</option>
+                <option value="gb-lcd">Retro LCD</option>
+              </select>
+            </div>
+            <div class="bp-ov-sec">
+              <label class="bp-ov-lbl" for="bp-ov-bezel">Kabin / Çerçeve</label>
+              <select id="bp-ov-bezel">
+                <option value="none">Çerçevesiz</option>
+                <option value="crt-pvm">Sony PVM Stüdyo</option>
+                <option value="gba-handheld">GBA El Konsolu</option>
+                <option value="arcade-cabinet">Arcade Kabin</option>
+              </select>
+            </div>
+          </div>
         </div>
 
-        <div class="bp-ov-sec">
-          <label class="bp-ov-lbl" for="bp-ov-bezel">Kabin / Çerçeve (Bezel)</label>
-          <select id="bp-ov-bezel">
-            <option value="none">Çerçevesiz</option>
-            <option value="crt-pvm">Sony PVM Stüdyo</option>
-            <option value="gba-handheld">GBA El Konsolu</option>
-            <option value="arcade-cabinet">Arcade Kabin</option>
-          </select>
-        </div>
-
-        <div class="bp-ov-grid">
-          <button id="bp-ov-saves" class="bp-ov-btn" type="button">Kayıt Slotları</button>
-          <button id="bp-ov-shot" class="bp-ov-btn" type="button">Ekran Görüntüsü</button>
-          <button id="bp-ov-reset" class="bp-ov-btn" type="button">Oyunu Sıfırla</button>
-          <button id="bp-ov-return-bp" class="bp-ov-btn accent" type="button">Geniş Ekrana Dön</button>
-        </div>
-
-        <div style="margin-top:auto;">
+        <div class="bp-ov-foot">
           <button id="bp-ov-exit-desktop" class="bp-ov-btn danger" style="width:100%;" type="button">Masaüstü Moduna Çık</button>
+          <div class="bp-ov-hint"><kbd>Shift+Tab</kbd> / <kbd>Esc</kbd> kapat</div>
         </div>
       </aside>
     </div>
