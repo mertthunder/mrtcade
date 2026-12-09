@@ -57,6 +57,9 @@ export class NesEmulatorCore implements EmulatorCore {
       this.buf32 = new Uint32Array(this.imageData.data.buffer);
     }
 
+    // Initialize Web Audio FIRST so JSNES generates samples at the exact hardware sampleRate (no resampling glitch)
+    const sampleRate = this.initAudio();
+
     this.nes = new NES({
       onFrame: (frameBuffer: number[]) => {
         if (!this.shouldRenderCurrentFrame || !this.buf32 || !this.ctx || !this.imageData) {
@@ -71,6 +74,11 @@ export class NesEmulatorCore implements EmulatorCore {
       },
       onAudioSample: (left: number, right: number) => {
         if (!this.shouldRenderCurrentFrame) return;
+        const buffered = (this.audioWriteIdx - this.audioReadIdx) & (AUDIO_RING_SIZE - 1);
+        if (buffered > 4096) {
+          // Keep audio latency tight; drop excess stale samples instead of echoing
+          this.audioReadIdx = (this.audioWriteIdx - 2048) & (AUDIO_RING_SIZE - 1);
+        }
         const nextWrite = (this.audioWriteIdx + 1) & (AUDIO_RING_SIZE - 1);
         if (nextWrite !== this.audioReadIdx) {
           this.audioLeft[this.audioWriteIdx] = left;
@@ -78,18 +86,17 @@ export class NesEmulatorCore implements EmulatorCore {
           this.audioWriteIdx = nextWrite;
         }
       },
-      sampleRate: 44100,
+      sampleRate,
     });
-
-    this.initAudio();
   }
 
-  private initAudio(): void {
+  private initAudio(): number {
+    if (this.audioCtx) return this.audioCtx.sampleRate || 44100;
     try {
       const AudioContextClass =
         window.AudioContext ||
         (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      this.audioCtx = new AudioContextClass({ sampleRate: 44100 });
+      this.audioCtx = new AudioContextClass();
       this.gainNode = this.audioCtx.createGain();
       this.gainNode.gain.value = this.volume;
       this.scriptNode = this.audioCtx.createScriptProcessor(this.bufferSize, 0, 2);
@@ -109,8 +116,9 @@ export class NesEmulatorCore implements EmulatorCore {
       };
       this.scriptNode.connect(this.gainNode);
       this.gainNode.connect(this.audioCtx.destination);
+      return this.audioCtx.sampleRate || 44100;
     } catch {
-      // Ses başlatılamazsa oyun sessiz devam eder
+      return 44100;
     }
   }
 
@@ -204,10 +212,15 @@ export class NesEmulatorCore implements EmulatorCore {
   }
 
   public destroy(): void {
-    this.scriptNode?.disconnect();
+    if (this.scriptNode) {
+      this.scriptNode.onaudioprocess = null;
+      this.scriptNode.disconnect();
+    }
     this.gainNode?.disconnect();
     this.scriptNode = null;
     this.gainNode = null;
+    this.audioReadIdx = 0;
+    this.audioWriteIdx = 0;
     if (this.audioCtx) {
       this.audioCtx.close().catch(() => {});
       this.audioCtx = null;

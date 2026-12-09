@@ -63,6 +63,8 @@ export interface LibretroCoreOptions {
   volume?: number;
   /** Optional self-hosted base URL for libretro cores (e.g. from our Ubuntu server) */
   coreBaseUrl?: string;
+  /** When true (solo play), let RetroArch drive its own native 60fps audio-synced loop without manual hijacking */
+  soloNativeLoop?: boolean;
 }
 
 /**
@@ -85,6 +87,7 @@ export class LibretroWasmCore implements EmulatorCore {
   private emscriptenBrowser: any = null;
   private emscriptenAL: any = null;
   private usingManualMainLoop = false;
+  private soloNativeLoop = true;
   private p1Mask = 0;
   private p2Mask = 0;
   private frameCounter = 0;
@@ -117,6 +120,7 @@ export class LibretroWasmCore implements EmulatorCore {
     this.consoleType = options.system;
     this.volume = options.volume ?? 0.7;
     this.coreBaseUrl = (options.coreBaseUrl ?? '').replace(/\/+$/, '');
+    this.soloNativeLoop = options.soloNativeLoop ?? true;
     this.targetFps =
       options.system === 'nes' || options.system === 'snes'
         ? 60.0988
@@ -198,8 +202,8 @@ export class LibretroWasmCore implements EmulatorCore {
         input_max_users: 2,
         input_player1_joypad_index: 0,
         input_player2_joypad_index: 1,
-        video_vsync: false,
-        audio_sync: false,
+        video_vsync: this.soloNativeLoop,
+        audio_sync: this.soloNativeLoop,
         fastforward_ratio: 1.0,
         pause_nonactive: false,
         savestate_thumbnail_enable: false,
@@ -221,17 +225,20 @@ export class LibretroWasmCore implements EmulatorCore {
     this.emscriptenBrowser = ems?.Browser ?? this.emscriptenModule?.Browser ?? null;
     this.emscriptenAL = ems?.AL ?? null;
 
-    // Pause Emscripten's autonomous rAF loop so NetplayEngine steps each frame exactly once
+    // In solo mode, let RetroArch run its own native 60fps audio-synced rAF loop (zero double-step / zero echo).
+    // In online lockstep mode, pause Emscripten's autonomous loop ONLY if Browser.mainLoop.runIter is genuinely available.
     const ml = this.emscriptenBrowser?.mainLoop;
-    if (ml && typeof ml.pause === 'function' && typeof ml.runIter === 'function' && typeof ml.func === 'function') {
+    if (
+      !this.soloNativeLoop &&
+      ml &&
+      typeof ml.pause === 'function' &&
+      typeof ml.runIter === 'function' &&
+      typeof ml.func === 'function'
+    ) {
       ml.pause();
-      this.usingManualMainLoop = true;
-    } else if (this.emscriptenModule && typeof this.emscriptenModule.pauseMainLoop === 'function' && ml?.runIter && ml?.func) {
-      this.emscriptenModule.pauseMainLoop();
       this.usingManualMainLoop = true;
     } else {
       this.usingManualMainLoop = false;
-      this.nostalgist.pause();
     }
 
     // Apply initial volume to OpenAL context if available
@@ -243,9 +250,11 @@ export class LibretroWasmCore implements EmulatorCore {
     this.dispatchVirtualGamepadConnect(0);
     this.dispatchVirtualGamepadConnect(1);
 
-    // Advance 2 neutral warmup frames so core memory & serialize buffer are initialized cleanly
-    this.stepFrame(0, 0, true);
-    this.stepFrame(0, 0, true);
+    if (this.usingManualMainLoop) {
+      // Advance 2 neutral warmup frames so core memory & serialize buffer are initialized cleanly
+      this.stepFrame(0, 0, true);
+      this.stepFrame(0, 0, true);
+    }
   }
 
   public setVolume(volume: number): void {
@@ -325,7 +334,6 @@ export class LibretroWasmCore implements EmulatorCore {
         return ev;
       };
       document.dispatchEvent(make());
-      this.canvas?.dispatchEvent(make());
     }
   }
 
@@ -335,17 +343,14 @@ export class LibretroWasmCore implements EmulatorCore {
     this.frameCounter++;
     this.mirrorKeyboardToCore(p1Mask);
 
-    if (!this.nostalgist) return;
+    if (!this.nostalgist || !this.usingManualMainLoop) return;
 
     const ml = this.emscriptenBrowser?.mainLoop;
-    if (this.usingManualMainLoop && ml && typeof ml.runIter === 'function' && typeof ml.func === 'function') {
-      // Safeguard: ensure RetroArch's own rAF loop stays paused so it never double-steps!
+    if (ml && typeof ml.runIter === 'function' && typeof ml.func === 'function') {
       if (!ml.paused && typeof ml.pause === 'function') {
         ml.pause();
       }
       ml.runIter(ml.func);
-    } else {
-      this.nostalgist.sendCommand('FRAMEADVANCE');
     }
   }
 

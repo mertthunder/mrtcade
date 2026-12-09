@@ -144,7 +144,6 @@ const REMAP_PRESETS: Record<string, KeyRemapRule[]> = {
 };
 
 const HOTKEY_DEFS: { key: keyof AppHotkeys; i18nKey: string }[] = [
-  { key: 'pause', i18nKey: 'hkPause' },
   { key: 'reset', i18nKey: 'hkReset' },
   { key: 'fullscreen', i18nKey: 'hkFullscreen' },
   { key: 'capture', i18nKey: 'hkCapture' },
@@ -152,8 +151,6 @@ const HOTKEY_DEFS: { key: keyof AppHotkeys; i18nKey: string }[] = [
   { key: 'quickSave', i18nKey: 'hkQuickSave' },
   { key: 'quickLoad', i18nKey: 'hkQuickLoad' },
   { key: 'screenshot', i18nKey: 'hkScreenshot' },
-  { key: 'fastForward', i18nKey: 'hkFastForward' },
-  { key: 'rewind', i18nKey: 'hkRewind' },
   { key: 'chat', i18nKey: 'hkChat' },
 ];
 
@@ -1104,6 +1101,7 @@ class Mrtcade {
         const libCore = new LibretroWasmCore({
           system: 'nes',
           volume: this.effectiveVolume(),
+          soloNativeLoop: !connected,
         });
         try {
           await libCore.init(this.canvas);
@@ -1150,6 +1148,7 @@ class Mrtcade {
       const libCore = new LibretroWasmCore({
         system: rom.consoleType,
         volume: this.effectiveVolume(),
+        soloNativeLoop: !connected,
       });
       try {
         await libCore.init(this.canvas);
@@ -1201,7 +1200,7 @@ class Mrtcade {
       webCore.setPointerLockEnabled(this.settings.pointerLock);
       nextCore = webCore;
     } else {
-      const ps1Core = new Ps1LibretroCore(this.effectiveVolume());
+      const ps1Core = new Ps1LibretroCore(this.effectiveVolume(), '', !connected);
       try {
         await ps1Core.init(this.canvas);
         if (loadSeq !== this.romLoadSeq) {
@@ -1887,16 +1886,12 @@ class Mrtcade {
     const authBtn = $<HTMLButtonElement>('btn-mouse-auth');
     const lockBtn = $<HTMLButtonElement>('btn-pointer-lock');
     const swapBtn = $<HTMLButtonElement>('btn-swap-players');
-    const rewindBtn = $<HTMLButtonElement>('btn-rewind');
-    const ffBtn = $<HTMLButtonElement>('btn-fast-forward');
     const saveBtn = $<HTMLButtonElement>('btn-save-slots');
     const chatBtn = $<HTMLButtonElement>('btn-chat-toggle');
 
     authBtn.classList.toggle('hidden', !isWebLike || !this.connected);
     lockBtn.classList.toggle('hidden', !isWebLike);
     swapBtn.classList.toggle('hidden', !isRetroCore || !this.connected);
-    rewindBtn.classList.toggle('hidden', !isRetroCore || this.connected || !this.currentRom);
-    ffBtn.classList.toggle('hidden', !isRetroCore || this.connected || !this.currentRom);
     saveBtn.classList.toggle('hidden', !isRetroCore || !this.currentRom);
     chatBtn.classList.toggle('hidden', !this.connected);
     $('chat-overlay').classList.toggle('hidden', !this.connected);
@@ -1905,9 +1900,6 @@ class Mrtcade {
     swapBtn.textContent = swapped ? '2P ↔ 1P' : '1P ↔ 2P';
     swapBtn.classList.toggle('active', swapped);
     swapBtn.disabled = this.role !== 'host';
-
-    const ffOn = this.engine?.isFastForward() ?? false;
-    ffBtn.classList.toggle('active', ffOn);
 
     const lang = this.settings.lang;
     const iHaveAuth = !this.connected || this.role === this.mouseAuthority;
@@ -1980,37 +1972,6 @@ class Mrtcade {
       this.setStatus(next ? '1P ↔ 2P kollar değiştirildi!' : '1P ↔ 2P normal düzene döndü.', 'ok');
     });
 
-    const setFastForward = (on: boolean) => {
-      if (!this.engine) return;
-      const active = this.engine.setFastForward(on);
-      $('btn-fast-forward').classList.toggle('active', active);
-      this.core?.setVolume?.(active ? this.effectiveVolume() * 0.25 : this.effectiveVolume());
-    };
-
-    const setRewinding = (on: boolean) => {
-      if (!this.engine) return;
-      const active = this.engine.setRewinding(on);
-      $('btn-rewind').classList.toggle('active', active);
-    };
-
-    const rewindBtnEl = $('btn-rewind');
-    rewindBtnEl.addEventListener('pointerdown', (e) => {
-      e.preventDefault();
-      setRewinding(true);
-    });
-    rewindBtnEl.addEventListener('pointerup', () => setRewinding(false));
-    rewindBtnEl.addEventListener('pointerleave', () => setRewinding(false));
-    rewindBtnEl.addEventListener('pointercancel', () => setRewinding(false));
-
-    $('btn-fast-forward').addEventListener('click', () => {
-      if (!this.engine) return;
-      setFastForward(!this.engine.isFastForward());
-    });
-    window.addEventListener('blur', () => {
-      if (this.engine?.isFastForward()) setFastForward(false);
-      if (this.engine?.isRewinding()) setRewinding(false);
-    });
-
     $('btn-stop-spectate').addEventListener('click', () => this.stopSpectating());
     $('btn-rumble-test').addEventListener('click', () => {
       const ok = this.input.triggerRumble(200, 0.5, 0.75);
@@ -2020,7 +1981,6 @@ class Mrtcade {
       );
     });
 
-    $('btn-pause').addEventListener('click', () => this.togglePause());
     $('btn-reset').addEventListener('click', () => void triggerReset());
     $('btn-fullscreen').addEventListener('click', toggleFullscreen);
     this.screen.addEventListener('dblclick', () => {
@@ -2032,10 +1992,7 @@ class Mrtcade {
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
       const hk = this.settings.hotkeys;
-      if (hk.pause && e.code === hk.pause && !this.input.isKeyBound(hk.pause)) {
-        e.preventDefault();
-        this.togglePause();
-      } else if (hk.reset && e.code === hk.reset) {
+      if (hk.reset && e.code === hk.reset) {
         e.preventDefault();
         void triggerReset();
       } else if (hk.fullscreen && e.code === hk.fullscreen) {
@@ -2056,25 +2013,9 @@ class Mrtcade {
       } else if (hk.screenshot && e.code === hk.screenshot) {
         e.preventDefault();
         this.takeScreenshot();
-      } else if (hk.fastForward && e.code === hk.fastForward && !this.connected && !this.input.webGameMode && !e.repeat) {
-        e.preventDefault();
-        setFastForward(true);
-      } else if (hk.rewind && e.code === hk.rewind && !this.connected && !this.input.webGameMode && !e.repeat) {
-        e.preventDefault();
-        setRewinding(true);
       } else if (hk.chat && e.code === hk.chat && this.connected && !this.input.isKeyBound(hk.chat)) {
         e.preventDefault();
         this.toggleChatInput(true);
-      }
-    });
-
-    window.addEventListener('keyup', (e) => {
-      const hk = this.settings.hotkeys;
-      if (hk.fastForward && e.code === hk.fastForward && this.engine?.isFastForward()) {
-        setFastForward(false);
-      }
-      if (hk.rewind && e.code === hk.rewind && this.engine?.isRewinding()) {
-        setRewinding(false);
       }
     });
 
@@ -2769,14 +2710,8 @@ class Mrtcade {
     $('btn-delete-theme').classList.toggle('hidden', !this.settings.theme.startsWith('custom-'));
   }
 
-  private togglePause(): void {
-    if (!this.engine) return;
-    this.setPaused(!this.engine.isPaused(), true);
-  }
-
   private setPaused(paused: boolean, broadcast: boolean): void {
     this.engine?.setPaused(paused);
-    this.screen.classList.toggle('paused', paused);
     if (broadcast && this.connected) {
       this.transport.sendControl({ type: 'PAUSE_TOGGLE', payload: { paused } });
     }
@@ -2793,7 +2728,6 @@ class Mrtcade {
   private applyDisplay(): void {
     const s = this.settings;
     $('app-shell').classList.toggle('cinema-focus', Boolean(s.cinemaFocus));
-    $('rail-cinema').classList.toggle('active', Boolean(s.cinemaFocus));
     $('btn-cinema-toggle').classList.toggle('active', Boolean(s.cinemaFocus));
     const tvFrame = $('tv-frame');
     if (tvFrame) tvFrame.dataset.bezel = s.bezel || 'none';
@@ -4616,8 +4550,8 @@ class Mrtcade {
     const shell = $('app-shell');
     shell.classList.toggle('view-hub', view === 'hub');
     shell.classList.toggle('view-play', view === 'play');
-    $('rail-hub').classList.toggle('active', view === 'hub');
-    $('rail-play').classList.toggle('active', view === 'play');
+    document.getElementById('mb-tab-hub')?.classList.toggle('active', view === 'hub' && !document.body.classList.contains('mob-tab-lobby'));
+    document.getElementById('mb-tab-play')?.classList.toggle('active', view === 'play');
     if (view === 'play' && document.body.classList.contains('is-mobile')) {
       this.settings.cinemaFocus = true;
       this.applyDisplay();
@@ -4631,10 +4565,6 @@ class Mrtcade {
 
   private bindV24HubAndCinema(): void {
     $('btn-logo-home').addEventListener('click', () => this.setView('hub'));
-    $('rail-hub').addEventListener('click', () => this.setView('hub'));
-    $('rail-play').addEventListener('click', () => this.setView('play'));
-    $('rail-archives').addEventListener('click', () => this.openArchiveLibrary('custom'));
-    $('rail-settings').addEventListener('click', () => this.openSettings());
 
     const toggleCinema = () => {
       if (this.activeView !== 'play') this.setView('play');
@@ -4642,7 +4572,6 @@ class Mrtcade {
       saveSettings(this.settings);
       this.applyDisplay();
     };
-    $('rail-cinema').addEventListener('click', toggleCinema);
     $('btn-cinema-toggle').addEventListener('click', toggleCinema);
 
     // Hub console filter pills & search
@@ -5528,15 +5457,26 @@ class Mrtcade {
     window.addEventListener('gamepaddisconnected', () => this.syncTouchGamepadVisibility());
 
     const setMobTab = (tab: 'hub' | 'lobby') => {
-      this.setView('hub');
       document.body.classList.toggle('mob-tab-hub', tab === 'hub');
       document.body.classList.toggle('mob-tab-lobby', tab === 'lobby');
+      this.setView('hub');
       $('mb-tab-hub').classList.toggle('active', tab === 'hub');
+      $('mb-tab-play').classList.remove('active');
       $('mb-tab-lobby').classList.toggle('active', tab === 'lobby');
-      if (tab === 'lobby') void this.refreshHubLobby();
+      if (tab === 'lobby') {
+        void this.refreshHubLobby();
+        if (!document.body.classList.contains('is-mobile')) {
+          document.getElementById('hub-lobby-col')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }
+      }
     };
 
     $('mb-tab-hub').addEventListener('click', () => setMobTab('hub'));
+    $('mb-tab-play').addEventListener('click', () => {
+      document.body.classList.remove('mob-tab-lobby');
+      $('mb-tab-lobby').classList.remove('active');
+      this.setView('play');
+    });
     $('mb-tab-lobby').addEventListener('click', () => setMobTab('lobby'));
     $('mb-tab-archives').addEventListener('click', () => this.openArchiveLibrary('custom'));
     $('mb-tab-profile').addEventListener('click', () => this.openSettings('profile'));
@@ -5603,19 +5543,6 @@ class Mrtcade {
       this.setView('hub');
       setMobTab('hub');
     });
-    const mobRewind = $('mob-hud-rewind');
-    mobRewind.addEventListener('pointerdown', (e) => {
-      e.preventDefault();
-      this.engine?.setRewinding(true);
-      mobRewind.classList.add('active');
-    });
-    const stopMobRewind = () => {
-      this.engine?.setRewinding(false);
-      mobRewind.classList.remove('active');
-    };
-    mobRewind.addEventListener('pointerup', stopMobRewind);
-    mobRewind.addEventListener('pointercancel', stopMobRewind);
-    mobRewind.addEventListener('pointerleave', stopMobRewind);
 
     $('mob-hud-saves').addEventListener('click', () => $('btn-save-slots').click());
     $('mob-hud-chat').addEventListener('click', () => {

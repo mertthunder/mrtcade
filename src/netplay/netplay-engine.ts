@@ -26,11 +26,6 @@ export class NetplayEngine {
   private running = false;
   private paused = false;
   private playersSwapped = false;
-  private fastForward = false;
-  private rewinding = false;
-  private rewindSnapshots: Array<{ frame: number; state: Uint8Array | string }> = [];
-  private rewindBusy = false;
-  private lastRewindPopMs = 0;
   private rafId: number | null = null;
   private lastTickTime = 0;
   private timeAccumulator = 0;
@@ -200,12 +195,6 @@ export class NetplayEngine {
 
   public setConnected(connected: boolean): void {
     this.stats.connected = connected;
-    if (connected) {
-      // Safety: strictly disable Fast-Forward & Rewind whenever online to prevent desync
-      this.fastForward = false;
-      this.rewinding = false;
-      this.rewindSnapshots.length = 0;
-    }
   }
 
   public setPlayersSwapped(swapped: boolean): void {
@@ -214,94 +203,6 @@ export class NetplayEngine {
 
   public isPlayersSwapped(): boolean {
     return this.playersSwapped;
-  }
-
-  /**
-   * Safe singleplayer Fast-Forward (capped 2x):
-   * Automatically blocked while online or on Flash/HTML5 cores so it never causes desync or timer bugs.
-   */
-  public setFastForward(enabled: boolean): boolean {
-    const allowed =
-      !this.stats.connected &&
-      this.core.consoleType !== 'flash' &&
-      this.core.consoleType !== 'web';
-    this.fastForward = enabled && allowed;
-    return this.fastForward;
-  }
-
-  public isFastForward(): boolean {
-    return this.fastForward && !this.stats.connected;
-  }
-
-  /**
-   * Safe singleplayer Rewind (up to ~15 seconds):
-   * Strictly disabled while online or on Flash/HTML5 cores so it never causes desync.
-   */
-  public setRewinding(enabled: boolean): boolean {
-    const allowed =
-      !this.stats.connected &&
-      this.core.consoleType !== 'flash' &&
-      this.core.consoleType !== 'web';
-    this.rewinding = enabled && allowed;
-    return this.rewinding;
-  }
-
-  public isRewinding(): boolean {
-    return this.rewinding && !this.stats.connected;
-  }
-
-  private captureSoloRewindSnapshot(): void {
-    if (
-      this.stats.connected ||
-      this.rewinding ||
-      this.rewindBusy ||
-      this.core.consoleType === 'flash' ||
-      this.core.consoleType === 'web'
-    ) {
-      return;
-    }
-    // Only take lightweight sync rewind snapshots when supported; avoid async RetroArch SAVE_STATE spam that stutters audio
-    if (!this.core.supportsFastRollback || !this.core.saveStateSync) {
-      return;
-    }
-    const interval = 30; // every 0.5s
-    if (this.currentFrame % interval !== 0) return;
-    const maxSnaps = 30; // up to ~15 seconds of rewind
-    try {
-      const st = this.core.saveStateSync();
-      if (st && (typeof st === 'string' ? st.length > 0 : st.byteLength > 0)) {
-        this.rewindSnapshots.push({ frame: this.currentFrame, state: st });
-        if (this.rewindSnapshots.length > maxSnaps) this.rewindSnapshots.shift();
-      }
-    } catch {}
-  }
-
-  private stepSoloRewind(now: number): void {
-    if (this.rewindBusy || this.rewindSnapshots.length === 0) return;
-    if (now - this.lastRewindPopMs < 95) return;
-    this.lastRewindPopMs = now;
-    const snap = this.rewindSnapshots.pop();
-    if (!snap) return;
-    this.currentFrame = snap.frame;
-    if (this.core.loadStateSync && !(snap.state instanceof Uint8Array && !this.core.supportsFastRollback)) {
-      try {
-        this.core.loadStateSync(snap.state);
-        this.core.stepFrame(0, 0, true);
-      } catch {}
-      return;
-    }
-    if (snap.state instanceof Uint8Array) {
-      this.rewindBusy = true;
-      this.core
-        .loadStateAsync(snap.state)
-        .then(() => {
-          this.core.stepFrame(0, 0, true);
-        })
-        .catch(() => {})
-        .finally(() => {
-          this.rewindBusy = false;
-        });
-    }
   }
 
   public setNetcodeMode(mode: NetcodeMode): void {
@@ -419,22 +320,11 @@ export class NetplayEngine {
     const delta = Math.min(100, now - this.lastTickTime);
     this.lastTickTime = now;
 
-    if (this.rewinding && !this.stats.connected) {
-      this.stepSoloRewind(now);
-      return;
-    }
-
     const rawAdvantage = this.currentFrame - (this.highestRemoteFrame - this.frameDelay);
     this.stats.frameAdvantage = rawAdvantage;
 
-    const ffActive =
-      this.fastForward &&
-      !this.stats.connected &&
-      this.core.consoleType !== 'flash' &&
-      this.core.consoleType !== 'web';
-
     const baseDuration = 1000 / Math.max(10, Math.min(120, this.core.targetFps ?? 60));
-    let frameDuration = ffActive ? baseDuration * 0.5 : baseDuration;
+    let frameDuration = baseDuration;
     if (this.stats.connected) {
       if (rawAdvantage > 2) {
         frameDuration = baseDuration * 1.056;
@@ -445,11 +335,10 @@ export class NetplayEngine {
 
     this.timeAccumulator += delta;
 
-    const maxSteps = ffActive ? 2 : 2;
+    const maxSteps = 2;
     let stepsThisTick = 0;
     while (this.timeAccumulator >= frameDuration && stepsThisTick < maxSteps) {
-      const renderThisFrame = !ffActive || stepsThisTick === maxSteps - 1 || this.timeAccumulator - frameDuration < frameDuration;
-      const advanced = this.stepSimulation(renderThisFrame);
+      const advanced = this.stepSimulation(true);
       if (!advanced) {
         this.timeAccumulator = Math.min(this.timeAccumulator, frameDuration * 1.5);
         break;
@@ -590,7 +479,6 @@ export class NetplayEngine {
 
     this.core.stepFrame(p1, p2, render);
     this.currentFrame++;
-    this.captureSoloRewindSnapshot();
 
     if (
       this.stats.connected &&

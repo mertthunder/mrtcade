@@ -13,7 +13,6 @@ export interface KeyRemapRule {
 }
 
 export interface AppHotkeys {
-  pause: string;
   reset: string;
   fullscreen: string;
   capture: string;
@@ -21,13 +20,10 @@ export interface AppHotkeys {
   quickSave: string;
   quickLoad: string;
   screenshot: string;
-  fastForward: string;
-  rewind: string;
   chat: string;
 }
 
 export const DEFAULT_HOTKEYS: AppHotkeys = {
-  pause: 'KeyP',
   reset: '',
   fullscreen: 'F11',
   capture: 'F8',
@@ -35,8 +31,6 @@ export const DEFAULT_HOTKEYS: AppHotkeys = {
   quickSave: 'F5',
   quickLoad: 'F7',
   screenshot: 'F12',
-  fastForward: 'Tab',
-  rewind: 'Backspace',
   chat: 'KeyT',
 };
 
@@ -127,7 +121,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   webKeyLayout: 'full-passthrough',
   webKeyRemaps: [],
   hotkeys: { ...DEFAULT_HOTKEYS },
-  nesCoreEngine: 'libretro',
+  nesCoreEngine: 'jsnes',
   webSyncMode: 'remote-play',
   netcode: 'rollback',
   frameDelay: 2,
@@ -145,6 +139,7 @@ export const AUDIO_BUFFER_SIZES: Record<AppSettings['audioLatency'], number> = {
 };
 
 const STORAGE_KEY = 'mrtcade.settings.v1';
+const NES_CORE_MIGRATION_KEY = 'mrtcade.nesJsnesDefault.v1';
 export const SHARED_THEME_KEY = 'mrtcade.theme.v1';
 
 function normalizeSettings(raw: Partial<AppSettings>): AppSettings {
@@ -156,6 +151,13 @@ function normalizeSettings(raw: Partial<AppSettings>): AppSettings {
       ? raw.webKeyRemaps.filter((r) => r && typeof r.from === 'string' && typeof r.to === 'string')
       : [],
   };
+  // One-time migration away from legacy buggy libretro NES default to fast, unified JSNES
+  try {
+    if (!localStorage.getItem(NES_CORE_MIGRATION_KEY)) {
+      merged.nesCoreEngine = 'jsnes';
+      localStorage.setItem(NES_CORE_MIGRATION_KEY, '1');
+    }
+  } catch {}
   if (!isAppLang(merged.lang)) {
     merged.lang = detectDefaultLang();
   }

@@ -79,26 +79,6 @@
         </button>
       </header>
 
-      <!-- Konsept A: Sol İnce İkon Şeridi -->
-      <aside class="rail" aria-label="Navigation">
-        <button id="rail-hub" class="rail-btn active" type="button" title="Kütüphane &amp; Canlı Lobi">
-          <svg class="i" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
-        </button>
-        <button id="rail-play" class="rail-btn" type="button" title="Oyun Ekranı (Cinema Deck)">
-          <svg class="i" viewBox="0 0 24 24"><rect x="2.5" y="4" width="19" height="14" rx="2"/><path d="M8 21h8M12 18v3"/></svg>
-        </button>
-        <button id="rail-archives" class="rail-btn" type="button" title="Açık Oyun Arşivleri (Özel · NES · GBA · PS1 · Flash)">
-          <svg class="i" viewBox="0 0 24 24"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5M2 12l10 5 10-5"/></svg>
-        </button>
-        <button id="rail-cinema" class="rail-btn" type="button" title="Sinema Odak Modu (Yan Paneli Gizle/Göster)">
-          <svg class="i" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M15 5v14"/></svg>
-        </button>
-        <div class="rail-spacer"></div>
-        <button id="rail-settings" class="rail-btn" type="button" title="Ayarlar">
-          <svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09c-.66 0-1.25.4-1.51 1z"/></svg>
-        </button>
-      </aside>
-
       <!-- Konsept B: Console Shelf & Game Hub -->
       <section id="view-hub" class="hub-view">
         <div class="hub-main">
@@ -210,7 +190,6 @@
             <svg class="i" viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg>
           </button>
           <span id="mob-hud-ping" class="mob-hud-ping">● Solo</span>
-          <button id="mob-hud-rewind" class="mob-hud-btn" type="button" title="Geri Sar">⏪</button>
           <button id="mob-hud-saves" class="mob-hud-btn" type="button" title="Kayıt Yuvaları">
             <svg class="i" viewBox="0 0 24 24"><path d="M5 4h11l3 3v13H5z"/><path d="M8 4v5h7V4"/></svg>
           </button>
@@ -230,7 +209,6 @@
             <canvas id="emu-canvas" width="256" height="240"></canvas>
             <video id="remote-video" class="remote-video hidden" autoplay playsinline></video>
             <div class="scanlines"></div>
-            <div class="pause-veil" data-i18n="pausedVeil">DURAKLATILDI</div>
             <!-- P2P Oyun İçi Sohbet Katmanı -->
             <div id="chat-overlay" class="chat-overlay hidden">
               <div id="chat-log" class="chat-log"></div>
@@ -258,12 +236,6 @@
               <button id="btn-swap-players" class="btn mouse-auth-btn hidden" type="button" data-i18n-title="swapTitle">
                 1P ↔ 2P
               </button>
-              <button id="btn-rewind" class="btn mouse-auth-btn hidden" type="button" title="Geri Sar (Backspace · Tek Kişilik)">
-                ⏪ Geri
-              </button>
-              <button id="btn-fast-forward" class="btn mouse-auth-btn hidden" type="button" data-i18n-title="ffTitle">
-                ⚡ 2x
-              </button>
               <button id="btn-mouse-auth" class="btn mouse-auth-btn hidden" type="button">
                 Fare: 1P
               </button>
@@ -281,9 +253,6 @@
               </button>
               <button id="btn-chat-toggle" class="btn btn-ghost icon-btn hidden" type="button" data-i18n-title="chatTitle">
                 <svg class="i" viewBox="0 0 24 24"><path d="M4 5h16v11H8l-4 3z"/></svg>
-              </button>
-              <button id="btn-pause" class="btn btn-ghost icon-btn" type="button" data-i18n-title="pauseTitle">
-                <svg class="i" viewBox="0 0 24 24"><path d="M9 6v12M15 6v12" /></svg>
               </button>
               <button id="btn-reset" class="btn btn-ghost icon-btn" type="button" data-i18n-title="resetTitle">
                 <svg class="i" viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 0 2.4-5.7" /><path d="M4 4v4h4" /></svg>
@@ -520,11 +489,15 @@
         </section>
       </aside>
 
-      <!-- Mobile Floating Bottom Navigation Bar (Screen 1 & 3) -->
-      <nav id="mobile-bottom-nav" class="mobile-bottom-nav mobile-only" aria-label="Mobile Navigation">
+      <!-- Unified Floating Bottom Navigation Dock (Desktop & Mobile) -->
+      <nav id="mobile-bottom-nav" class="mobile-bottom-nav" aria-label="Main Navigation">
         <button id="mb-tab-hub" class="mb-tab active" type="button">
           <svg class="i" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
           <span>Kütüphane</span>
+        </button>
+        <button id="mb-tab-play" class="mb-tab" type="button">
+          <svg class="i" viewBox="0 0 24 24"><rect x="2.5" y="4" width="19" height="14" rx="2"/><path d="M8 21h8M12 18v3"/></svg>
+          <span>Oyun Ekranı</span>
         </button>
         <button id="mb-tab-lobby" class="mb-tab" type="button">
           <svg class="i" viewBox="0 0 24 24"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
@@ -870,8 +843,8 @@
             <div class="field">
               <label for="s-nes-core" data-i18n="lblNesCore">NES çekirdeği</label>
               <select id="s-nes-core" data-setting="nesCoreEngine">
-                <option value="libretro" data-i18n="optNesLibretro">Libretro FCEUmm (0. Kare SaveState + Tüm Mapperlar)</option>
-                <option value="jsnes" data-i18n="optNesJsnes">JSNES (Anlık Rollback + Çevrimdışı)</option>
+                <option value="jsnes" data-i18n="optNesJsnes">JSNES (Önerilen · Hızlı, Sıfır Takılma &amp; Cross-Platform)</option>
+                <option value="libretro" data-i18n="optNesLibretro">Libretro FCEUmm (Alternatif Mapper Desteği)</option>
               </select>
               <span class="hint" data-i18n="hintNesCore">Libretro FCEUmm çevrimdışı kalırsa otomatik olarak JSNES yedeğine düşer.</span>
             </div>

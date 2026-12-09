@@ -1,12 +1,17 @@
 package online.mrtcade.app;
 
+import android.content.Intent;
 import android.content.res.Configuration;
 import android.graphics.Color;
+import android.net.Uri;
 import android.os.Bundle;
+import android.view.View;
 import android.view.WindowManager;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import androidx.activity.EdgeToEdge;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
@@ -20,7 +25,55 @@ public class MainActivity extends BridgeActivity {
         EdgeToEdge.enable(this);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         getWindow().getDecorView().setBackgroundColor(Color.parseColor("#121110"));
+
+        // Apply real Android system-bar / gesture-bar insets in portrait so bottom dock is never clipped
+        View contentView = findViewById(android.R.id.content);
+        if (contentView != null) {
+            ViewCompat.setOnApplyWindowInsetsListener(contentView, (view, windowInsets) -> {
+                boolean isLandscape = getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
+                if (isLandscape) {
+                    view.setPadding(0, 0, 0, 0);
+                } else {
+                    Insets bars = windowInsets.getInsets(
+                        WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout()
+                    );
+                    view.setPadding(bars.left, bars.top, bars.right, bars.bottom);
+                }
+                return windowInsets;
+            });
+        }
+
         applySystemBarsForOrientation(getResources().getConfiguration().orientation);
+        handleDeepLinkIntent(getIntent());
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleDeepLinkIntent(intent);
+    }
+
+    private void handleDeepLinkIntent(Intent intent) {
+        if (intent == null) return;
+        Uri data = intent.getData();
+        if (data == null) return;
+        String joinCode = data.getQueryParameter("join");
+        if ((joinCode == null || joinCode.isEmpty()) && "mrtcade".equals(data.getScheme())) {
+            String path = data.getPath();
+            if (path != null && path.length() > 1) {
+                joinCode = path.substring(1).replaceAll("[^A-Za-z0-9_-]", "");
+            }
+        }
+        if (joinCode != null && !joinCode.isEmpty() && this.bridge != null && this.bridge.getWebView() != null) {
+            final String safeCode = joinCode.replaceAll("[^A-Za-z0-9_-]", "");
+            this.bridge.getWebView().post(() ->
+                this.bridge.getWebView().evaluateJavascript(
+                    "window.location.search='?join=" + safeCode + "';",
+                    null
+                )
+            );
+        }
     }
 
     @Override
@@ -40,6 +93,10 @@ public class MainActivity extends BridgeActivity {
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
         applySystemBarsForOrientation(newConfig.orientation);
+        View contentView = findViewById(android.R.id.content);
+        if (contentView != null) {
+            ViewCompat.requestApplyInsets(contentView);
+        }
     }
 
     @Override
