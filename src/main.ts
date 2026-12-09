@@ -477,6 +477,13 @@ class Mrtcade {
     const switchBtn = $('btn-runtime-switch');
     const switchTxt = $('runtime-switch-text');
 
+    if ((window as any).__TAURI_INTERNALS__ || (window as any).__TAURI__) {
+      badge.textContent = 'RUST';
+      badge.classList.add('exe');
+      switchBtn.classList.add('hidden');
+      return;
+    }
+
     if (params.get('mode') === 'exe') {
       badge.textContent = 'EXE';
       badge.classList.add('exe');

@@ -194,7 +194,15 @@ export function saveSettings(settings: AppSettings): void {
     localStorage.setItem(SHARED_THEME_KEY, settings.theme);
     localStorage.setItem(SHARED_LANG_KEY, settings.lang);
   } catch {}
-  // Mirror to disk (%LOCALAPPDATA%\mrtcade\prefs.json) when running inside mrtcade.exe
+  // Mirror to native Rust Tauri app config (%APPDATA%\online.mrtcade.desktop\prefs.json)
+  try {
+    const tauriInv = (window as any).__TAURI_INTERNALS__?.invoke;
+    if (typeof tauriInv === 'function') {
+      void tauriInv('save_prefs', { json: JSON.stringify(settings) }).catch(() => {});
+      return;
+    }
+  } catch {}
+  // Mirror to disk (%LOCALAPPDATA%\mrtcade\prefs.json) when running inside legacy mrtcade.exe
   try {
     const params = new URLSearchParams(window.location.search);
     if (params.get('mode') === 'exe' || params.get('mode') === 'web') {
@@ -208,6 +216,26 @@ export function saveSettings(settings: AppSettings): void {
 }
 
 export async function hydrateSettingsFromExeDisk(): Promise<AppSettings | null> {
+  // First check native Rust Tauri desktop storage
+  try {
+    const tauriInv = (window as any).__TAURI_INTERNALS__?.invoke;
+    if (typeof tauriInv === 'function') {
+      const rawStr = await tauriInv('load_prefs');
+      if (typeof rawStr === 'string' && rawStr.trim().length > 2) {
+        const disk = JSON.parse(rawStr);
+        if (disk && typeof disk === 'object' && Object.keys(disk).length > 0) {
+          const merged = normalizeSettings(disk);
+          try {
+            localStorage.setItem(STORAGE_KEY, JSON.stringify(merged));
+            localStorage.setItem(SHARED_THEME_KEY, merged.theme);
+            localStorage.setItem(SHARED_LANG_KEY, merged.lang);
+          } catch {}
+          return merged;
+        }
+      }
+      return null;
+    }
+  } catch {}
   try {
     const params = new URLSearchParams(window.location.search);
     if (params.get('mode') !== 'exe' && params.get('mode') !== 'web') return null;

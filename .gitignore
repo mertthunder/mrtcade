@@ -12,6 +12,7 @@ server/
 mrtcade.exe
 mrtcade.html
 mrtcade-android-beta.apk
+mrtcade-rust-desktop.exe
 scripts/.mrtcade.old.exe
 
 # Android Gradle caches & local build outputs
@@ -20,6 +21,10 @@ android/build/
 android/app/build/
 android/local.properties
 android/capacitor-cordova-android-plugins/
+
+# Native Rust Tauri build cache
+src-tauri/target/
+src-tauri/gen/
 
 # Custom Ruffle upstream source clone & Rust build cache
 ruffle-custom/ruffle-src/

@@ -10,6 +10,7 @@
     "build:web": "tsc && vite build",
     "cap:sync": "npm run build:web && npx cap sync android",
     "apk:icons": "node scripts/generate-android-icons.mjs",
+    "desktop:rust": "npm run build:web && cargo build --manifest-path src-tauri/Cargo.toml --release",
     "preview": "vite preview"
   },
   "dependencies": {

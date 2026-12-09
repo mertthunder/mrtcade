@@ -262,9 +262,12 @@ export class BigPictureController {
     const root = this.el('bp-root');
     root?.classList.remove('hidden');
 
-    // Request fullscreen cleanly (best-effort)
+    // Request native Rust fullscreen (Tauri) or browser fullscreen cleanly
     try {
-      if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
+      const tauriInv = (window as any).__TAURI_INTERNALS__?.invoke;
+      if (typeof tauriInv === 'function') {
+        await tauriInv('set_fullscreen', { enabled: true }).catch(() => {});
+      } else if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
         await document.documentElement.requestFullscreen().catch(() => {});
       }
     } catch {}
@@ -307,9 +310,14 @@ export class BigPictureController {
       cancelAnimationFrame(this.padRaf);
       this.padRaf = null;
     }
-    if (document.fullscreenElement) {
-      void document.exitFullscreen().catch(() => {});
-    }
+    try {
+      const tauriInv = (window as any).__TAURI_INTERNALS__?.invoke;
+      if (typeof tauriInv === 'function') {
+        void tauriInv('set_fullscreen', { enabled: false }).catch(() => {});
+      } else if (document.fullscreenElement) {
+        void document.exitFullscreen().catch(() => {});
+      }
+    } catch {}
   }
 
   public onViewChanged(view: 'hub' | 'play'): void {
