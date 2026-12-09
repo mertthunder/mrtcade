@@ -529,8 +529,9 @@ export class BigPictureController {
 
       for (const g of cached) {
         if (this.activeTab === 'library' && this.consoleFilter !== 'all' && g.consoleType !== this.consoleFilter) continue;
-        seen.add(g.name.toLowerCase());
         const cleanTitle = g.name.replace(/\.[^.]+$/, '');
+        seen.add(g.name.toLowerCase());
+        seen.add(cleanTitle.toLowerCase());
         list.push({
           kind: 'local',
           id: `loc-${g.hash}`,

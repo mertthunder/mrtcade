@@ -661,6 +661,7 @@ class Mrtcade {
     this.stopRemotePlay(false);
     await this.loadRom(rom, this.connected);
     void this.refreshHubLibrary();
+    if (!this.core) return;
 
     if (!this.connected) {
       this.setStatus(`"${rom.name}" hazır${this.fpsNote()}.`, 'ok');

@@ -86,6 +86,7 @@ export class LibretroWasmCore implements EmulatorCore {
   private nostalgist: Nostalgist | null = null;
   private abortController: AbortController | null = null;
   private destroyed = false;
+  private virtualPadsActive = false;
   private emscriptenModule: any = null;
   private emscriptenBrowser: any = null;
   private emscriptenAL: any = null;
@@ -148,13 +149,32 @@ export class LibretroWasmCore implements EmulatorCore {
     if (LibretroWasmCore.virtualPadsInstalled) return;
     LibretroWasmCore.virtualPadsInstalled = true;
 
+    // Guard GamepadEvent constructor so Nostalgist/Emscripten never crashes if passed a virtual Gamepad object
+    try {
+      const NativeGamepadEvent = (globalThis as any).GamepadEvent;
+      if (typeof NativeGamepadEvent === 'function' && !(NativeGamepadEvent as any).__mrtWrapped) {
+        const SafeGamepadEvent = function (type: string, init?: any) {
+          try {
+            return new NativeGamepadEvent(type, init);
+          } catch {
+            const ev = new Event(type) as any;
+            Object.defineProperty(ev, 'gamepad', { value: init?.gamepad ?? null, enumerable: true });
+            return ev;
+          }
+        } as any;
+        SafeGamepadEvent.prototype = NativeGamepadEvent.prototype;
+        SafeGamepadEvent.__mrtWrapped = true;
+        (globalThis as any).GamepadEvent = SafeGamepadEvent;
+      }
+    } catch {}
+
     try {
       Object.defineProperty(navigator, 'getGamepads', {
         configurable: true,
         writable: true,
         value: () => {
           const inst = LibretroWasmCore.activeInstance;
-          if (!inst) return nativeGetGamepads();
+          if (!inst || !inst.virtualPadsActive) return nativeGetGamepads();
           const ts = inst.getDeterministicTimestampMs();
           return [
             createVirtualGamepad(0, inst.p1Mask, ts),
@@ -189,6 +209,7 @@ export class LibretroWasmCore implements EmulatorCore {
     this.abortController?.abort();
     this.abortController = new AbortController();
     this.destroyed = false;
+    this.virtualPadsActive = false;
 
     const romFile = new File([rom.data as unknown as BlobPart], rom.name, {
       type: 'application/octet-stream',
@@ -277,6 +298,8 @@ export class LibretroWasmCore implements EmulatorCore {
     // Detect if direct C-level retro_serialize / retro_unserialize exports exist for fast sync rollback
     this.probeDirectSerializeExports();
 
+    // Enable virtual gamepads AFTER Nostalgist.launch() + postRun() succeeded cleanly
+    this.virtualPadsActive = true;
     this.dispatchVirtualGamepadConnect(0);
     this.dispatchVirtualGamepadConnect(1);
 
@@ -466,6 +489,7 @@ export class LibretroWasmCore implements EmulatorCore {
 
   public destroy(): void {
     this.destroyed = true;
+    this.virtualPadsActive = false;
     try {
       this.abortController?.abort();
     } catch {}
