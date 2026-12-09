@@ -1,3 +1,4 @@
+import { markUiAudioContext } from './audio-tracker';
 import { nativeGetGamepads } from './cores/libretro-wasm-core';
 import type { CustomServerGameItem } from './cores/nes-archive';
 import type { AppLang } from './i18n';
@@ -76,6 +77,7 @@ export class BigPictureController {
 
   private prevPadButtons = new Set<number>();
   private lastStickMoveMs = 0;
+  private lastLaunchAt = 0;
   private padStyle: 'kb' | 'xbox' | 'ps' = 'kb';
 
   constructor(bridge: BigPictureHostBridge) {
@@ -166,19 +168,15 @@ export class BigPictureController {
     });
 
     // Hero primary action buttons
-    this.el('bp-hero-play')?.addEventListener('click', () => {
+    this.el('bp-hero-play')?.addEventListener('click', (e) => {
+      (e.currentTarget as HTMLElement | null)?.blur?.();
       const entry = this.visibleEntries[this.focusedIndex];
-      if (entry) {
-        this.playSfx('select');
-        entry.action();
-      }
+      if (entry) this.triggerEntry(entry, false);
     });
-    this.el('bp-hero-host')?.addEventListener('click', () => {
+    this.el('bp-hero-host')?.addEventListener('click', (e) => {
+      (e.currentTarget as HTMLElement | null)?.blur?.();
       const entry = this.visibleEntries[this.focusedIndex];
-      if (entry?.hostAction) {
-        this.playSfx('select');
-        entry.hostAction();
-      }
+      if (entry?.hostAction) this.triggerEntry(entry, true);
     });
 
     // In-Game Quick Overlay Controls
@@ -322,17 +320,15 @@ export class BigPictureController {
         this.cycleTab(-1);
       } else if (e.code === 'Enter' || e.code === 'Space') {
         e.preventDefault();
+        e.stopPropagation();
+        (document.activeElement as HTMLElement | null)?.blur?.();
         const entry = this.visibleEntries[this.focusedIndex];
-        if (entry) {
-          this.playSfx('select');
-          entry.action();
-        }
+        if (entry) this.triggerEntry(entry, false);
       } else if (e.code === 'KeyX') {
         const entry = this.visibleEntries[this.focusedIndex];
         if (entry?.hostAction) {
           e.preventDefault();
-          this.playSfx('select');
-          entry.hostAction();
+          this.triggerEntry(entry, true);
         }
       } else if (e.code === 'Escape' || e.code === 'Backspace') {
         e.preventDefault();
@@ -340,6 +336,29 @@ export class BigPictureController {
         this.exit();
       }
     });
+
+    // Prevent Space/Enter keyup on focused buttons from firing a second synthetic click in Big Picture
+    window.addEventListener('keyup', (e) => {
+      if (!this.active || this.bridge.isPlayingView() || this.inGameOverlayOpen) return;
+      if (document.querySelector('dialog[open]')) return;
+      if (e.code === 'Space' || e.code === 'Enter') {
+        e.preventDefault();
+      }
+    });
+  }
+
+  private triggerEntry(entry: BpEntry, asHost: boolean): void {
+    const now = performance.now();
+    // Guard against double-click / Space+click / gamepad bounce firing two concurrent game boots
+    if ((entry.kind === 'local' || entry.kind === 'server' || entry.kind === 'room') && now - this.lastLaunchAt < 650) {
+      return;
+    }
+    if (entry.kind === 'local' || entry.kind === 'server' || entry.kind === 'room') {
+      this.lastLaunchAt = now;
+    }
+    this.playSfx('select');
+    if (asHost && entry.hostAction) entry.hostAction();
+    else entry.action();
   }
 
   public toggle(): void {
@@ -775,10 +794,10 @@ export class BigPictureController {
         }
       });
       card.addEventListener('click', () => {
+        card.blur();
         this.focusedIndex = idx;
         this.syncFocusVisuals(false);
-        this.playSfx('select');
-        entry.action();
+        this.triggerEntry(entry, false);
       });
       shelf.appendChild(card);
     });
@@ -979,17 +998,11 @@ export class BigPictureController {
             if (justPressed(4)) this.cycleTab(-1);
             if (justPressed(0)) {
               const entry = this.visibleEntries[this.focusedIndex];
-              if (entry) {
-                this.playSfx('select');
-                entry.action();
-              }
+              if (entry) this.triggerEntry(entry, false);
             }
             if (justPressed(2)) {
               const entry = this.visibleEntries[this.focusedIndex];
-              if (entry?.hostAction) {
-                this.playSfx('select');
-                entry.hostAction();
-              }
+              if (entry?.hostAction) this.triggerEntry(entry, true);
             }
             if (justPressed(1)) {
               this.playSfx('back');
@@ -1035,6 +1048,7 @@ export class BigPictureController {
       if (!this.sfxCtx || this.sfxCtx.state === 'closed') {
         const Ctx = window.AudioContext || (window as any).webkitAudioContext;
         this.sfxCtx = new Ctx();
+        markUiAudioContext(this.sfxCtx);
       }
       if (this.sfxCtx.state === 'suspended') void this.sfxCtx.resume();
       return this.sfxCtx;

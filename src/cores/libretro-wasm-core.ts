@@ -1,4 +1,5 @@
 import { Nostalgist } from 'nostalgist';
+import { trackedAudioContexts } from '../audio-tracker';
 import { detectGameTiming, GameTiming } from './game-timing';
 import { computeFnv1a } from './hash';
 import { EmulatorCore, MouseFrameState, RETRO_BUTTON, RomInfo } from '../types';
@@ -83,9 +84,13 @@ export class LibretroWasmCore implements EmulatorCore {
 
   private canvas: HTMLCanvasElement | null = null;
   private nostalgist: Nostalgist | null = null;
+  private abortController: AbortController | null = null;
+  private destroyed = false;
   private emscriptenModule: any = null;
   private emscriptenBrowser: any = null;
   private emscriptenAL: any = null;
+  private emscriptenRA: any = null;
+  private ownedAudioContexts = new Set<AudioContext>();
   private usingManualMainLoop = false;
   private soloNativeLoop = true;
   private p1Mask = 0;
@@ -181,6 +186,9 @@ export class LibretroWasmCore implements EmulatorCore {
       this.nostalgist.exit({ removeCanvas: false });
       this.nostalgist = null;
     }
+    this.abortController?.abort();
+    this.abortController = new AbortController();
+    this.destroyed = false;
 
     const romFile = new File([rom.data as unknown as BlobPart], rom.name, {
       type: 'application/octet-stream',
@@ -198,6 +206,7 @@ export class LibretroWasmCore implements EmulatorCore {
       element: this.canvas,
       core: coreName,
       rom: romFile,
+      signal: this.abortController.signal,
       retroarchConfig: {
         input_max_users: 2,
         input_player1_joypad_index: 0,
@@ -219,11 +228,32 @@ export class LibretroWasmCore implements EmulatorCore {
       launchOpts.resolveCoreWasm = (c: string) => `${this.coreBaseUrl}/${c}_libretro.wasm`;
     }
 
-    this.nostalgist = await Nostalgist.launch(launchOpts);
+    const beforeCtxs = new Set(trackedAudioContexts);
+    const launched = await Nostalgist.launch(launchOpts);
+    for (const ctx of trackedAudioContexts) {
+      if (!beforeCtxs.has(ctx) && !(ctx as any).__mrtUiSfx) {
+        this.ownedAudioContexts.add(ctx);
+      }
+    }
+
+    // If destroy() was called while Nostalgist WASM was still booting, tear it down immediately!
+    if (this.destroyed || this.abortController.signal.aborted) {
+      this.nostalgist = launched;
+      const emsEarly = (launched as any).getEmscripten?.() ?? null;
+      this.emscriptenModule = emsEarly?.Module ?? launched.getEmscriptenModule?.() ?? null;
+      this.emscriptenBrowser = emsEarly?.Browser ?? this.emscriptenModule?.Browser ?? null;
+      this.emscriptenAL = emsEarly?.AL ?? null;
+      this.emscriptenRA = emsEarly?.RA ?? this.emscriptenModule?.RA ?? null;
+      this.destroy();
+      return;
+    }
+
+    this.nostalgist = launched;
     const ems = (this.nostalgist as any).getEmscripten?.() ?? null;
     this.emscriptenModule = ems?.Module ?? this.nostalgist.getEmscriptenModule();
     this.emscriptenBrowser = ems?.Browser ?? this.emscriptenModule?.Browser ?? null;
     this.emscriptenAL = ems?.AL ?? null;
+    this.emscriptenRA = ems?.RA ?? this.emscriptenModule?.RA ?? null;
 
     // In solo mode, let RetroArch run its own native 60fps audio-synced rAF loop (zero double-step / zero echo).
     // In online lockstep mode, pause Emscripten's autonomous loop ONLY if Browser.mainLoop.runIter is genuinely available.
@@ -272,6 +302,13 @@ export class LibretroWasmCore implements EmulatorCore {
       const audioCtx = this.emscriptenAL?.currentCtx?.audioCtx;
       if (audioCtx && audioCtx.state === 'suspended') {
         void audioCtx.resume();
+      }
+      const raCtx = this.emscriptenRA?.context;
+      if (raCtx && raCtx.state === 'suspended') {
+        void raCtx.resume();
+      }
+      for (const ctx of this.ownedAudioContexts) {
+        if (ctx.state === 'suspended') void ctx.resume().catch(() => {});
       }
     } catch {}
   }
@@ -428,8 +465,17 @@ export class LibretroWasmCore implements EmulatorCore {
   }
 
   public destroy(): void {
-    // 1. Immediately halt Emscripten's mainLoop so no further frames can run
+    this.destroyed = true;
     try {
+      this.abortController?.abort();
+    } catch {}
+    this.abortController = null;
+
+    // 1. Immediately halt Emscripten's mainLoop so no further frames or audio samples can be generated
+    try {
+      if (typeof this.emscriptenModule?.pauseMainLoop === 'function') {
+        this.emscriptenModule.pauseMainLoop();
+      }
       const ml = this.emscriptenBrowser?.mainLoop;
       if (ml) {
         if (typeof ml.pause === 'function') ml.pause();
@@ -438,17 +484,30 @@ export class LibretroWasmCore implements EmulatorCore {
     } catch {}
     this.usingManualMainLoop = false;
 
-    // 2. Immediately silence and close OpenAL WebAudio context to prevent ghost/double audio
+    // 2. Immediately silence and close ALL RetroArch audio contexts (rwebaudio RA.context, OpenAL AL, SDL2, owned)
+    const killCtx = (ctx: any) => {
+      if (!ctx) return;
+      try {
+        if (ctx.state !== 'closed') {
+          void ctx.suspend?.().catch?.(() => {});
+          void ctx.close?.().catch?.(() => {});
+        }
+      } catch {}
+    };
     try {
       const alCtx = this.emscriptenAL?.currentCtx;
-      if (alCtx?.gain?.gain) {
-        alCtx.gain.gain.value = 0;
+      if (alCtx?.gain?.gain) alCtx.gain.gain.value = 0;
+      killCtx(alCtx?.audioCtx);
+      killCtx(this.emscriptenRA?.context);
+      killCtx(this.emscriptenModule?.RA?.context);
+      killCtx(this.emscriptenModule?.SDL2?.audioContext);
+      for (const ctx of this.ownedAudioContexts) {
+        killCtx(ctx);
       }
-      if (alCtx?.audioCtx && alCtx.audioCtx.state !== 'closed') {
-        void alCtx.audioCtx.close();
-      }
+      this.ownedAudioContexts.clear();
     } catch {}
     this.emscriptenAL = null;
+    this.emscriptenRA = null;
     this.emscriptenBrowser = null;
 
     if (this.emscriptenModule && this.serializePtr && typeof this.emscriptenModule._free === 'function') {

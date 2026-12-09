@@ -60,6 +60,13 @@ import {
 } from './network/webrtc-transport';
 import { createNanoidRoomCode, LobbyRoomItem, NanoidRoomSignaler } from './network/room-signaling';
 import { NetplayEngine } from './netplay/netplay-engine';
+import {
+  closeAllGameAudioContexts,
+  getTrackedAudioSinkId,
+  markUiAudioContext,
+  setTrackedAudioSinkId,
+  trackedAudioContexts,
+} from './audio-tracker';
 import { BigPictureController } from './big-picture';
 import {
   AppHotkeys,
@@ -72,32 +79,6 @@ import {
 } from './settings';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string): T => document.getElementById(id) as T;
-
-// Global AudioContext tracker so switching Audio Output Device routes NES/SNES/GBA/PS1/Flash audio live!
-const trackedAudioContexts = new Set<AudioContext>();
-let activeAudioSinkId = '';
-
-(function installAudioContextSinkProxy() {
-  if (typeof window === 'undefined' || typeof window.AudioContext !== 'function') return;
-  const NativeAudioContext = window.AudioContext;
-  class TrackedAudioContext extends NativeAudioContext {
-    constructor(options?: AudioContextOptions) {
-      super(options);
-      trackedAudioContexts.add(this);
-      if (activeAudioSinkId && typeof (this as any).setSinkId === 'function') {
-        try {
-          void (this as any).setSinkId(activeAudioSinkId);
-        } catch {}
-      }
-      const origClose = this.close.bind(this);
-      this.close = () => {
-        trackedAudioContexts.delete(this);
-        return origClose();
-      };
-    }
-  }
-  (window as any).AudioContext = TrackedAudioContext;
-})();
 
 const BUTTONS: { label: string; i18nKey?: string; short: string; bit: number }[] = [
   { label: 'Yukarı', i18nKey: 'btnUp', short: '↑', bit: RETRO_BUTTON.UP },
@@ -204,8 +185,12 @@ class Mrtcade {
 
   private currentRom: RomInfo | null = null;
   private core: EmulatorCore | null = null;
+  private pendingCore: EmulatorCore | null = null;
   private engine: NetplayEngine | null = null;
   private romLoadSeq = 0;
+  private launchSeq = 0;
+  private lastLaunchKey = '';
+  private lastLaunchAt = 0;
   private input = new InputManager();
   private transport: WebRtcP2PTransport;
   private roomSignaler = new NanoidRoomSignaler();
@@ -1123,12 +1108,28 @@ class Mrtcade {
     return this.settings.muted ? 0 : this.settings.volume / 100;
   }
 
+  private beginExclusiveLaunch(key: string): number | null {
+    const now = performance.now();
+    // Ignore rapid duplicate triggers (double-click, Enter+click, Space keyup, gamepad bounce)
+    if (key && key === this.lastLaunchKey && now - this.lastLaunchAt < 1500) {
+      return null;
+    }
+    this.lastLaunchKey = key;
+    this.lastLaunchAt = now;
+    return ++this.launchSeq;
+  }
+
   private async loadRom(rom: RomInfo, connected: boolean, seedInit?: SeedInitPayload): Promise<void> {
     const loadSeq = ++this.romLoadSeq;
     this.engine?.stop();
     this.engine = null;
+    if (this.pendingCore) {
+      try { this.pendingCore.destroy(); } catch {}
+      this.pendingCore = null;
+    }
     this.core?.destroy();
     this.core = null;
+    closeAllGameAudioContexts();
     this.resetStageCanvas();
 
     this.currentRom = rom;
@@ -1150,30 +1151,36 @@ class Mrtcade {
           volume: this.effectiveVolume(),
           soloNativeLoop: !connected,
         });
+        this.pendingCore = libCore;
         try {
           await libCore.init(this.canvas);
           if (loadSeq !== this.romLoadSeq) {
             libCore.destroy();
+            if (this.pendingCore === libCore) this.pendingCore = null;
             return;
           }
           await libCore.loadRom(rom);
           if (loadSeq !== this.romLoadSeq) {
             libCore.destroy();
+            if (this.pendingCore === libCore) this.pendingCore = null;
             return;
           }
           nextCore = libCore;
         } catch (err) {
           libCore.destroy();
+          if (this.pendingCore === libCore) this.pendingCore = null;
           if (loadSeq !== this.romLoadSeq) return;
           console.warn('Libretro FCEUmm yüklenemedi, JSNES yedeğine geçiliyor:', err);
           const jsCore = new NesEmulatorCore({
             bufferSize: AUDIO_BUFFER_SIZES[this.settings.audioLatency],
             volume: this.effectiveVolume(),
           });
+          this.pendingCore = jsCore;
           await jsCore.init(this.canvas);
           await jsCore.loadRom(rom);
           if (loadSeq !== this.romLoadSeq) {
             jsCore.destroy();
+            if (this.pendingCore === jsCore) this.pendingCore = null;
             return;
           }
           nextCore = jsCore;
@@ -1183,10 +1190,12 @@ class Mrtcade {
           bufferSize: AUDIO_BUFFER_SIZES[this.settings.audioLatency],
           volume: this.effectiveVolume(),
         });
+        this.pendingCore = jsCore;
         await jsCore.init(this.canvas);
         await jsCore.loadRom(rom);
         if (loadSeq !== this.romLoadSeq) {
           jsCore.destroy();
+          if (this.pendingCore === jsCore) this.pendingCore = null;
           return;
         }
         nextCore = jsCore;
@@ -1197,20 +1206,24 @@ class Mrtcade {
         volume: this.effectiveVolume(),
         soloNativeLoop: !connected,
       });
+      this.pendingCore = libCore;
       try {
         await libCore.init(this.canvas);
         if (loadSeq !== this.romLoadSeq) {
           libCore.destroy();
+          if (this.pendingCore === libCore) this.pendingCore = null;
           return;
         }
         await libCore.loadRom(rom);
         if (loadSeq !== this.romLoadSeq) {
           libCore.destroy();
+          if (this.pendingCore === libCore) this.pendingCore = null;
           return;
         }
         nextCore = libCore;
       } catch (err: any) {
         libCore.destroy();
+        if (this.pendingCore === libCore) this.pendingCore = null;
         if (loadSeq !== this.romLoadSeq) return;
         this.setStatus(`${rom.consoleType.toUpperCase()} oyunu açılamadı: ${err?.message ?? err}`, 'err');
         return;
@@ -1235,6 +1248,7 @@ class Mrtcade {
           }
         },
       });
+      this.pendingCore = webCore;
       if (seedInit) {
         webCore.initDeterministicSeed(seedInit.masterSeed, seedInit.baseTimestampMs);
       }
@@ -1242,26 +1256,31 @@ class Mrtcade {
       await webCore.loadRom(rom);
       if (loadSeq !== this.romLoadSeq) {
         webCore.destroy();
+        if (this.pendingCore === webCore) this.pendingCore = null;
         return;
       }
       webCore.setPointerLockEnabled(this.settings.pointerLock);
       nextCore = webCore;
     } else {
       const ps1Core = new Ps1LibretroCore(this.effectiveVolume(), '', !connected);
+      this.pendingCore = ps1Core;
       try {
         await ps1Core.init(this.canvas);
         if (loadSeq !== this.romLoadSeq) {
           ps1Core.destroy();
+          if (this.pendingCore === ps1Core) this.pendingCore = null;
           return;
         }
         await ps1Core.loadRom(rom);
         if (loadSeq !== this.romLoadSeq) {
           ps1Core.destroy();
+          if (this.pendingCore === ps1Core) this.pendingCore = null;
           return;
         }
         nextCore = ps1Core;
       } catch (err: any) {
         ps1Core.destroy();
+        if (this.pendingCore === ps1Core) this.pendingCore = null;
         if (loadSeq !== this.romLoadSeq) return;
         this.setStatus(`PlayStation oyunu açılamadı: ${err?.message ?? err}`, 'err');
         return;
@@ -1270,8 +1289,10 @@ class Mrtcade {
 
     if (!nextCore || loadSeq !== this.romLoadSeq) {
       nextCore?.destroy();
+      if (this.pendingCore === nextCore) this.pendingCore = null;
       return;
     }
+    this.pendingCore = null;
     this.core = nextCore;
 
     const isWebLike = rom.consoleType === 'flash' || rom.consoleType === 'web';
@@ -2507,10 +2528,13 @@ class Mrtcade {
     card: HTMLButtonElement,
     thumb: HTMLDivElement
   ): Promise<void> {
+    const launchTok = this.beginExclusiveLaunch(`nes-arch:${item.id}`);
+    if (launchTok === null) return;
     const statusEl = $('flib-status');
 
     if (item.cachedHash) {
       const cached = await romCache.get(item.cachedHash);
+      if (launchTok !== this.launchSeq) return;
       if (cached) {
         this.flashLibDialog.close();
         this.roomSignaler.updateActiveGame(cached.name, cached.consoleType);
@@ -2533,6 +2557,11 @@ class Mrtcade {
         txtEl.textContent = `İndiriliyor %${pct}`;
         fillEl.style.width = `${Math.max(10, pct)}%`;
       });
+      if (launchTok !== this.launchSeq) {
+        prog.remove();
+        card.classList.remove('loading');
+        return;
+      }
 
       txtEl.textContent = 'Hazırlanıyor…';
       const sha256 = await computeSha256Hex(romBytes);
@@ -2641,11 +2670,14 @@ class Mrtcade {
     card: HTMLButtonElement,
     thumb: HTMLDivElement
   ): Promise<void> {
+    const launchTok = this.beginExclusiveLaunch(`flash-arch:${item.id}`);
+    if (launchTok === null) return;
     const statusEl = $('flib-status');
 
     // Fast path: load straight from local IndexedDB cache
     if (item.cachedHash) {
       const cached = await romCache.get(item.cachedHash);
+      if (launchTok !== this.launchSeq) return;
       if (cached) {
         this.flashLibDialog.close();
         this.roomSignaler.updateActiveGame(cached.name, cached.consoleType);
@@ -2665,6 +2697,11 @@ class Mrtcade {
     try {
       statusEl.textContent = `"${item.title}" için SWF dosyası aranıyor…`;
       const { fileName, size } = await resolvePrimarySwfFile(item.id);
+      if (launchTok !== this.launchSeq) {
+        prog.remove();
+        card.classList.remove('loading');
+        return;
+      }
 
       txtEl.textContent = 'İndiriliyor %0';
       statusEl.textContent = `"${item.title}" indiriliyor (${(size / 1024).toFixed(0)} KB)…`;
@@ -2673,6 +2710,11 @@ class Mrtcade {
         txtEl.textContent = `İndiriliyor %${pct}`;
         fillEl.style.width = `${Math.max(8, pct)}%`;
       });
+      if (launchTok !== this.launchSeq) {
+        prog.remove();
+        card.classList.remove('loading');
+        return;
+      }
 
       txtEl.textContent = 'Hazırlanıyor…';
       const sha256 = await computeSha256Hex(swfBytes);
@@ -3048,6 +3090,7 @@ class Mrtcade {
   private playTestTone(): void {
     const vol = this.effectiveVolume();
     const ctx = new AudioContext();
+    markUiAudioContext(ctx);
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.type = 'square';
@@ -3675,8 +3718,8 @@ class Mrtcade {
   // =====================================================================
 
   private bindAudioOutputDevices(): void {
-    activeAudioSinkId = this.settings.audioOutputId || '';
-    void this.applyAudioOutputDevice(activeAudioSinkId);
+    setTrackedAudioSinkId(this.settings.audioOutputId || '');
+    void this.applyAudioOutputDevice(getTrackedAudioSinkId());
     void this.populateAudioOutputSelect(false);
 
     $('btn-refresh-audio-out').addEventListener('click', () => void this.populateAudioOutputSelect(true));
@@ -3727,16 +3770,17 @@ class Mrtcade {
   }
 
   private async applyAudioOutputDevice(sinkId: string): Promise<void> {
-    activeAudioSinkId = sinkId || '';
+    const nextSink = sinkId || '';
+    setTrackedAudioSinkId(nextSink);
     try {
       if (typeof (this.remoteVideo as any).setSinkId === 'function') {
-        await (this.remoteVideo as any).setSinkId(activeAudioSinkId);
+        await (this.remoteVideo as any).setSinkId(nextSink);
       }
     } catch {}
     for (const ctx of Array.from(trackedAudioContexts)) {
       try {
         if (ctx.state !== 'closed' && typeof (ctx as any).setSinkId === 'function') {
-          await (ctx as any).setSinkId(activeAudioSinkId);
+          await (ctx as any).setSinkId(nextSink);
         }
       } catch {}
     }
@@ -4643,7 +4687,15 @@ class Mrtcade {
     }
     oldCanvas.replaceWith(fresh);
     this.canvas = fresh;
-    this.screen.querySelectorAll('.web-game-frame, .ghost-cursor').forEach((el) => el.remove());
+    this.screen.querySelectorAll('.web-game-frame').forEach((el) => {
+      try {
+        const ifr = el as HTMLIFrameElement;
+        ifr.srcdoc = '';
+        ifr.src = 'about:blank';
+      } catch {}
+      el.remove();
+    });
+    this.screen.querySelectorAll('.ghost-cursor').forEach((el) => el.remove());
   }
 
   /**
@@ -4651,8 +4703,11 @@ class Mrtcade {
    * remote stream, recording, or active P2P room when returning to the main menu.
    */
   private closeActiveGame(): void {
-    // Cancel any in-flight async ROM load or archive download boot
+    // Cancel any in-flight async downloads or core boots & clear dedup lock so user can immediately reopen
+    this.launchSeq++;
     this.romLoadSeq++;
+    this.lastLaunchKey = '';
+    this.lastLaunchAt = 0;
 
     // Stop active clip recording if running
     try {
@@ -4671,11 +4726,23 @@ class Mrtcade {
     }
     this.spectatorPcs.clear();
 
-    // Stop NetplayEngine loop and destroy active emulator core (audio + WASM/iframe)
+    // Stop NetplayEngine loop and destroy BOTH pending (in-flight) and active emulator cores
     this.engine?.stop();
     this.engine = null;
+    if (this.pendingCore) {
+      try { this.pendingCore.destroy(); } catch {}
+      this.pendingCore = null;
+    }
     this.core?.destroy();
     this.core = null;
+
+    // Force-close EVERY non-UI AudioContext (JSNES, RetroArch rwebaudio/AL/SDL2, Ruffle) immediately + delayed sweep
+    closeAllGameAudioContexts();
+    window.setTimeout(() => {
+      if (!this.core && !this.pendingCore && this.activeView === 'hub') {
+        closeAllGameAudioContexts();
+      }
+    }, 180);
 
     // Tear down any active online lobby / WebRTC P2P connection cleanly
     this.roomSignaler.destroy();
@@ -4714,6 +4781,7 @@ class Mrtcade {
       (this.activeView === 'play' ||
         Boolean(
           this.core ||
+            this.pendingCore ||
             this.engine ||
             this.currentRom ||
             this.connected ||
@@ -4783,11 +4851,12 @@ class Mrtcade {
         return;
       }
       if (this.cachedHubGames.length > 0) {
+        const tok = this.beginExclusiveLaunch(`hero:${this.cachedHubGames[0].hash}`);
+        if (tok === null) return;
         const rom = await romCache.get(this.cachedHubGames[0].hash);
-        if (rom) {
-          await this.selectAndSyncRom(rom);
-          return;
-        }
+        if (tok !== this.launchSeq || !rom) return;
+        await this.selectAndSyncRom(rom);
+        return;
       }
       if (this.customServerGames.length > 0) {
         await this.launchCustomServerGame(this.customServerGames[0]);
@@ -5235,8 +5304,11 @@ class Mrtcade {
       card.append(coverDiv, body);
       card.addEventListener('click', async () => {
         if (isLocal) {
+          const tok = this.beginExclusiveLaunch(`local:${entry.meta.hash}`);
+          if (tok === null) return;
           const rom = await romCache.get(entry.meta.hash);
-          if (rom) await this.selectAndSyncRom(rom);
+          if (tok !== this.launchSeq || !rom) return;
+          await this.selectAndSyncRom(rom);
         } else {
           await this.launchCustomServerGame(entry.item);
         }
@@ -5394,6 +5466,8 @@ class Mrtcade {
     card?: HTMLButtonElement,
     thumb?: HTMLDivElement
   ): Promise<void> {
+    const launchTok = this.beginExclusiveLaunch(`custom:${item.id}`);
+    if (launchTok === null) return;
     const statusEl = $('flib-status');
     let prog: HTMLDivElement | null = null;
     let txtEl: HTMLElement | null = null;
@@ -5415,7 +5489,17 @@ class Mrtcade {
         if (txtEl) txtEl.textContent = `İndiriliyor %${pct}`;
         if (fillEl) fillEl.style.width = `${Math.max(10, pct)}%`;
       });
+      if (launchTok !== this.launchSeq) {
+        prog?.remove();
+        card?.classList.remove('loading');
+        return;
+      }
       const sha256 = await computeSha256Hex(bytes);
+      if (launchTok !== this.launchSeq) {
+        prog?.remove();
+        card?.classList.remove('loading');
+        return;
+      }
       const rom: RomInfo = {
         name: item.fileName || `${item.title}.${item.consoleType}`,
         size: bytes.byteLength,
@@ -5510,9 +5594,12 @@ class Mrtcade {
     card: HTMLButtonElement,
     thumb: HTMLDivElement
   ): Promise<void> {
+    const launchTok = this.beginExclusiveLaunch(`ps1-arch:${item.id}`);
+    if (launchTok === null) return;
     const statusEl = $('flib-status');
     if (item.cachedHash) {
       const cached = await romCache.get(item.cachedHash);
+      if (launchTok !== this.launchSeq) return;
       if (cached) {
         this.flashLibDialog.close();
         this.roomSignaler.updateActiveGame(cached.name, cached.consoleType);
@@ -5532,6 +5619,11 @@ class Mrtcade {
     try {
       statusEl.textContent = `"${item.title}" için oynanabilir PS1 imajı aranıyor…`;
       const { fileName, size } = await resolvePlayablePs1File(item.id);
+      if (launchTok !== this.launchSeq) {
+        prog.remove();
+        card.classList.remove('loading');
+        return;
+      }
       const mb = (size / (1024 * 1024)).toFixed(1);
       txtEl.textContent = `İndiriliyor %0 (${mb} MB)`;
       statusEl.textContent = `"${item.title}" indiriliyor (${mb} MB)…`;
@@ -5540,6 +5632,11 @@ class Mrtcade {
         txtEl.textContent = `İndiriliyor %${pct}`;
         fillEl.style.width = `${Math.max(6, pct)}%`;
       });
+      if (launchTok !== this.launchSeq) {
+        prog.remove();
+        card.classList.remove('loading');
+        return;
+      }
 
       txtEl.textContent = 'Hazırlanıyor…';
       const sha256 = await computeSha256Hex(bytes);
@@ -5911,9 +6008,12 @@ class Mrtcade {
         await Promise.all([this.refreshHubLibrary(), this.refreshHubLobby()]);
       },
       launchLocalHash: async (hash, autoHost) => {
+        const tok = this.beginExclusiveLaunch(`local:${hash}`);
+        if (tok === null) return;
         const rom = await romCache.get(hash);
-        if (!rom) return;
+        if (tok !== this.launchSeq || !rom) return;
         await this.selectAndSyncRom(rom);
+        if (tok !== this.launchSeq) return;
         if (autoHost) {
           this.settings.cinemaFocus = false;
           this.applyDisplay();

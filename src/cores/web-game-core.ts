@@ -1521,6 +1521,17 @@ ${harness}
       this.swfUrl = null;
     }
     if (this.iframe) {
+      try {
+        const win = this.iframe.contentWindow as any;
+        const ruffle = win?.__mrtRufflePlayer;
+        if (ruffle) {
+          try { ruffle.volume = 0; } catch {}
+          try { ruffle.pause?.(); } catch {}
+          try { ruffle.remove?.(); } catch {}
+        }
+        this.iframe.srcdoc = '';
+        this.iframe.src = 'about:blank';
+      } catch {}
       this.iframe.remove();
       this.iframe = null;
     }
