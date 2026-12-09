@@ -11,7 +11,15 @@ server/
 # Built release binaries (rebuild via `npm run build` or attach to GitHub Releases)
 mrtcade.exe
 mrtcade.html
+mrtcade-android-beta.apk
 scripts/.mrtcade.old.exe
+
+# Android Gradle caches & local build outputs
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/capacitor-cordova-android-plugins/
 
 # Custom Ruffle upstream source clone & Rust build cache
 ruffle-custom/ruffle-src/

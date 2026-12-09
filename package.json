@@ -7,9 +7,15 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build && node scripts/build-standalone.mjs",
+    "build:web": "tsc && vite build",
+    "cap:sync": "npm run build:web && npx cap sync android",
+    "apk:icons": "node scripts/generate-android-icons.mjs",
     "preview": "vite preview"
   },
   "dependencies": {
+    "@capacitor/android": "^9.1.1",
+    "@capacitor/cli": "^9.1.1",
+    "@capacitor/core": "^9.1.1",
     "jsnes": "^1.2.1",
     "nanoid": "^3.3.7",
     "nostalgist": "^0.17.0"
@@ -19,4 +25,3 @@
     "vite": "^6.0.0"
   }
 }
-

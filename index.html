@@ -2,7 +2,9 @@
 <html lang="tr">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+    <meta name="theme-color" content="#121110" />
+    <meta name="mobile-web-app-capable" content="yes" />
     <title>mrtcade</title>
     <link
       rel="icon"
@@ -57,6 +59,10 @@
 
         <button id="btn-update-pill" class="update-pill hidden" type="button" data-i18n="updTopPill">
           ⬇ Güncelle
+        </button>
+
+        <button id="btn-mobile-search" class="btn btn-ghost icon-btn mobile-only" type="button" title="Ara">
+          <svg class="i" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7" /><path d="M20 20l-3.5-3.5" /></svg>
         </button>
 
         <button id="btn-profile-pill" class="profile-pill" type="button" data-i18n-title="profileTooltip">
@@ -169,13 +175,25 @@
         </div>
 
         <!-- Konsept B Right Column: Live Lobby & Open Rooms -->
-        <aside class="hub-lobby-col">
+        <aside id="hub-lobby-col" class="hub-lobby-col">
           <div class="hub-lobby-head">
             <div>
               <strong data-i18n="hubLiveRooms">Canlı Odalar</strong>
               <div id="hub-lobby-meta" class="hint" style="margin:2px 0 0;">Bağlanıyor…</div>
             </div>
             <button id="btn-hub-lobby-refresh" class="btn btn-sm btn-ghost" type="button" data-i18n="refreshBtn">yenile</button>
+          </div>
+          <!-- Mobile Quick Play Card (Screen 3: Relay/P2P + Join Code + Native Share) -->
+          <div class="mob-quick-net mobile-only">
+            <div class="mob-net-toggle">
+              <button id="mob-net-relay" class="active" type="button">Şifreli Köprü (IP Gizli)</button>
+              <button id="mob-net-direct" type="button">Doğrudan P2P</button>
+            </div>
+            <div class="mob-join-row">
+              <input id="mob-join-code" type="text" maxlength="24" placeholder="8 haneli oda kodu…" autocomplete="off" />
+              <button id="btn-mob-join" class="btn btn-accent btn-sm" type="button">Katıl</button>
+            </div>
+            <button id="btn-mob-share-host" class="btn btn-sm" style="width:100%;" type="button">Oda Kur &amp; Davet Linki Paylaş</button>
           </div>
           <div id="hub-lobby-list" class="hub-lobby-list"></div>
           <div class="hub-lobby-foot">
@@ -186,6 +204,27 @@
 
       <!-- Konsept A: Cinema Arcade Deck (Play View) -->
       <main id="view-play" class="stage">
+        <!-- Mobile Floating Top HUD Pill (Screen 2: Landscape / Portrait Play) -->
+        <div id="mobile-hud-pill" class="mobile-hud-pill mobile-only">
+          <button id="mob-hud-back" class="mob-hud-btn" type="button" title="Kütüphaneye dön">
+            <svg class="i" viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg>
+          </button>
+          <span id="mob-hud-ping" class="mob-hud-ping">● Solo</span>
+          <button id="mob-hud-rewind" class="mob-hud-btn" type="button" title="Geri Sar">⏪</button>
+          <button id="mob-hud-saves" class="mob-hud-btn" type="button" title="Kayıt Yuvaları">
+            <svg class="i" viewBox="0 0 24 24"><path d="M5 4h11l3 3v13H5z"/><path d="M8 4v5h7V4"/></svg>
+          </button>
+          <button id="mob-hud-chat" class="mob-hud-btn" type="button" title="Sohbet">
+            <svg class="i" viewBox="0 0 24 24"><path d="M4 5h16v11H8l-4 3z"/></svg>
+          </button>
+          <button id="mob-hud-pad" class="mob-hud-btn active" type="button" title="Dokunmatik Kolu Göster/Gizle">
+            <svg class="i" viewBox="0 0 24 24"><rect x="2" y="7" width="20" height="10" rx="4"/><path d="M6 12h4M8 10v4"/><circle cx="15.5" cy="11" r="1"/><circle cx="17.5" cy="13" r="1"/></svg>
+          </button>
+          <button id="mob-hud-drawer" class="mob-hud-btn" type="button" title="Oda &amp; Seçenekler">
+            <svg class="i" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+          </button>
+        </div>
+
         <div id="tv-frame" class="tv" data-bezel="none">
           <div id="screen" class="screen">
             <canvas id="emu-canvas" width="256" height="240"></canvas>
@@ -292,6 +331,39 @@
             <button class="vb l" data-bit="2" type="button">Y</button>
             <button class="vb r" data-bit="256" type="button">A</button>
             <button class="vb b" data-bit="1" type="button">B</button>
+          </div>
+        </div>
+        <!-- Ergonomic Multi-Touch Mobile Gamepad Overlay (Screen 2) -->
+        <div id="touch-gamepad" class="touch-gamepad hidden" aria-label="Touch Controller">
+          <div class="tg-left">
+            <div class="tg-shoulders">
+              <button class="tg-pill tg-shoulder" data-bit="4096" type="button">L2</button>
+              <button class="tg-pill tg-shoulder" data-bit="1024" type="button">L1</button>
+            </div>
+            <div id="tg-dpad" class="tg-dpad" role="group" aria-label="D-Pad">
+              <span class="tg-dpad-arm v"></span>
+              <span class="tg-dpad-arm h"></span>
+              <span class="tg-dpad-dir up" data-dir="up">▲</span>
+              <span class="tg-dpad-dir down" data-dir="down">▼</span>
+              <span class="tg-dpad-dir left" data-dir="left">◀</span>
+              <span class="tg-dpad-dir right" data-dir="right">▶</span>
+              <span class="tg-dpad-center"></span>
+            </div>
+            <button class="tg-pill tg-meta" data-bit="4" type="button">SELECT</button>
+          </div>
+
+          <div class="tg-right">
+            <div class="tg-shoulders">
+              <button class="tg-pill tg-shoulder" data-bit="8192" type="button">R2</button>
+              <button class="tg-pill tg-shoulder" data-bit="2048" type="button">R1</button>
+            </div>
+            <div class="tg-diamond">
+              <button class="tg-face top" data-bit="512" type="button">X</button>
+              <button class="tg-face left" data-bit="2" type="button">Y</button>
+              <button class="tg-face right" data-bit="256" type="button">A</button>
+              <button class="tg-face bottom" data-bit="1" type="button">B</button>
+            </div>
+            <button class="tg-pill tg-meta" data-bit="8" type="button">START</button>
           </div>
         </div>
       </main>
@@ -447,6 +519,26 @@
           <p class="note" data-i18n="controlsNote">Kol takman yeterli, otomatik tanınır. Tüm klavye ve kısayol tuşlarını Ayarlar → Klavye sekmesinden özelleştirebilirsin.</p>
         </section>
       </aside>
+
+      <!-- Mobile Floating Bottom Navigation Bar (Screen 1 & 3) -->
+      <nav id="mobile-bottom-nav" class="mobile-bottom-nav mobile-only" aria-label="Mobile Navigation">
+        <button id="mb-tab-hub" class="mb-tab active" type="button">
+          <svg class="i" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+          <span>Kütüphane</span>
+        </button>
+        <button id="mb-tab-lobby" class="mb-tab" type="button">
+          <svg class="i" viewBox="0 0 24 24"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+          <span id="mb-lobby-lbl">Lobi</span>
+        </button>
+        <button id="mb-tab-archives" class="mb-tab" type="button">
+          <svg class="i" viewBox="0 0 24 24"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5M2 12l10 5 10-5"/></svg>
+          <span>Arşivler</span>
+        </button>
+        <button id="mb-tab-profile" class="mb-tab" type="button">
+          <svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 20a8 8 0 0 1 16 0"/></svg>
+          <span>Profil</span>
+        </button>
+      </nav>
     </div>
 
     <!-- İlk Açılış Profil / Onboarding Modalı -->
@@ -592,6 +684,17 @@
               <label for="s-vpad" data-i18n="lblVpad">Ekran kolu</label>
               <input id="s-vpad" class="switch" type="checkbox" data-setting="showPad" />
               <span class="hint" data-i18n="hintVpad">Fareyle ya da dokunmatik ekranla oynamak için.</span>
+            </div>
+            <div class="field">
+              <label for="s-touch-opacity">Dokunmatik kol saydamlığı (Mobil)</label>
+              <div class="range-wrap">
+                <input id="s-touch-opacity" type="range" min="20" max="100" data-setting="touchOpacity" />
+                <output data-out="touchOpacity"></output>
+              </div>
+            </div>
+            <div class="field">
+              <label for="s-touch-haptics">Dokunmatik tuş titreşimi (Mobil)</label>
+              <input id="s-touch-haptics" class="switch" type="checkbox" data-setting="touchHaptics" />
             </div>
           </section>
 

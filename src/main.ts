@@ -337,6 +337,7 @@ class Mrtcade {
     this.bindSpectatorHostHooks();
     this.bindAudioOutputDevices();
     this.bindV24HubAndCinema();
+    this.bindMobileApkUi();
 
     this.populateThemeSelect();
     this.applyLanguage();
@@ -2771,6 +2772,11 @@ class Mrtcade {
     this.screen.style.setProperty('--ar-num', String(ar));
     $('readout').classList.toggle('hidden', !s.showStats);
     $('vpad').classList.toggle('hidden', !s.showPad);
+    const tg = document.getElementById('touch-gamepad');
+    if (tg) {
+      const op = Math.max(20, Math.min(100, Number(s.touchOpacity ?? 72))) / 100;
+      tg.style.setProperty('--touch-op', String(op));
+    }
   }
 
   private bindVirtualPad(): void {
@@ -2900,6 +2906,7 @@ class Mrtcade {
       brightness: `${s.brightness ?? 100}%`,
       contrast: `${s.contrast ?? 100}%`,
       saturation: `${s.saturation ?? 100}%`,
+      touchOpacity: `%${s.touchOpacity ?? 72}`,
       deadzone: `${isEn ? '' : '%'}${s.deadzone}${isEn ? '%' : ''}`,
       frameDelay: `${s.frameDelay} ${isEn ? 'f' : 'kare'} · ${Math.round(s.frameDelay * 16.67)} ms`,
     };
@@ -2935,6 +2942,8 @@ class Mrtcade {
       case 'contrast':
       case 'saturation':
       case 'cinemaFocus':
+      case 'touchOpacity':
+      case 'touchHaptics':
       case 'smoothing':
       case 'aspect':
       case 'showStats':
@@ -4534,6 +4543,12 @@ class Mrtcade {
     }
     set('ro-fps', String(stats.fps), stats.fps < 55 ? 'warn' : '');
     set('ro-frame', String(stats.currentFrame));
+    const mobPing = document.getElementById('mob-hud-ping');
+    if (mobPing) {
+      mobPing.textContent = stats.connected
+        ? `● ${stats.pingMs}ms · ${this.settings.bypassServerDirectP2P ? 'P2P' : 'Relay'}`
+        : `● Solo · ${stats.fps}fps`;
+    }
     set('ro-delay', `${stats.frameDelay}f`);
     set('ro-rollback', stats.rollbackCount > 0 ? `${stats.rollbackCount} · ${stats.lastRollbackDepth}f` : '0');
   }
@@ -4549,6 +4564,11 @@ class Mrtcade {
     shell.classList.toggle('view-play', view === 'play');
     $('rail-hub').classList.toggle('active', view === 'hub');
     $('rail-play').classList.toggle('active', view === 'play');
+    if (view === 'play' && document.body.classList.contains('is-mobile')) {
+      this.settings.cinemaFocus = true;
+      this.applyDisplay();
+    }
+    this.syncTouchGamepadVisibility();
     if (view === 'hub') {
       void this.refreshHubLibrary();
       void this.refreshHubLobby();
@@ -5050,6 +5070,11 @@ class Mrtcade {
       this.latestLobbyRooms = Array.isArray(data.rooms) ? data.rooms : [];
       this.latestLobbyOnline = Number(data.onlinePlayers ?? 0);
       metaEl.textContent = `${this.latestLobbyOnline} çevrimiçi · ${this.latestLobbyRooms.length} oda`;
+      const mobLobbyLbl = document.getElementById('mb-lobby-lbl');
+      if (mobLobbyLbl) {
+        mobLobbyLbl.textContent =
+          this.latestLobbyRooms.length > 0 ? `Lobi (${this.latestLobbyRooms.length})` : 'Lobi';
+      }
 
       listEl.innerHTML = '';
       if (this.latestLobbyRooms.length === 0) {
@@ -5416,6 +5441,247 @@ class Mrtcade {
       });
       list.appendChild(btn);
     }
+  }
+
+  // =====================================================================
+  // Android APK & Mobile Touch UX/UI Controller
+  // =====================================================================
+
+  private isMobileEnvironment(): boolean {
+    const isCap = Boolean((window as any).Capacitor?.isNativePlatform?.());
+    const isTouchUa = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+    const isNarrowTouch = window.matchMedia?.('(pointer: coarse)').matches && window.innerWidth <= 980;
+    return isCap || isTouchUa || isNarrowTouch;
+  }
+
+  private bindMobileApkUi(): void {
+    const syncMobileClass = () => {
+      const mob = this.isMobileEnvironment();
+      document.body.classList.toggle('is-mobile', mob);
+      if (mob && !document.body.classList.contains('mob-tab-lobby')) {
+        document.body.classList.add('mob-tab-hub');
+      }
+      if (mob) {
+        $('runtime-badge').textContent = (window as any).Capacitor?.isNativePlatform?.() ? 'APK' : 'MOBİL';
+      }
+      this.syncTouchGamepadVisibility();
+    };
+
+    syncMobileClass();
+    window.addEventListener('resize', syncMobileClass);
+    window.addEventListener('orientationchange', syncMobileClass);
+    window.addEventListener('gamepadconnected', () => this.syncTouchGamepadVisibility());
+    window.addEventListener('gamepaddisconnected', () => this.syncTouchGamepadVisibility());
+
+    const setMobTab = (tab: 'hub' | 'lobby') => {
+      this.setView('hub');
+      document.body.classList.toggle('mob-tab-hub', tab === 'hub');
+      document.body.classList.toggle('mob-tab-lobby', tab === 'lobby');
+      $('mb-tab-hub').classList.toggle('active', tab === 'hub');
+      $('mb-tab-lobby').classList.toggle('active', tab === 'lobby');
+      if (tab === 'lobby') void this.refreshHubLobby();
+    };
+
+    $('mb-tab-hub').addEventListener('click', () => setMobTab('hub'));
+    $('mb-tab-lobby').addEventListener('click', () => setMobTab('lobby'));
+    $('mb-tab-archives').addEventListener('click', () => this.openArchiveLibrary('custom'));
+    $('mb-tab-profile').addEventListener('click', () => this.openSettings('profile'));
+    $('btn-mobile-search').addEventListener('click', () => this.openCommandPalette());
+
+    // Mobile Screen 3 Quick Relay / Direct P2P + Code Join + Native Share
+    const syncMobNetToggle = () => {
+      $('mob-net-relay').classList.toggle('active', !this.settings.bypassServerDirectP2P);
+      $('mob-net-direct').classList.toggle('active', this.settings.bypassServerDirectP2P);
+    };
+    syncMobNetToggle();
+    $('mob-net-relay').addEventListener('click', () => {
+      this.settings.bypassServerDirectP2P = false;
+      saveSettings(this.settings);
+      syncMobNetToggle();
+      void this.applyNetworkMode(true);
+    });
+    $('mob-net-direct').addEventListener('click', () => {
+      this.settings.bypassServerDirectP2P = true;
+      saveSettings(this.settings);
+      syncMobNetToggle();
+      void this.applyNetworkMode(true);
+    });
+    $('btn-mob-join').addEventListener('click', () => {
+      const code = $<HTMLInputElement>('mob-join-code').value.trim();
+      if (!code) return;
+      this.setView('play');
+      this.settings.cinemaFocus = true;
+      this.applyDisplay();
+      this.setPanelMode('guest');
+      $<HTMLInputElement>('txt-guest-offer-input').value = code;
+      void this.joinWithCode();
+    });
+    $('btn-mob-share-host').addEventListener('click', async () => {
+      if (!this.currentRom && this.cachedHubGames.length > 0) {
+        const rom = await romCache.get(this.cachedHubGames[0].hash);
+        if (rom) await this.selectAndSyncRom(rom);
+      }
+      if (!this.currentRom) {
+        this.openArchiveLibrary('custom');
+        return;
+      }
+      this.setView('play');
+      this.settings.cinemaFocus = true;
+      this.applyDisplay();
+      this.setPanelMode('host');
+      void this.createOffer();
+      window.setTimeout(async () => {
+        const code = $<HTMLInputElement>('txt-host-offer').value.trim();
+        if (!code) return;
+        const url = `https://mrtcade.online/lobi?join=${encodeURIComponent(code)}`;
+        if (typeof navigator.share === 'function') {
+          try {
+            await navigator.share({ title: 'mrtcade Netplay Odası', text: `Oda kodu: ${code}`, url });
+            return;
+          } catch {}
+        }
+        await copyText(url);
+      }, 600);
+    });
+
+    // Screen 2 Mobile Floating Top HUD Pill
+    $('mob-hud-back').addEventListener('click', () => {
+      this.setView('hub');
+      setMobTab('hub');
+    });
+    const mobRewind = $('mob-hud-rewind');
+    mobRewind.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      this.engine?.setRewinding(true);
+      mobRewind.classList.add('active');
+    });
+    const stopMobRewind = () => {
+      this.engine?.setRewinding(false);
+      mobRewind.classList.remove('active');
+    };
+    mobRewind.addEventListener('pointerup', stopMobRewind);
+    mobRewind.addEventListener('pointercancel', stopMobRewind);
+    mobRewind.addEventListener('pointerleave', stopMobRewind);
+
+    $('mob-hud-saves').addEventListener('click', () => $('btn-save-slots').click());
+    $('mob-hud-chat').addEventListener('click', () => {
+      if (this.connected) this.toggleChatInput(!this.chatOpen);
+      else this.setStatus('Sohbet yalnızca arkadaşınla online maçtayken açılır.');
+    });
+    $('mob-hud-pad').addEventListener('click', () => {
+      const tg = $('touch-gamepad');
+      const nextHidden = !tg.classList.contains('hidden');
+      tg.classList.toggle('hidden', nextHidden);
+      $('mob-hud-pad').classList.toggle('active', !nextHidden);
+    });
+    $('mob-hud-drawer').addEventListener('click', () => {
+      this.settings.cinemaFocus = !this.settings.cinemaFocus;
+      this.applyDisplay();
+    });
+
+    // True Multi-Touch Ergonomic Gamepad Engine
+    const haptic = () => {
+      if (this.settings.touchHaptics && typeof navigator.vibrate === 'function') {
+        try { navigator.vibrate(10); } catch {}
+      }
+    };
+
+    const tgRoot = $('touch-gamepad');
+    tgRoot.querySelectorAll<HTMLButtonElement>('[data-bit]').forEach((btn) => {
+      const bit = Number(btn.dataset.bit || 0);
+      const activePointers = new Set<number>();
+      const press = (e: PointerEvent) => {
+        e.preventDefault();
+        try { btn.setPointerCapture(e.pointerId); } catch {}
+        if (activePointers.size === 0) haptic();
+        activePointers.add(e.pointerId);
+        btn.classList.add('pressed');
+        this.input.setVirtualButton(bit, true);
+      };
+      const release = (e: PointerEvent) => {
+        if (!activePointers.has(e.pointerId)) return;
+        activePointers.delete(e.pointerId);
+        if (activePointers.size === 0) {
+          btn.classList.remove('pressed');
+          this.input.setVirtualButton(bit, false);
+        }
+      };
+      btn.addEventListener('pointerdown', press);
+      btn.addEventListener('pointerup', release);
+      btn.addEventListener('pointercancel', release);
+      btn.addEventListener('lostpointercapture', release);
+    });
+
+    // 8-Way Smooth Sliding D-Pad
+    const dpad = $('tg-dpad');
+    let dpadPointer: number | null = null;
+    const dirEls = {
+      up: dpad.querySelector<HTMLElement>('[data-dir="up"]'),
+      down: dpad.querySelector<HTMLElement>('[data-dir="down"]'),
+      left: dpad.querySelector<HTMLElement>('[data-dir="left"]'),
+      right: dpad.querySelector<HTMLElement>('[data-dir="right"]'),
+    };
+    const applyDpadPoint = (clientX: number, clientY: number) => {
+      const r = dpad.getBoundingClientRect();
+      const dx = clientX - (r.left + r.width / 2);
+      const dy = clientY - (r.top + r.height / 2);
+      const dead = r.width * 0.12;
+      const dist = Math.hypot(dx, dy);
+      let up = false, down = false, left = false, right = false;
+      if (dist > dead) {
+        const ang = Math.atan2(dy, dx) * (180 / Math.PI);
+        if (ang > -157.5 && ang < -22.5) up = true;
+        if (ang > 22.5 && ang < 157.5) down = true;
+        if (ang > 112.5 || ang < -112.5) left = true;
+        if (ang > -67.5 && ang < 67.5) right = true;
+      }
+      this.input.setVirtualButton(RETRO_BUTTON.UP, up);
+      this.input.setVirtualButton(RETRO_BUTTON.DOWN, down);
+      this.input.setVirtualButton(RETRO_BUTTON.LEFT, left);
+      this.input.setVirtualButton(RETRO_BUTTON.RIGHT, right);
+      dirEls.up?.classList.toggle('pressed', up);
+      dirEls.down?.classList.toggle('pressed', down);
+      dirEls.left?.classList.toggle('pressed', left);
+      dirEls.right?.classList.toggle('pressed', right);
+    };
+    const clearDpad = () => {
+      dpadPointer = null;
+      this.input.setVirtualButton(RETRO_BUTTON.UP, false);
+      this.input.setVirtualButton(RETRO_BUTTON.DOWN, false);
+      this.input.setVirtualButton(RETRO_BUTTON.LEFT, false);
+      this.input.setVirtualButton(RETRO_BUTTON.RIGHT, false);
+      dirEls.up?.classList.remove('pressed');
+      dirEls.down?.classList.remove('pressed');
+      dirEls.left?.classList.remove('pressed');
+      dirEls.right?.classList.remove('pressed');
+    };
+    dpad.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      dpadPointer = e.pointerId;
+      try { dpad.setPointerCapture(e.pointerId); } catch {}
+      haptic();
+      applyDpadPoint(e.clientX, e.clientY);
+    });
+    dpad.addEventListener('pointermove', (e) => {
+      if (dpadPointer !== e.pointerId) return;
+      e.preventDefault();
+      applyDpadPoint(e.clientX, e.clientY);
+    });
+    dpad.addEventListener('pointerup', (e) => { if (dpadPointer === e.pointerId) clearDpad(); });
+    dpad.addEventListener('pointercancel', (e) => { if (dpadPointer === e.pointerId) clearDpad(); });
+    dpad.addEventListener('lostpointercapture', () => clearDpad());
+  }
+
+  private syncTouchGamepadVisibility(): void {
+    const tg = document.getElementById('touch-gamepad');
+    if (!tg) return;
+    const isMob = document.body.classList.contains('is-mobile');
+    const inPlay = this.activeView === 'play';
+    const hasPhysicalPad = this.input.getConnectedPads().length > 0;
+    const shouldShow = isMob && inPlay && !hasPhysicalPad;
+    tg.classList.toggle('hidden', !shouldShow);
+    const padHudBtn = document.getElementById('mob-hud-pad');
+    if (padHudBtn) padHudBtn.classList.toggle('active', shouldShow);
   }
 }
 

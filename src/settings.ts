@@ -57,6 +57,8 @@ export interface AppSettings {
   contrast: number; // 50-150
   saturation: number; // 0-200
   cinemaFocus: boolean;
+  touchOpacity: number; // 20-100 (%)
+  touchHaptics: boolean;
   smoothing: boolean;
   aspect: '4:3' | 'native' | 'stretch';
   showStats: boolean;
@@ -110,6 +112,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   contrast: 100,
   saturation: 100,
   cinemaFocus: false,
+  touchOpacity: 72,
+  touchHaptics: true,
   smoothing: false,
   aspect: '4:3',
   showStats: true,

@@ -3310,3 +3310,479 @@ dialog[open] {
     display: none;
   }
 }
+
+
+/* =====================================================================
+ * mrtcade Android (APK) & Mobile Touch UX/UI
+ * ===================================================================== */
+
+.mobile-only {
+  display: none !important;
+}
+
+/* Activate Mobile APK layout on touch phones/tablets OR Capacitor Android shell */
+body.is-mobile .mobile-only {
+  display: flex !important;
+}
+body.is-mobile .mob-quick-net.mobile-only {
+  display: flex !important;
+}
+
+body.is-mobile {
+  overscroll-behavior: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+body.is-mobile .shell,
+body.is-mobile .shell.view-hub,
+body.is-mobile .shell.view-play,
+body.is-mobile .shell.view-play.cinema-focus {
+  grid-template-columns: 1fr;
+  grid-template-rows: auto 1fr;
+  height: 100dvh;
+  overflow: hidden;
+}
+
+body.is-mobile .rail,
+body.is-mobile .cmd-trigger,
+body.is-mobile .bar .indicator,
+body.is-mobile .bar .fakeip-pill,
+body.is-mobile #btn-settings {
+  display: none !important;
+}
+
+body.is-mobile .bar {
+  padding: calc(8px + env(safe-area-inset-top, 0px)) 14px 8px;
+  gap: 8px;
+}
+
+/* Portrait Hub & Lobby Views */
+body.is-mobile .hub-view {
+  grid-column: 1;
+  grid-template-columns: 1fr;
+  padding: 12px 14px calc(86px + env(safe-area-inset-bottom, 0px));
+  gap: 14px;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+body.is-mobile.mob-tab-hub .hub-lobby-col {
+  display: none !important;
+}
+body.is-mobile.mob-tab-lobby .hub-main {
+  display: none !important;
+}
+body.is-mobile.mob-tab-lobby .hub-lobby-col {
+  display: flex !important;
+  position: static;
+  border: 0;
+  padding: 0;
+  background: transparent;
+}
+
+body.is-mobile .hub-pills {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  padding-bottom: 4px;
+  scrollbar-width: none;
+}
+body.is-mobile .hub-pills::-webkit-scrollbar { display: none; }
+body.is-mobile .hub-pill {
+  flex: none;
+  min-height: 36px;
+  padding: 6px 14px;
+}
+body.is-mobile .hub-tools-right {
+  width: 100%;
+}
+body.is-mobile .hub-search {
+  flex: 1;
+  min-height: 40px;
+}
+body.is-mobile .hub-hero {
+  grid-template-columns: 1fr;
+  padding: 16px;
+}
+body.is-mobile .hub-hero-art {
+  display: none;
+}
+body.is-mobile .hub-hero-actions .btn {
+  flex: 1;
+  min-height: 42px;
+}
+body.is-mobile .hub-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+body.is-mobile .hub-archive-strip {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+/* Mobile Quick Netplay Card (Screen 3) */
+.mob-quick-net {
+  flex-direction: column;
+  gap: 10px;
+  padding: 13px;
+  border-radius: 12px;
+  background: var(--panel);
+  border: 1px solid var(--line-2);
+}
+.mob-net-toggle {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 9px;
+  background: var(--ink);
+  border: 1px solid var(--line);
+}
+.mob-net-toggle button {
+  min-height: 36px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--mute);
+  font: 700 11.5px var(--mono);
+  cursor: pointer;
+}
+.mob-net-toggle button.active {
+  background: color-mix(in srgb, var(--phos) 18%, var(--panel-2));
+  color: var(--phos);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--phos) 55%, transparent);
+}
+.mob-join-row {
+  display: flex;
+  gap: 8px;
+}
+.mob-join-row input {
+  flex: 1;
+  min-height: 42px;
+  padding: 0 12px;
+  border-radius: 8px;
+  border: 1px solid var(--line-2);
+  background: var(--ink);
+  color: var(--paper);
+  font: 600 13px var(--mono);
+}
+.mob-join-row .btn {
+  min-height: 42px;
+  padding: 0 18px;
+}
+
+/* Floating Bottom Navigation Bar (Screen 1 & 3) */
+.mobile-bottom-nav {
+  position: fixed;
+  left: 12px;
+  right: 12px;
+  bottom: calc(10px + env(safe-area-inset-bottom, 0px));
+  z-index: 60;
+  display: grid !important;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 4px;
+  padding: 6px;
+  border-radius: 18px;
+  background: color-mix(in srgb, var(--panel) 94%, transparent);
+  backdrop-filter: blur(14px);
+  border: 1px solid var(--line-2);
+  box-shadow: 0 16px 36px -10px rgba(0, 0, 0, 0.72);
+}
+body.is-mobile .shell.view-play .mobile-bottom-nav {
+  display: none !important;
+}
+.mb-tab {
+  min-height: 48px;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--mute);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  font: 600 10.5px var(--sans);
+  cursor: pointer;
+  transition: color 0.14s ease, background-color 0.14s ease, transform 0.12s ease;
+}
+.mb-tab:active {
+  transform: scale(0.95);
+}
+.mb-tab.active {
+  color: var(--signal);
+  background: color-mix(in srgb, var(--signal) 14%, transparent);
+}
+
+/* Mobile Play Stage (Screen 2: Full-Bleed + Floating HUD + Ergonomic Multi-Touch Gamepad) */
+body.is-mobile .shell.view-play > .bar {
+  display: none !important;
+}
+body.is-mobile .shell.view-play {
+  grid-template-rows: 1fr;
+}
+body.is-mobile .shell.view-play > .stage {
+  position: relative;
+  grid-column: 1;
+  grid-row: 1;
+  padding: 0;
+  height: 100dvh;
+  width: 100vw;
+  justify-content: center;
+  background: #080807;
+  overflow: hidden;
+}
+body.is-mobile .shell.view-play .tv {
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  border: 0;
+  border-radius: 0;
+  padding: 0;
+  background: #080807;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+body.is-mobile .shell.view-play .screen {
+  max-height: 100dvh;
+  max-width: 100vw;
+  border-radius: 0;
+}
+body.is-mobile .shell.view-play .tv-foot,
+body.is-mobile .shell.view-play .readout,
+body.is-mobile .shell.view-play #vpad {
+  display: none !important;
+}
+
+/* Mobile Slide-Over Room Drawer during Play */
+body.is-mobile .shell.view-play > .side {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: min(340px, 88vw);
+  z-index: 90;
+  background: var(--panel);
+  border-left: 1px solid var(--line-2);
+  box-shadow: -20px 0 50px rgba(0, 0, 0, 0.75);
+  padding: calc(14px + env(safe-area-inset-top, 0px)) 16px calc(18px + env(safe-area-inset-bottom, 0px));
+}
+body.is-mobile .shell.view-play.cinema-focus > .side {
+  width: min(340px, 88vw);
+  transform: translateX(104%);
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* Top Floating Translucent HUD Pill (Screen 2) */
+.mobile-hud-pill {
+  position: fixed;
+  top: calc(8px + env(safe-area-inset-top, 0px));
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 75;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--panel) 84%, transparent);
+  backdrop-filter: blur(12px);
+  border: 1px solid var(--line-2);
+  box-shadow: 0 8px 24px -8px rgba(0, 0, 0, 0.75);
+}
+.mob-hud-ping {
+  padding: 0 8px;
+  font: 700 11px var(--mono);
+  color: var(--phos);
+  white-space: nowrap;
+}
+.mob-hud-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: 0;
+  background: transparent;
+  color: var(--paper);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  font-size: 13px;
+}
+.mob-hud-btn.active {
+  background: color-mix(in srgb, var(--signal) 22%, transparent);
+  color: var(--signal);
+}
+.mob-hud-btn:active {
+  transform: scale(0.92);
+}
+
+/* Ergonomic Multi-Touch Gamepad Overlay (Screen 2) */
+.touch-gamepad {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  pointer-events: none;
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  padding:
+    calc(54px + env(safe-area-inset-top, 0px))
+    calc(18px + env(safe-area-inset-right, 0px))
+    calc(18px + env(safe-area-inset-bottom, 0px))
+    calc(18px + env(safe-area-inset-left, 0px));
+  opacity: var(--touch-op, 0.72);
+  transition: opacity 0.2s ease;
+}
+
+.tg-left,
+.tg-right {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  pointer-events: none;
+}
+
+.tg-shoulders {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  pointer-events: none;
+}
+.tg-pill {
+  pointer-events: auto;
+  touch-action: none;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(24, 23, 21, 0.72);
+  backdrop-filter: blur(8px);
+  color: #ebe5d6;
+  font: 700 11.5px var(--mono);
+  letter-spacing: 0.06em;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: transform 0.06s ease, background-color 0.06s ease, border-color 0.06s ease;
+}
+.tg-shoulder {
+  width: 74px;
+  height: 36px;
+}
+.tg-meta {
+  width: 72px;
+  height: 30px;
+  font-size: 10px;
+}
+.tg-pill.pressed,
+.tg-face.pressed {
+  transform: scale(0.92);
+  background: var(--signal);
+  border-color: var(--signal);
+  color: var(--signal-ink);
+  box-shadow: 0 0 18px color-mix(in srgb, var(--signal) 60%, transparent);
+}
+
+/* Tactile 8-way Sliding D-Pad */
+.tg-dpad {
+  position: relative;
+  width: 146px;
+  height: 146px;
+  border-radius: 50%;
+  background: rgba(24, 23, 21, 0.42);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  backdrop-filter: blur(6px);
+  pointer-events: auto;
+  touch-action: none;
+}
+.tg-dpad-arm {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  background: rgba(34, 32, 28, 0.9);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 10px;
+  pointer-events: none;
+}
+.tg-dpad-arm.v { width: 46px; height: 124px; }
+.tg-dpad-arm.h { width: 124px; height: 46px; }
+.tg-dpad-center {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 24px;
+  height: 24px;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  background: rgba(18, 17, 16, 0.7);
+  pointer-events: none;
+}
+.tg-dpad-dir {
+  position: absolute;
+  font-size: 12px;
+  color: rgba(235, 229, 214, 0.65);
+  pointer-events: none;
+  transition: color 0.06s ease, transform 0.06s ease;
+}
+.tg-dpad-dir.up { top: 18px; left: 50%; transform: translateX(-50%); }
+.tg-dpad-dir.down { bottom: 18px; left: 50%; transform: translateX(-50%); }
+.tg-dpad-dir.left { left: 18px; top: 50%; transform: translateY(-50%); }
+.tg-dpad-dir.right { right: 18px; top: 50%; transform: translateY(-50%); }
+.tg-dpad-dir.pressed {
+  color: var(--signal);
+  text-shadow: 0 0 10px var(--signal);
+}
+
+/* Diamond Face Buttons (A/B/X/Y) */
+.tg-diamond {
+  position: relative;
+  width: 152px;
+  height: 152px;
+  pointer-events: none;
+}
+.tg-face {
+  position: absolute;
+  width: 54px;
+  height: 54px;
+  border-radius: 50%;
+  pointer-events: auto;
+  touch-action: none;
+  border: 1.5px solid color-mix(in srgb, var(--signal) 55%, rgba(255, 255, 255, 0.25));
+  background: rgba(24, 23, 21, 0.78);
+  backdrop-filter: blur(8px);
+  color: #ebe5d6;
+  font: 800 16px var(--mono);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: transform 0.06s ease, background-color 0.06s ease;
+}
+.tg-face.top { top: 0; left: 49px; }
+.tg-face.bottom { bottom: 0; left: 49px; }
+.tg-face.left { top: 49px; left: 0; }
+.tg-face.right { top: 49px; right: 0; }
+
+/* Portrait Play Layout: Top Game Screen + Bottom Touch Gamepad Deck */
+@media (orientation: portrait) {
+  body.is-mobile .shell.view-play > .stage {
+    justify-content: flex-start;
+    padding-top: calc(54px + env(safe-area-inset-top, 0px));
+  }
+  body.is-mobile .shell.view-play .tv {
+    height: auto;
+    justify-content: flex-start;
+  }
+  body.is-mobile .shell.view-play .screen {
+    width: 100vw;
+    max-height: 46dvh;
+  }
+  body.is-mobile .touch-gamepad {
+    top: auto;
+    height: 46dvh;
+    padding-top: 10px;
+  }
+}

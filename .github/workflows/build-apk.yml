@@ -1,0 +1,82 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'src/**'
+      - 'index.html'
+      - 'package.json'
+      - 'capacitor.config.ts'
+      - 'android/**'
+      - '.github/workflows/build-apk.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build web bundle
+        run: npm run build:web
+
+      - name: Sync Capacitor Android
+        run: npx cap sync android
+
+      - name: Accept Android SDK licenses
+        run: |
+          SDK_DIR="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          if [ -x "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" ]; then
+            yes | "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" --licenses || true
+          fi
+
+      - name: Build Debug APK
+        run: |
+          cd android
+          sed -i 's/\r$//' gradlew
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+          cp app/build/outputs/apk/debug/app-debug.apk ../mrtcade-android-beta.apk
+          ls -lh ../mrtcade-android-beta.apk
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mrtcade-android-beta-apk
+          path: mrtcade-android-beta.apk
+          if-no-files-found: error
+
+      - name: Publish Android Beta Pre-Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: android-beta
+          name: mrtcade Android Beta (Deneme APK)
+          prerelease: true
+          make_latest: false
+          body: |
+            ## mrtcade Android Beta (Deneme APK)
+            - **Ekran 1:** Dikey mobil Oyun Kütüphanesi (konsol filtreleri, öne çıkan kart, 2 sütun grid, yüzen alt navigasyon)
+            - **Ekran 2:** Yatay/Dikey tam ekran oyun sahnesi, çoklu dokunmatik ergonomik sanal gamepad (L1/L2/R1/R2 + 8 yönlü kaydırmalı D-Pad + A/B/X/Y + titreşim) ve Bluetooth/USB-C kol otomatik algılama
+            - **Ekran 3:** Canlı Lobi, şifreli Relay / Doğrudan P2P geçişi, 8 haneli oda koduyla katılma ve tek tıkla davet linki paylaşımı
+            - **Kurulum:** `mrtcade-android-beta.apk` dosyasını Android telefonuna indir → "Bilinmeyen kaynaklardan uygulama yüklemeye izin ver" → Yükle.
+          files: mrtcade-android-beta.apk

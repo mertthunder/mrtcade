@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">mrtcade</string>
+    <string name="title_activity_main">mrtcade</string>
+    <string name="package_name">online.mrtcade.app</string>
+    <string name="custom_url_scheme">online.mrtcade.app</string>
+</resources>
