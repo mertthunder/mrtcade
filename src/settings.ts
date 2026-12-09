@@ -51,6 +51,10 @@ export interface AppSettings {
   contrast: number; // 50-150
   saturation: number; // 0-200
   cinemaFocus: boolean;
+  bpBootAnim: boolean;
+  bpUiSfx: boolean;
+  bpAutoGamepad: boolean;
+  bpOverscan: number; // 0-8 (%)
   touchOpacity: number; // 20-100 (%)
   touchHaptics: boolean;
   smoothing: boolean;
@@ -106,6 +110,10 @@ export const DEFAULT_SETTINGS: AppSettings = {
   contrast: 100,
   saturation: 100,
   cinemaFocus: false,
+  bpBootAnim: true,
+  bpUiSfx: true,
+  bpAutoGamepad: false,
+  bpOverscan: 0,
   touchOpacity: 72,
   touchHaptics: true,
   smoothing: false,

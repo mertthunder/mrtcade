@@ -73,6 +73,11 @@
           <span id="top-nick-label">Oyuncu</span>
         </button>
 
+        <button id="btn-big-picture" class="btn btn-bp-trigger" type="button" title="Geniş Ekran Modu (TV / Gamepad · F10)">
+          <svg class="i" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="13" rx="2"/><path d="M8 21h8M12 17v4"/><path d="M7 10.5h3M8.5 9v3"/><circle cx="15.5" cy="10" r="0.9" fill="currentColor" stroke="none"/><circle cx="17.5" cy="11.5" r="0.9" fill="currentColor" stroke="none"/></svg>
+          <span>Geniş Ekran</span>
+        </button>
+
         <button id="btn-settings" class="btn" type="button">
           <svg class="i" viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h4M12 17h8" /><circle cx="16" cy="7" r="2" /><circle cx="10" cy="17" r="2" /></svg>
           <span data-i18n="settingsBtn">Ayarlar</span>
@@ -669,6 +674,25 @@
               <label for="s-touch-haptics">Dokunmatik tuş titreşimi (Mobil)</label>
               <input id="s-touch-haptics" class="switch" type="checkbox" data-setting="touchHaptics" />
             </div>
+            <div class="field">
+              <label for="s-bp-boot">Geniş Ekran açılış animasyonu</label>
+              <input id="s-bp-boot" class="switch" type="checkbox" data-setting="bpBootAnim" />
+            </div>
+            <div class="field">
+              <label for="s-bp-sfx">Geniş Ekran arayüz sesleri (SFX)</label>
+              <input id="s-bp-sfx" class="switch" type="checkbox" data-setting="bpUiSfx" />
+            </div>
+            <div class="field">
+              <label for="s-bp-autopad">Kol takılıysa Geniş Ekran ile başla</label>
+              <input id="s-bp-autopad" class="switch" type="checkbox" data-setting="bpAutoGamepad" />
+            </div>
+            <div class="field">
+              <label for="s-bp-overscan">Geniş Ekran TV kenar boşluğu (Overscan)</label>
+              <div class="range-wrap">
+                <input id="s-bp-overscan" type="range" min="0" max="8" step="1" data-setting="bpOverscan" />
+                <output data-out="bpOverscan"></output>
+              </div>
+            </div>
           </section>
 
           <!-- Ses -->
@@ -1026,6 +1050,133 @@
         <button id="btn-update-now" class="btn btn-accent btn-sm" type="button" data-i18n="updBtnNow">Şimdi güncelle</button>
         <button id="btn-update-later" class="btn btn-ghost btn-sm" type="button" data-i18n="updBtnLater">Sonra</button>
       </div>
+    </div>
+
+    <!-- Steam-Benzeri Geniş Ekran Modu (Big Picture / TV Arcade Mode) -->
+    <div id="bp-root" class="bp-root hidden" role="dialog" aria-label="Geniş Ekran Modu">
+      <div id="bp-backdrop" class="bp-backdrop"></div>
+      <div class="bp-vignette"></div>
+
+      <!-- Sinematik CRT + Logo Açılış Animasyonu -->
+      <div id="bp-boot" class="bp-boot hidden">
+        <div class="bp-boot-beam"></div>
+        <div class="bp-boot-emblem">
+          <svg class="bp-boot-svg" viewBox="0 0 24 24" aria-hidden="true">
+            <rect x="4" y="2.5" width="16" height="19" rx="2" />
+            <rect x="7.5" y="6" width="9" height="6" class="scr" />
+            <path d="M8 17.5h1.5M11.25 17.5h1.5M14.5 17.5H16" />
+          </svg>
+          <div class="bp-boot-word">mrt<b>cade</b></div>
+          <div class="bp-boot-sub">BIG PICTURE · TV ARCADE MODE</div>
+        </div>
+        <span class="bp-boot-skip">Geçmek için herhangi bir tuşa bas</span>
+      </div>
+
+      <div class="bp-shell">
+        <header class="bp-top">
+          <div class="bp-brand">
+            <svg class="logo-mark" viewBox="0 0 24 24" aria-hidden="true">
+              <rect x="4" y="2.5" width="16" height="19" rx="2" />
+              <rect x="7.5" y="6" width="9" height="6" class="fill" />
+              <path d="M8 17.5h1.5M11.25 17.5h1.5M14.5 17.5H16" />
+            </svg>
+            <span>mrt<b>cade</b></span>
+            <span class="bp-mode-tag">TV</span>
+          </div>
+
+          <nav class="bp-tabs" aria-label="Geniş Ekran Sekmeleri">
+            <button type="button" class="bp-tab active" data-bp-tab="home">Ana Sayfa</button>
+            <button type="button" class="bp-tab" data-bp-tab="library">Kütüphane</button>
+            <button type="button" class="bp-tab" data-bp-tab="lobby">Canlı Odalar</button>
+            <button type="button" class="bp-tab" data-bp-tab="archives">Arşivler</button>
+            <button type="button" class="bp-tab" data-bp-tab="settings">Ayarlar</button>
+          </nav>
+
+          <div class="bp-status">
+            <span id="bp-pad-label" class="bp-chip">Klavye + Fare</span>
+            <span id="bp-clock" class="bp-clock">16:45</span>
+            <div class="bp-prof">
+              <span id="bp-avatar" class="avatar-badge">A</span>
+              <span id="bp-nick">Oyuncu</span>
+            </div>
+            <button id="bp-btn-exit" class="bp-exit-btn" type="button" title="Masaüstüne Dön (Esc)">✕ Masaüstü</button>
+          </div>
+        </header>
+
+        <section class="bp-hero">
+          <div class="bp-hero-inner">
+            <span id="bp-hero-badge" class="bp-hero-badge">MRTCADE</span>
+            <h1 id="bp-hero-title" class="bp-hero-title">mrtcade Geniş Ekran</h1>
+            <p id="bp-hero-sub" class="bp-hero-sub">Kütüphanenden bir oyun seç veya kolla gezinerek anında başlat.</p>
+            <div class="bp-hero-actions">
+              <button id="bp-hero-play" class="bp-cta primary" type="button">▶ Oyna</button>
+              <button id="bp-hero-host" class="bp-cta" type="button">Online Oda Kur</button>
+            </div>
+          </div>
+        </section>
+
+        <div id="bp-console-filters" class="bp-console-filters hidden"></div>
+
+        <section class="bp-shelf-wrap">
+          <div id="bp-carousel" class="bp-carousel"></div>
+        </section>
+
+        <footer id="bp-prompts" class="bp-prompts"></footer>
+      </div>
+    </div>
+
+    <!-- Big Picture Oyun İçi Hızlı Menü Tetikleyici & Overlay (Shift+Tab / L1+R1+Start) -->
+    <button id="bp-ingame-trigger" class="bp-ingame-trigger hidden" type="button" title="Hızlı Menü (Shift+Tab / L1+R1+Start)">
+      <span>TV Menü</span> <kbd>Shift+Tab</kbd>
+    </button>
+
+    <div id="bp-ingame-overlay" class="bp-ingame-overlay hidden" role="dialog" aria-label="Oyun İçi Hızlı Menü">
+      <div id="bp-ov-backdrop" class="bp-ov-backdrop"></div>
+      <aside class="bp-ov-panel">
+        <div class="bp-ov-head">
+          <div>
+            <small>GENİŞ EKRAN HIZLI MENÜ</small>
+            <strong id="bp-ov-game">Oyun</strong>
+          </div>
+          <button id="bp-ov-close" class="btn btn-ghost icon-btn" type="button">✕</button>
+        </div>
+
+        <div class="bp-ov-sec">
+          <label class="bp-ov-lbl">Ses Seviyesi <em id="bp-ov-vol-out">%70</em></label>
+          <input id="bp-ov-vol" type="range" min="0" max="100" value="70" />
+        </div>
+
+        <div class="bp-ov-sec">
+          <label class="bp-ov-lbl" for="bp-ov-filter">Görüntü Filtresi</label>
+          <select id="bp-ov-filter">
+            <option value="none">Doğal Piksel</option>
+            <option value="crt-curve">CRT Kavisli Tüp</option>
+            <option value="phosphor">Fosfor Parlaklığı</option>
+            <option value="gb-lcd">Retro LCD</option>
+          </select>
+        </div>
+
+        <div class="bp-ov-sec">
+          <label class="bp-ov-lbl" for="bp-ov-bezel">Kabin / Çerçeve (Bezel)</label>
+          <select id="bp-ov-bezel">
+            <option value="none">Çerçevesiz</option>
+            <option value="crt-pvm">Sony PVM Stüdyo</option>
+            <option value="gba-handheld">GBA El Konsolu</option>
+            <option value="arcade-cabinet">Arcade Kabin</option>
+          </select>
+        </div>
+
+        <div class="bp-ov-grid">
+          <button id="bp-ov-saves" class="bp-ov-btn" type="button">Kayıt Slotları</button>
+          <button id="bp-ov-shot" class="bp-ov-btn" type="button">Ekran Görüntüsü</button>
+          <button id="bp-ov-reset" class="bp-ov-btn" type="button">Oyunu Sıfırla</button>
+          <button id="bp-ov-return-bp" class="bp-ov-btn accent" type="button">Geniş Ekrana Dön</button>
+        </div>
+
+        <div style="margin-top:auto;">
+          <button id="bp-ov-exit-desktop" class="bp-ov-btn danger" style="width:100%;" type="button">Masaüstü Moduna Çık</button>
+        </div>
+      </aside>
     </div>
 
     <script type="module" src="/src/main.ts"></script>

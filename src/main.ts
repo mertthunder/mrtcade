@@ -60,6 +60,7 @@ import {
 } from './network/webrtc-transport';
 import { createNanoidRoomCode, LobbyRoomItem, NanoidRoomSignaler } from './network/room-signaling';
 import { NetplayEngine } from './netplay/netplay-engine';
+import { BigPictureController } from './big-picture';
 import {
   AppHotkeys,
   AppSettings,
@@ -225,6 +226,7 @@ class Mrtcade {
 
   // v2.4.0: Hybrid Concept A (Cinema Deck) + Concept B (Console Hub) state
   private activeView: 'hub' | 'play' = 'hub';
+  private bigPicture!: BigPictureController;
   private hubConsoleFilter = 'all';
   private hubSearchQuery = '';
   private cachedHubGames: CachedRomMeta[] = [];
@@ -336,6 +338,7 @@ class Mrtcade {
     this.bindAudioOutputDevices();
     this.bindV24HubAndCinema();
     this.bindMobileApkUi();
+    this.bindBigPictureMode();
 
     this.populateThemeSelect();
     this.applyLanguage();
@@ -383,9 +386,19 @@ class Mrtcade {
     const params = new URLSearchParams(window.location.search);
     const paramServer = params.get('server')?.trim();
     if (paramServer) return paramServer;
+    const host = window.location.hostname.toLowerCase();
+    const isNativeShell =
+      Boolean((window as any).Capacitor?.isNativePlatform?.()) ||
+      Boolean((window as any).__TAURI_INTERNALS__ || (window as any).__TAURI__);
+    const isLocalHost =
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host === '::1' ||
+      host.endsWith('.localhost');
     if (
+      !isNativeShell &&
+      !isLocalHost &&
       window.location.protocol.startsWith('http') &&
-      window.location.hostname !== '127.0.0.1' &&
       !params.get('mode')
     ) {
       return window.location.origin;
@@ -2894,6 +2907,7 @@ class Mrtcade {
       brightness: `${s.brightness ?? 100}%`,
       contrast: `${s.contrast ?? 100}%`,
       saturation: `${s.saturation ?? 100}%`,
+      bpOverscan: `%${s.bpOverscan ?? 0}`,
       touchOpacity: `%${s.touchOpacity ?? 72}`,
       deadzone: `${isEn ? '' : '%'}${s.deadzone}${isEn ? '%' : ''}`,
       frameDelay: `${s.frameDelay} ${isEn ? 'f' : 'kare'} · ${Math.round(s.frameDelay * 16.67)} ms`,
@@ -2930,6 +2944,10 @@ class Mrtcade {
       case 'contrast':
       case 'saturation':
       case 'cinemaFocus':
+      case 'bpBootAnim':
+      case 'bpUiSfx':
+      case 'bpAutoGamepad':
+      case 'bpOverscan':
       case 'touchOpacity':
       case 'touchHaptics':
       case 'smoothing':
@@ -4557,6 +4575,7 @@ class Mrtcade {
       this.applyDisplay();
     }
     this.syncTouchGamepadVisibility();
+    this.bigPicture?.onViewChanged(view);
     if (view === 'hub') {
       void this.refreshHubLibrary();
       void this.refreshHubLobby();
@@ -5663,6 +5682,91 @@ class Mrtcade {
     tg.classList.toggle('hidden', !shouldShow);
     const padHudBtn = document.getElementById('mob-hud-pad');
     if (padHudBtn) padHudBtn.classList.toggle('active', shouldShow);
+  }
+
+  // =====================================================================
+  // Steam-Style Big Picture Mode (TV / Gamepad Fullscreen)
+  // =====================================================================
+
+  private bindBigPictureMode(): void {
+    this.bigPicture = new BigPictureController({
+      getSettings: () => this.settings,
+      updateSettings: (patch) => {
+        this.settings = { ...this.settings, ...patch };
+        saveSettings(this.settings);
+        this.syncSettingInputs();
+        for (const k of Object.keys(patch) as Array<keyof AppSettings>) {
+          this.onSettingChanged(k);
+        }
+        this.bigPicture.applyOverscan();
+      },
+      getProfile: () => {
+        const av = AVATARS.find((a) => a.id === this.settings.avatarId) ?? AVATARS[0];
+        return {
+          nick: this.settings.nick || 'Oyuncu',
+          avatarGlyph: av.glyph,
+          profilePhoto: this.settings.profilePhoto || '',
+          online: this.connected,
+        };
+      },
+      getCachedGames: () => this.cachedHubGames,
+      getCustomGames: () => this.customServerGames,
+      getLobbyRooms: () => this.latestLobbyRooms,
+      getCurrentGameTitle: () => (this.currentRom?.name || 'Oyun').replace(/\.[^.]+$/, ''),
+      isPlayingView: () => this.activeView === 'play',
+      refreshData: async () => {
+        await Promise.all([this.refreshHubLibrary(), this.refreshHubLobby()]);
+      },
+      launchLocalHash: async (hash, autoHost) => {
+        const rom = await romCache.get(hash);
+        if (!rom) return;
+        await this.selectAndSyncRom(rom);
+        if (autoHost) {
+          this.settings.cinemaFocus = false;
+          this.applyDisplay();
+          this.setPanelMode('host');
+          void this.createOffer();
+        }
+      },
+      launchCustomGame: async (item, autoHost) => {
+        await this.launchCustomServerGame(item);
+        if (autoHost && this.currentRom) {
+          this.settings.cinemaFocus = false;
+          this.applyDisplay();
+          this.setPanelMode('host');
+          void this.createOffer();
+        }
+      },
+      joinLobbyRoom: (room) => {
+        this.setView('play');
+        this.setPanelMode('guest');
+        $<HTMLInputElement>('txt-guest-offer-input').value = room.roomCode;
+        if (room.hasPassword) {
+          const pw = window.prompt('Oda şifresi:') ?? '';
+          $<HTMLInputElement>('txt-guest-password').value = pw;
+        }
+        void this.joinWithCode();
+      },
+      openArchive: (src) => {
+        this.bigPicture.exit();
+        this.openArchiveLibrary(src);
+      },
+      openRomPicker: () => {
+        $<HTMLInputElement>('rom-file-input').click();
+      },
+      openSaveSlots: () => $('btn-save-slots').click(),
+      takeScreenshot: () => this.takeScreenshot(),
+      resetGame: () => $('btn-reset').click(),
+      returnToHub: () => this.setView('hub'),
+      openDesktopSettings: () => {
+        this.bigPicture.exit();
+        this.openSettings();
+      },
+    });
+
+    if (this.settings.bpAutoGamepad && this.input.getConnectedPads().length > 0) {
+      window.setTimeout(() => void this.bigPicture.enter(), 350);
+    }
   }
 }
 
