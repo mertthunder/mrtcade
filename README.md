@@ -39,7 +39,7 @@ Every build connects to the same live lobbies and supports full **cross-platform
 
 ## What's New & Key Features
 
-### mrtcade Station — EmulationStation-Style Unified Launcher
+### mrtcade Station — Unified Game & Emulator Launcher
 - **Single Root Folder Layout:** Set one Root Folder (e.g. `D:\mrtcade-station`) and auto-create/discover `roms/<console>` folders plus an embedded `emulators/` directory for portable binaries.
 - **1-Click External Emulators & Steam:** Auto-detects **PCSX2, RPCS3, DuckStation, Dolphin, PPSSPP, Cemu, Ryujinx, Xenia, RetroArch, and Steam**, plus lets you add unlimited **Custom Systems & RetroArch `.dll` Cores** (`{core}` / `{rom}` CLI templates).
 - **Zero-Conflict Handoff:** Suspends Big Picture gamepad polling and background video while an external emulator runs, tracks playtime automatically, updates Discord Rich Presence, and refocuses mrtcade when you exit.
