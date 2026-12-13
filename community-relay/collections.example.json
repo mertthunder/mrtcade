@@ -1,0 +1,25 @@
+{
+  "serverName": "My Community Arcade",
+  "collections": [
+    {
+      "key": "retro-night",
+      "name": "Friday Retro Night",
+      "description": "Homebrew and open co-op classics hosted on our server.",
+      "author": "Community Host",
+      "accent": "#ff6a2b",
+      "games": [
+        {
+          "id": "demo-nes-1",
+          "title": "Sample NES Homebrew",
+          "consoleType": "nes",
+          "fileName": "sample.nes",
+          "localFile": "sample.nes",
+          "description": "Place sample.nes inside ./roms/ to serve it automatically.",
+          "coverUrl": "",
+          "videoId": "",
+          "videoStartSec": 0
+        }
+      ]
+    }
+  ]
+}

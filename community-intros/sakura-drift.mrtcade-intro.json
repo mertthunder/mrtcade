@@ -1,0 +1,32 @@
+{
+  "format": "mrtcade-intro/v1",
+  "id": "sakura-drift",
+  "name": "Sakura Drift",
+  "author": "mrtcade Community",
+  "version": "1.0",
+  "durationMs": 2400,
+  "subtitle": "SAKURA ARCADE EDITION",
+  "baseStyle": "monolith",
+  "palette": {
+    "bg": "#120912",
+    "accent": "#f472b6",
+    "accent2": "#fbcfe8",
+    "text": "#fff1f5"
+  },
+  "layers": {
+    "rings": true,
+    "beam": false,
+    "nebula": true,
+    "grid": false,
+    "particles": true,
+    "scanlines": false,
+    "progressBar": true
+  },
+  "audio": [
+    { "timeMs": 40, "freqHz": 146.83, "durationMs": 1500, "wave": "sine", "gain": 0.85 },
+    { "timeMs": 180, "freqHz": 293.66, "durationMs": 1200, "wave": "triangle", "gain": 0.55, "filterHz": 1800 },
+    { "timeMs": 360, "freqHz": 440.0, "durationMs": 1100, "wave": "sine", "gain": 0.55 },
+    { "timeMs": 540, "freqHz": 587.33, "durationMs": 1150, "wave": "sine", "gain": 0.5 },
+    { "timeMs": 740, "freqHz": 880.0, "durationMs": 1000, "wave": "triangle", "gain": 0.35, "filterHz": 2800 }
+  ]
+}

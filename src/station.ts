@@ -1,0 +1,763 @@
+/**
+ * mrtcade Station — EmulationStation-Style Unified Frontend & External Emulator Launcher
+ * Works identically on Windows EXE (MrtcadeHost.cs) AND Native Rust Tauri (src-tauri).
+ * Supports EmulationStation Root Folder (roms/<console> + embedded emulators/),
+ * custom user systems/cores (including RetroArch .dll cores), and Steam/PC games.
+ */
+
+export interface StationSystemDef {
+  id: string;
+  name: string;
+  shortTag: string;
+  kind: 'builtin' | 'external';
+  builtinConsole?: 'nes' | 'snes' | 'gba' | 'sega' | 'ps1' | 'flash';
+  defaultEmulator: string;
+  defaultArgs: string;
+  extensions: string;
+  accent: string;
+  libretroRepo: string;
+  isCustom?: boolean;
+}
+
+export interface StationSystemConfig {
+  folder: string;
+  exe: string;
+  core?: string;
+  args: string;
+}
+
+export interface CustomStationSystem {
+  id: string;
+  name: string;
+  shortTag: string;
+  folder: string;
+  exe: string;
+  core: string;
+  args: string;
+  extensions: string;
+  accent: string;
+}
+
+export interface StationScannedGame {
+  id: string;
+  title: string;
+  system: string;
+  path: string;
+  size: number;
+  coverPath: string;
+  steamAppId?: string;
+}
+
+export interface StationConfigState {
+  rootFolder: string;
+  systems: Record<string, StationSystemConfig>;
+  customSystems: CustomStationSystem[];
+  includeSteam: boolean;
+  games: StationScannedGame[];
+  playtimeSec: Record<string, number>;
+  lastPlayedAt: Record<string, number>;
+  lastScanAt: number;
+}
+
+export interface ActiveExternalStatus {
+  running: boolean;
+  gameId: string;
+  title: string;
+  system: string;
+  elapsedSec: number;
+  lastFinished?: {
+    gameId: string;
+    seconds: number;
+    finishedAt: number;
+  };
+}
+
+export const STATION_SYSTEMS: StationSystemDef[] = [
+  {
+    id: 'nes',
+    name: 'Nintendo Entertainment System',
+    shortTag: 'NES',
+    kind: 'builtin',
+    builtinConsole: 'nes',
+    defaultEmulator: 'mrtcade Netplay',
+    defaultArgs: '',
+    extensions: '.nes',
+    accent: '#ef4444',
+    libretroRepo: 'Nintendo_-_Nintendo_Entertainment_System',
+  },
+  {
+    id: 'snes',
+    name: 'Super Nintendo',
+    shortTag: 'SNES',
+    kind: 'builtin',
+    builtinConsole: 'snes',
+    defaultEmulator: 'mrtcade Netplay',
+    defaultArgs: '',
+    extensions: '.sfc,.smc',
+    accent: '#8b5cf6',
+    libretroRepo: 'Nintendo_-_Super_Nintendo_Entertainment_System',
+  },
+  {
+    id: 'gba',
+    name: 'Game Boy Advance',
+    shortTag: 'GBA',
+    kind: 'builtin',
+    builtinConsole: 'gba',
+    defaultEmulator: 'mrtcade Netplay',
+    defaultArgs: '',
+    extensions: '.gba,.gbc,.gb',
+    accent: '#6366f1',
+    libretroRepo: 'Nintendo_-_Game_Boy_Advance',
+  },
+  {
+    id: 'sega',
+    name: 'SEGA Mega Drive',
+    shortTag: 'SEGA',
+    kind: 'builtin',
+    builtinConsole: 'sega',
+    defaultEmulator: 'mrtcade Netplay',
+    defaultArgs: '',
+    extensions: '.md,.gen,.smd',
+    accent: '#3b82f6',
+    libretroRepo: 'Sega_-_Mega_Drive_-_Genesis',
+  },
+  {
+    id: 'ps1',
+    name: 'PlayStation 1',
+    shortTag: 'PS1',
+    kind: 'builtin',
+    builtinConsole: 'ps1',
+    defaultEmulator: 'mrtcade Netplay',
+    defaultArgs: '',
+    extensions: '.chd,.iso,.pbp,.cue',
+    accent: '#06b6d4',
+    libretroRepo: 'Sony_-_PlayStation',
+  },
+  {
+    id: 'flash',
+    name: 'Flash & Web Arcade',
+    shortTag: 'FLASH',
+    kind: 'builtin',
+    builtinConsole: 'flash',
+    defaultEmulator: 'mrtcade Ruffle 60fps',
+    defaultArgs: '',
+    extensions: '.swf',
+    accent: '#f59e0b',
+    libretroRepo: '',
+  },
+  {
+    id: 'ps2',
+    name: 'PlayStation 2',
+    shortTag: 'PS2',
+    kind: 'external',
+    defaultEmulator: 'PCSX2',
+    defaultArgs: '-fullscreen -batch -- "{rom}"',
+    extensions: '.iso,.chd,.cso,.gz,.bin',
+    accent: '#2563eb',
+    libretroRepo: 'Sony_-_PlayStation_2',
+  },
+  {
+    id: 'ps3',
+    name: 'PlayStation 3',
+    shortTag: 'PS3',
+    kind: 'external',
+    defaultEmulator: 'RPCS3',
+    defaultArgs: '--no-gui "{rom}"',
+    extensions: '.bin,.iso',
+    accent: '#1d4ed8',
+    libretroRepo: 'Sony_-_PlayStation_3',
+  },
+  {
+    id: 'ps1_ext',
+    name: 'PlayStation 1 (DuckStation)',
+    shortTag: 'PS1+',
+    kind: 'external',
+    defaultEmulator: 'DuckStation',
+    defaultArgs: '-fullscreen -batch -- "{rom}"',
+    extensions: '.chd,.cue,.pbp,.m3u,.iso',
+    accent: '#0891b2',
+    libretroRepo: 'Sony_-_PlayStation',
+  },
+  {
+    id: 'psp',
+    name: 'PlayStation Portable',
+    shortTag: 'PSP',
+    kind: 'external',
+    defaultEmulator: 'PPSSPP',
+    defaultArgs: '--fullscreen "{rom}"',
+    extensions: '.iso,.cso,.chd,.pbp',
+    accent: '#0ea5e9',
+    libretroRepo: 'Sony_-_PlayStation_Portable',
+  },
+  {
+    id: 'gc',
+    name: 'Nintendo GameCube',
+    shortTag: 'GC',
+    kind: 'external',
+    defaultEmulator: 'Dolphin',
+    defaultArgs: '-b -e "{rom}"',
+    extensions: '.rvz,.iso,.gcz,.gcm,.ciso',
+    accent: '#7c3aed',
+    libretroRepo: 'Nintendo_-_GameCube',
+  },
+  {
+    id: 'wii',
+    name: 'Nintendo Wii',
+    shortTag: 'WII',
+    kind: 'external',
+    defaultEmulator: 'Dolphin',
+    defaultArgs: '-b -e "{rom}"',
+    extensions: '.rvz,.wbfs,.iso,.gcz,.wad',
+    accent: '#38bdf8',
+    libretroRepo: 'Nintendo_-_Wii',
+  },
+  {
+    id: 'wiiu',
+    name: 'Nintendo Wii U',
+    shortTag: 'WII U',
+    kind: 'external',
+    defaultEmulator: 'Cemu',
+    defaultArgs: '-f -g "{rom}"',
+    extensions: '.wua,.wud,.wux,.rpx',
+    accent: '#0284c7',
+    libretroRepo: 'Nintendo_-_Wii_U',
+  },
+  {
+    id: 'switch',
+    name: 'Nintendo Switch',
+    shortTag: 'SWITCH',
+    kind: 'external',
+    defaultEmulator: 'Ryujinx',
+    defaultArgs: '--fullscreen "{rom}"',
+    extensions: '.nsp,.xci',
+    accent: '#e11d48',
+    libretroRepo: '',
+  },
+  {
+    id: 'x360',
+    name: 'Xbox 360',
+    shortTag: 'X360',
+    kind: 'external',
+    defaultEmulator: 'Xenia',
+    defaultArgs: '--fullscreen "{rom}"',
+    extensions: '.iso,.xex',
+    accent: '#16a34a',
+    libretroRepo: 'Microsoft_-_Xbox_360',
+  },
+  {
+    id: 'pc',
+    name: 'PC & Steam Games',
+    shortTag: 'PC',
+    kind: 'external',
+    defaultEmulator: 'Direct / Steam',
+    defaultArgs: '',
+    extensions: '.exe,.lnk,.url',
+    accent: '#ff6a2b',
+    libretroRepo: '',
+  },
+];
+
+export function getStationSystem(id: string, customSystems: CustomStationSystem[] = []): StationSystemDef | undefined {
+  const builtin = STATION_SYSTEMS.find((s) => s.id === id);
+  if (builtin) return builtin;
+  const c = customSystems.find((x) => x.id === id);
+  if (!c) return undefined;
+  return {
+    id: c.id,
+    name: c.name,
+    shortTag: c.shortTag || c.name.slice(0, 6).toUpperCase(),
+    kind: 'external',
+    defaultEmulator: c.core ? 'RetroArch Core' : c.exe ? c.exe.split(/[\\/]/).pop() || 'Custom' : 'Custom',
+    defaultArgs: c.args || (c.core ? '-f -L "{core}" "{rom}"' : '"{rom}"'),
+    extensions: c.extensions || '.iso,.chd,.rom,.zip,.exe',
+    accent: c.accent || '#ff6a2b',
+    libretroRepo: '',
+    isCustom: true,
+  };
+}
+
+const LOCAL_STORAGE_KEY = 'mrtcade.station.v1';
+
+function createDefaultState(): StationConfigState {
+  const systems: Record<string, StationSystemConfig> = {};
+  for (const s of STATION_SYSTEMS) {
+    systems[s.id] = { folder: '', exe: '', core: '', args: s.defaultArgs };
+  }
+  return {
+    rootFolder: '',
+    systems,
+    customSystems: [],
+    includeSteam: true,
+    games: [],
+    playtimeSec: {},
+    lastPlayedAt: {},
+    lastScanAt: 0,
+  };
+}
+
+export function buildStationCoverUrl(game: StationScannedGame, customSystems: CustomStationSystem[] = []): string {
+  if (game.coverPath && new URLSearchParams(window.location.search).get('mode') === 'exe') {
+    return `/api/station/media?path=${encodeURIComponent(game.coverPath)}`;
+  }
+  if (game.steamAppId) {
+    return `https://cdn.cloudflare.steamstatic.com/steam/apps/${encodeURIComponent(game.steamAppId)}/library_600x900.jpg`;
+  }
+  const sys = getStationSystem(game.system, customSystems);
+  if (sys?.libretroRepo) {
+    const clean = game.title
+      .replace(/[&*/:`<>?\\|"]/g, '_')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (clean) {
+      return `https://thumbnails.libretro.com/${encodeURIComponent(sys.libretroRepo)}/Named_Boxarts/${encodeURIComponent(clean)}.png`;
+    }
+  }
+  return '';
+}
+
+export function formatPlaytime(seconds: number): string {
+  const s = Math.max(0, Math.floor(seconds || 0));
+  if (s < 60) return s > 0 ? '<1m' : '0m';
+  const mins = Math.floor(s / 60);
+  if (mins < 60) return `${mins}m`;
+  const hrs = Math.floor(mins / 60);
+  const rem = mins % 60;
+  return rem > 0 ? `${hrs}h ${rem}m` : `${hrs}h`;
+}
+
+function getTauriInvoke(): ((cmd: string, args?: Record<string, any>) => Promise<any>) | null {
+  const fn = (window as any).__TAURI_INTERNALS__?.invoke;
+  return typeof fn === 'function' ? fn : null;
+}
+
+export class StationManager {
+  public state: StationConfigState = createDefaultState();
+  public activeExternal: ActiveExternalStatus | null = null;
+  private lastRecordedFinishEpoch = 0;
+  private pollTimer: number | null = null;
+  private listeners = new Set<() => void>();
+
+  public isTauriHost(): boolean {
+    return Boolean(getTauriInvoke());
+  }
+
+  public isExeHost(): boolean {
+    return new URLSearchParams(window.location.search).get('mode') === 'exe';
+  }
+
+  public isDesktopHostAvailable(): boolean {
+    return this.isTauriHost() || this.isExeHost();
+  }
+
+  public getAllSystems(): StationSystemDef[] {
+    const customDefs: StationSystemDef[] = (this.state.customSystems || []).map((c) => ({
+      id: c.id,
+      name: c.name,
+      shortTag: c.shortTag || c.name.slice(0, 6).toUpperCase(),
+      kind: 'external',
+      defaultEmulator: c.core ? 'RetroArch Core' : c.exe ? c.exe.split(/[\\/]/).pop() || 'Custom' : 'Custom',
+      defaultArgs: c.args || (c.core ? '-f -L "{core}" "{rom}"' : '"{rom}"'),
+      extensions: c.extensions || '.iso,.chd,.rom,.zip,.exe',
+      accent: c.accent || '#ff6a2b',
+      libretroRepo: '',
+      isCustom: true,
+    }));
+    return [...STATION_SYSTEMS, ...customDefs];
+  }
+
+  public subscribe(fn: () => void): () => void {
+    this.listeners.add(fn);
+    return () => this.listeners.delete(fn);
+  }
+
+  private emit(): void {
+    this.listeners.forEach((fn) => {
+      try { fn(); } catch {}
+    });
+  }
+
+  private normalize(raw: Partial<StationConfigState> | null | undefined): StationConfigState {
+    const def = createDefaultState();
+    const out: StationConfigState = {
+      rootFolder: String(raw?.rootFolder || ''),
+      systems: { ...def.systems },
+      customSystems: Array.isArray(raw?.customSystems)
+        ? raw!.customSystems.filter((c) => c && typeof c.id === 'string' && typeof c.name === 'string')
+        : [],
+      includeSteam: typeof raw?.includeSteam === 'boolean' ? raw.includeSteam : true,
+      games: Array.isArray(raw?.games) ? raw!.games : [],
+      playtimeSec: raw?.playtimeSec && typeof raw.playtimeSec === 'object' ? { ...raw.playtimeSec } : {},
+      lastPlayedAt: raw?.lastPlayedAt && typeof raw.lastPlayedAt === 'object' ? { ...raw.lastPlayedAt } : {},
+      lastScanAt: Number(raw?.lastScanAt || 0),
+    };
+    if (raw?.systems && typeof raw.systems === 'object') {
+      for (const [k, v] of Object.entries(raw.systems)) {
+        if (!v || typeof v !== 'object') continue;
+        const sysDef = getStationSystem(k, out.customSystems);
+        out.systems[k] = {
+          folder: String(v.folder || ''),
+          exe: String(v.exe || ''),
+          core: String(v.core || ''),
+          args: typeof v.args === 'string' && v.args.length > 0 ? v.args : sysDef?.defaultArgs || '',
+        };
+      }
+    }
+    return out;
+  }
+
+  public async load(): Promise<StationConfigState> {
+    let raw: Partial<StationConfigState> | null = null;
+    try {
+      const ls = localStorage.getItem(LOCAL_STORAGE_KEY);
+      if (ls) raw = JSON.parse(ls);
+    } catch {}
+    const tauri = getTauriInvoke();
+    if (tauri) {
+      try {
+        const txt = await tauri('station_load_config');
+        if (typeof txt === 'string' && txt.trim().length > 2) {
+          const disk = JSON.parse(txt);
+          if (disk && typeof disk === 'object' && Object.keys(disk).length > 0) raw = disk;
+        }
+      } catch {}
+    } else if (this.isExeHost()) {
+      try {
+        const res = await fetch('/api/station/config', { cache: 'no-store' });
+        if (res.ok) {
+          const disk = await res.json();
+          if (disk && typeof disk === 'object' && Object.keys(disk).length > 0) raw = disk;
+        }
+      } catch {}
+    }
+    this.state = this.normalize(raw);
+    this.emit();
+    return this.state;
+  }
+
+  public async save(): Promise<void> {
+    const json = JSON.stringify(this.state);
+    try {
+      localStorage.setItem(LOCAL_STORAGE_KEY, json);
+    } catch {}
+    const tauri = getTauriInvoke();
+    if (tauri) {
+      try {
+        await tauri('station_save_config', { json });
+      } catch {}
+    } else if (this.isExeHost()) {
+      try {
+        await fetch('/api/station/config', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: json,
+        });
+      } catch {}
+    }
+    this.emit();
+  }
+
+  public async pickFolder(title?: string): Promise<string> {
+    const tauri = getTauriInvoke();
+    if (tauri) {
+      try {
+        const res = await tauri('station_pick_folder', { title: title || 'Select Folder' });
+        return typeof res === 'string' ? res.trim() : '';
+      } catch {
+        return '';
+      }
+    }
+    if (!this.isExeHost()) return '';
+    try {
+      const q = title ? `?title=${encodeURIComponent(title)}` : '';
+      const res = await fetch(`/api/station/pick-folder${q}`, { method: 'POST' });
+      const data = await res.json();
+      return data?.ok && data?.path ? String(data.path) : '';
+    } catch {
+      return '';
+    }
+  }
+
+  public async pickFile(title?: string, kind: 'exe' | 'core' | 'img' = 'exe'): Promise<string> {
+    const tauri = getTauriInvoke();
+    if (tauri) {
+      try {
+        const res = await tauri('station_pick_file', { title: title || 'Select File', kind });
+        return typeof res === 'string' ? res.trim() : '';
+      } catch {
+        return '';
+      }
+    }
+    if (!this.isExeHost()) return '';
+    try {
+      const q = `?kind=${encodeURIComponent(kind)}${title ? `&title=${encodeURIComponent(title)}` : ''}`;
+      const res = await fetch(`/api/station/pick-file${q}`, { method: 'POST' });
+      const data = await res.json();
+      return data?.ok && data?.path ? String(data.path) : '';
+    } catch {
+      return '';
+    }
+  }
+
+  public async initRootFolder(
+    rootFolder: string,
+    createFolders = true
+  ): Promise<{ ok: boolean; mapped: number; emus: number; error?: string }> {
+    const trimmed = rootFolder.trim();
+    if (!trimmed) return { ok: false, mapped: 0, emus: 0, error: 'Root folder path is empty.' };
+    let data: any = null;
+    const tauri = getTauriInvoke();
+    if (tauri) {
+      data = await tauri('station_init_root', { rootFolder: trimmed, createFolders });
+    } else if (this.isExeHost()) {
+      const res = await fetch('/api/station/init-root', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ rootFolder: trimmed, createFolders }),
+      });
+      data = await res.json();
+    } else {
+      return { ok: false, mapped: 0, emus: 0, error: 'Desktop app required.' };
+    }
+
+    if (!data?.ok) {
+      return { ok: false, mapped: 0, emus: 0, error: data?.error || 'Failed to initialize root folder.' };
+    }
+
+    this.state.rootFolder = trimmed;
+    let mapped = 0;
+    const folders: Record<string, string> = data.folders || {};
+    for (const [sysId, folderPath] of Object.entries(folders)) {
+      if (!folderPath) continue;
+      const sysDef = getStationSystem(sysId, this.state.customSystems);
+      const cur = this.state.systems[sysId] || { folder: '', exe: '', core: '', args: sysDef?.defaultArgs || '' };
+      this.state.systems[sysId] = { ...cur, folder: String(folderPath) };
+      mapped++;
+    }
+
+    let emus = 0;
+    const detList: Array<{ system: string; name: string; exe: string; args: string }> = Array.isArray(data?.detected?.emulators)
+      ? data.detected.emulators
+      : [];
+    for (const item of detList) {
+      if (!item.system || !item.exe) continue;
+      const cur = this.state.systems[item.system] || { folder: '', exe: '', core: '', args: item.args || '' };
+      if (!cur.exe) cur.exe = item.exe;
+      if (!cur.args && item.args) cur.args = item.args;
+      this.state.systems[item.system] = cur;
+      emus++;
+    }
+
+    await this.save();
+    return { ok: true, mapped, emus };
+  }
+
+  public async addCustomSystem(entry: Omit<CustomStationSystem, 'id'>): Promise<CustomStationSystem> {
+    const slug = entry.shortTag
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '')
+      .slice(0, 10) || 'custom';
+    const id = `custom_${slug}_${Date.now().toString(36).slice(-4)}`;
+    const full: CustomStationSystem = {
+      id,
+      name: entry.name.trim(),
+      shortTag: (entry.shortTag.trim() || entry.name.trim().slice(0, 6)).toUpperCase(),
+      folder: entry.folder.trim(),
+      exe: entry.exe.trim(),
+      core: entry.core.trim(),
+      args: entry.args.trim() || (entry.core.trim() ? '-f -L "{core}" "{rom}"' : '"{rom}"'),
+      extensions: entry.extensions.trim() || '.iso,.chd,.zip,.rom,.exe',
+      accent: entry.accent || '#ff6a2b',
+    };
+    this.state.customSystems.push(full);
+    this.state.systems[id] = {
+      folder: full.folder,
+      exe: full.exe,
+      core: full.core,
+      args: full.args,
+    };
+    await this.save();
+    return full;
+  }
+
+  public async removeCustomSystem(id: string): Promise<void> {
+    this.state.customSystems = this.state.customSystems.filter((c) => c.id !== id);
+    delete this.state.systems[id];
+    this.state.games = this.state.games.filter((g) => g.system !== id);
+    await this.save();
+  }
+
+  public async autoDetectEmulators(): Promise<{ foundCount: number; names: string[]; hasSteam: boolean }> {
+    let data: any = null;
+    const tauri = getTauriInvoke();
+    if (tauri) {
+      data = await tauri('station_detect_emulators', { rootFolder: this.state.rootFolder || '' });
+    } else if (this.isExeHost()) {
+      const res = await fetch('/api/station/detect-emulators', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ rootFolder: this.state.rootFolder || '' }),
+      });
+      data = await res.json();
+    } else {
+      return { foundCount: 0, names: [], hasSteam: false };
+    }
+
+    const list: Array<{ system: string; name: string; exe: string; args: string }> = Array.isArray(data?.emulators)
+      ? data.emulators
+      : [];
+    const names: string[] = [];
+    for (const item of list) {
+      if (!item.system || !item.exe) continue;
+      if (!this.state.systems[item.system]) {
+        this.state.systems[item.system] = { folder: '', exe: item.exe, core: '', args: item.args || '' };
+      } else {
+        if (!this.state.systems[item.system].exe) this.state.systems[item.system].exe = item.exe;
+        if (!this.state.systems[item.system].args && item.args) this.state.systems[item.system].args = item.args;
+      }
+      if (!names.includes(item.name)) names.push(item.name);
+    }
+    const hasSteam = Boolean(data?.steamPath);
+    if (hasSteam) names.push('Steam');
+    await this.save();
+    return { foundCount: names.length, names, hasSteam };
+  }
+
+  public async scanAll(): Promise<number> {
+    if (!this.isDesktopHostAvailable()) return 0;
+    const folders: Array<{ system: string; folder: string; exts: string }> = [];
+    for (const sys of this.getAllSystems()) {
+      const cfg = this.state.systems[sys.id];
+      if (cfg?.folder?.trim()) {
+        folders.push({ system: sys.id, folder: cfg.folder.trim(), exts: sys.extensions });
+      }
+    }
+    const payload = { includeSteam: this.state.includeSteam, folders };
+    let data: any = null;
+    const tauri = getTauriInvoke();
+    if (tauri) {
+      data = await tauri('station_scan', { payload });
+    } else if (this.isExeHost()) {
+      const res = await fetch('/api/station/scan', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      data = await res.json();
+    }
+    if (data?.ok && Array.isArray(data.games)) {
+      this.state.games = data.games;
+      this.state.lastScanAt = Date.now();
+      await this.save();
+      return data.games.length;
+    }
+    return 0;
+  }
+
+  public async launchGame(
+    game: StationScannedGame,
+    onLifecycle?: (status: ActiveExternalStatus | null) => void
+  ): Promise<{ ok: boolean; error?: string; detached?: boolean }> {
+    if (!this.isDesktopHostAvailable()) {
+      return { ok: false, error: 'External emulator launch requires Windows Desktop app.' };
+    }
+    const sysCfg = this.state.systems[game.system];
+    const sysDef = getStationSystem(game.system, this.state.customSystems);
+    const exe = game.system === 'pc' ? '' : sysCfg?.exe || '';
+    const core = sysCfg?.core || '';
+    const args = sysCfg?.args || sysDef?.defaultArgs || '';
+
+    const payload = {
+      gameId: game.id,
+      title: game.title,
+      system: game.system,
+      exe,
+      core,
+      args,
+      rom: game.path,
+      steamAppId: game.steamAppId || '',
+    };
+
+    let data: any = null;
+    const tauri = getTauriInvoke();
+    if (tauri) {
+      data = await tauri('station_launch', { payload });
+    } else if (this.isExeHost()) {
+      const res = await fetch('/api/station/launch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      data = await res.json();
+    }
+    if (!data?.ok) {
+      return { ok: false, error: data?.error || 'Failed to launch game.' };
+    }
+
+    this.state.lastPlayedAt[game.id] = Date.now();
+    void this.save();
+
+    if (!data.detached) {
+      this.activeExternal = {
+        running: true,
+        gameId: game.id,
+        title: game.title,
+        system: game.system,
+        elapsedSec: 0,
+      };
+      onLifecycle?.(this.activeExternal);
+      this.startPollingExternal(onLifecycle);
+    }
+    return { ok: true, detached: Boolean(data.detached) };
+  }
+
+  private startPollingExternal(onLifecycle?: (status: ActiveExternalStatus | null) => void): void {
+    if (this.pollTimer !== null) {
+      clearInterval(this.pollTimer);
+      this.pollTimer = null;
+    }
+    const tauri = getTauriInvoke();
+    this.pollTimer = window.setInterval(async () => {
+      try {
+        const st: ActiveExternalStatus = tauri
+          ? await tauri('station_active')
+          : await (await fetch('/api/station/active', { cache: 'no-store' })).json();
+        if (st.running) {
+          this.activeExternal = st;
+          onLifecycle?.(st);
+          return;
+        }
+        if (this.pollTimer !== null) {
+          clearInterval(this.pollTimer);
+          this.pollTimer = null;
+        }
+        this.activeExternal = null;
+        const fin = st.lastFinished;
+        if (fin && fin.gameId && fin.finishedAt && fin.finishedAt !== this.lastRecordedFinishEpoch) {
+          this.lastRecordedFinishEpoch = fin.finishedAt;
+          this.state.playtimeSec[fin.gameId] = (this.state.playtimeSec[fin.gameId] || 0) + Math.max(0, fin.seconds || 0);
+          await this.save();
+        }
+        onLifecycle?.(null);
+      } catch {
+        if (this.pollTimer !== null) {
+          clearInterval(this.pollTimer);
+          this.pollTimer = null;
+        }
+        this.activeExternal = null;
+        onLifecycle?.(null);
+      }
+    }, 1200);
+  }
+
+  public async killActive(): Promise<void> {
+    const tauri = getTauriInvoke();
+    if (tauri) {
+      try { await tauri('station_kill'); } catch {}
+      return;
+    }
+    if (!this.isExeHost()) return;
+    try {
+      await fetch('/api/station/kill', { method: 'POST' });
+    } catch {}
+  }
+}

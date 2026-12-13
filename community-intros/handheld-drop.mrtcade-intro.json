@@ -1,0 +1,29 @@
+{
+  "format": "mrtcade-intro/v1",
+  "id": "handheld-drop",
+  "name": "Handheld Drop",
+  "author": "mrtcade Community",
+  "version": "1.0",
+  "durationMs": 1850,
+  "subtitle": "DOT MATRIX BOOT",
+  "baseStyle": "arcade-coin",
+  "palette": {
+    "bg": "#0f1b0d",
+    "accent": "#9bbc0f",
+    "accent2": "#8bac0f",
+    "text": "#e2f5b4"
+  },
+  "layers": {
+    "rings": false,
+    "beam": true,
+    "nebula": false,
+    "grid": false,
+    "particles": false,
+    "scanlines": true,
+    "progressBar": true
+  },
+  "audio": [
+    { "timeMs": 420, "freqHz": 1046.5, "durationMs": 140, "wave": "square", "gain": 0.52, "filterHz": 3200 },
+    { "timeMs": 520, "freqHz": 2093.0, "durationMs": 720, "wave": "square", "gain": 0.45, "filterHz": 3400 }
+  ]
+}

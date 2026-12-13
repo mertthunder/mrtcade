@@ -618,6 +618,7 @@ export class WebGameCore implements EmulatorCore {
   private splitSampler?: () => { p1: number; p2: number };
   private onExternalKey?: (code: string, pressed: boolean, key?: string, keyCode?: number) => void;
   private onSendWebEvent?: (ev: WebRemoteEvent) => void;
+  private onShiftTab?: () => void;
   private customRuffleUrl: string;
   public targetFps = 60;
   private swfUrl: string | null = null;
@@ -635,6 +636,7 @@ export class WebGameCore implements EmulatorCore {
     splitSampler?: () => { p1: number; p2: number };
     onExternalKey?: (code: string, pressed: boolean, key?: string, keyCode?: number) => void;
     onSendWebEvent?: (ev: WebRemoteEvent) => void;
+    onShiftTab?: () => void;
     onAspect?: (ratio: number | null) => void;
   } = {}) {
     this.consoleType = options.isFlash ? 'flash' : 'web';
@@ -647,6 +649,34 @@ export class WebGameCore implements EmulatorCore {
     this.splitSampler = options.splitSampler;
     this.onExternalKey = options.onExternalKey;
     this.onSendWebEvent = options.onSendWebEvent;
+    this.onShiftTab = options.onShiftTab;
+  }
+
+  /** Live volume for Ruffle (Flash) and any <audio>/<video> inside the HTML5 game iframe. */
+  public setVolume(volume: number): void {
+    const v = Math.max(0, Math.min(1, volume));
+    try {
+      const win = this.iframe?.contentWindow as any;
+      const doc = this.iframe?.contentDocument;
+      const ruffle = win?.__mrtRufflePlayer;
+      if (ruffle) ruffle.volume = v;
+      doc?.querySelectorAll('audio,video').forEach((m) => {
+        (m as HTMLMediaElement).volume = v;
+      });
+    } catch {}
+  }
+
+  /** Returns keyboard focus into the running game after an overlay/dialog closed. */
+  public focusGame(): void {
+    try {
+      this.iframe?.focus();
+      const win = this.iframe?.contentWindow as any;
+      const doc = this.iframe?.contentDocument;
+      if (win && doc) {
+        const stage = this.resolveStageTarget(win, doc);
+        stage.focusEl?.focus({ preventScroll: true });
+      }
+    } catch {}
   }
 
   public initDeterministicSeed(seed: number, baseTimestampMs: number): void {
@@ -860,6 +890,14 @@ export class WebGameCore implements EmulatorCore {
       const handleKey = (e: KeyboardEvent, pressed: boolean) => {
         if ((e as any).__mrtSynced) return;
 
+        // Shift+Tab inside the game iframe must open the Big Picture control center
+        if (e.shiftKey && e.code === 'Tab') {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          if (pressed) this.onShiftTab?.();
+          return;
+        }
+
         // Prevent Space/Tab/Arrows from scrolling or stealing iframe focus
         if (
           e.code === 'Space' ||
@@ -930,6 +968,7 @@ export class WebGameCore implements EmulatorCore {
       // 2. Single-Authority Mouse Capture Bridge (canvas-relative normalization + click latch)
       const captureMouseEvent = (e: MouseEvent | PointerEvent | WheelEvent) => {
         if ((e as any).__mrtSynced) return;
+
         // Offline OR Host-with-authority in Remote Play mode: let browser's 100% native trusted clicks pass straight to Ruffle/HTML5!
         if (!this.isOnline || (this.remotePlayHostMode && this.isLocalMouseAuthority)) {
           if (e.type === 'mousedown' && this.pointerLockRequested && !doc.pointerLockElement) {

@@ -7,6 +7,16 @@ export type WebSyncMode = 'remote-play' | 'lockstep-seed';
 export type VideoFilterMode = 'none' | 'crt-curve' | 'phosphor' | 'gb-lcd';
 export type BezelMode = 'none' | 'crt-pvm' | 'gba-handheld' | 'arcade-cabinet';
 
+export interface SavedLibraryKey {
+  key: string;        // e.g. 'mert-pack'
+  serverUrl: string;  // '' means default mrtcade.online, else e.g. 'https://arcade.example.com'
+  name?: string;      // resolved display title from server
+  author?: string;
+  description?: string;
+  accent?: string;
+  addedAt: number;
+}
+
 export interface KeyRemapRule {
   from: string; // Physical KeyboardEvent.code pressed locally
   to: string;   // Target KeyboardEvent.code sent to the Flash/HTML5 game
@@ -52,7 +62,13 @@ export interface AppSettings {
   saturation: number; // 0-200
   cinemaFocus: boolean;
   bpBootAnim: boolean;
+  bpBootStyle: string; // 'neon-core' | 'crt-retro' | 'monolith' | 'arcade-coin' | 'cyber-grid' | 'fast' | 'custom:<id>'
+  bpBgVideo: boolean;
+  bpBgVideoSound: boolean;
+  bpBgVideoVolume: number; // 0-100
+  bpBgVideoBlur: number; // 2-20 (px)
   bpUiSfx: boolean;
+  bpAlwaysStart: boolean;
   bpAutoGamepad: boolean;
   bpOverscan: number; // 0-8 (%)
   touchOpacity: number; // 20-100 (%)
@@ -88,6 +104,8 @@ export interface AppSettings {
   bypassServerDirectP2P: boolean; // Completely skip server & connect direct serverless P2P
   privacyMode: NetworkPrivacyMode;
   publicRoom: boolean;
+  allowAutoSendRom: boolean;
+  libraryKeys: SavedLibraryKey[];
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -111,7 +129,13 @@ export const DEFAULT_SETTINGS: AppSettings = {
   saturation: 100,
   cinemaFocus: false,
   bpBootAnim: true,
+  bpBootStyle: 'neon-core',
+  bpBgVideo: true,
+  bpBgVideoSound: true,
+  bpBgVideoVolume: 30,
+  bpBgVideoBlur: 8,
   bpUiSfx: true,
+  bpAlwaysStart: false,
   bpAutoGamepad: false,
   bpOverscan: 0,
   touchOpacity: 72,
@@ -138,6 +162,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   bypassServerDirectP2P: false,
   privacyMode: 'relay-fake-ip',
   publicRoom: true,
+  allowAutoSendRom: true,
+  libraryKeys: [],
 };
 
 export const AUDIO_BUFFER_SIZES: Record<AppSettings['audioLatency'], number> = {
@@ -158,7 +184,13 @@ function normalizeSettings(raw: Partial<AppSettings>): AppSettings {
     webKeyRemaps: Array.isArray(raw.webKeyRemaps)
       ? raw.webKeyRemaps.filter((r) => r && typeof r.from === 'string' && typeof r.to === 'string')
       : [],
+    libraryKeys: Array.isArray(raw.libraryKeys)
+      ? raw.libraryKeys.filter((k) => k && typeof k.key === 'string' && k.key.trim().length > 0)
+      : [],
   };
+  if (!merged.bpBootStyle || merged.bpBootStyle === 'steam-pulse') {
+    merged.bpBootStyle = 'neon-core';
+  }
   // One-time migration away from legacy buggy libretro NES default to fast, unified JSNES
   try {
     if (!localStorage.getItem(NES_CORE_MIGRATION_KEY)) {

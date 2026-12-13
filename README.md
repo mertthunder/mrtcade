@@ -4,7 +4,7 @@
 
 <p align="center">
   <a href="https://mrtcade.online"><img src="https://img.shields.io/badge/website-mrtcade.online-ff6a2b?style=flat-square" alt="Website" /></a>
-  <a href="https://github.com/mertthunder/mrtcade/releases"><img src="https://img.shields.io/badge/release-v2.4.7-a3e36b?style=flat-square&labelColor=1e1d1b" alt="Release v2.4.7" /></a>
+  <a href="https://github.com/mertthunder/mrtcade/releases"><img src="https://img.shields.io/badge/release-v2.5.0-a3e36b?style=flat-square&labelColor=1e1d1b" alt="Release v2.5.0" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-1e1d1b?style=flat-square" alt="MIT License" /></a>
   <img src="https://img.shields.io/badge/platforms-Windows%20(Rust%20%2B%20EXE)%20%C2%B7%20Android%20APK%20%C2%B7%20Web-1e1d1b?style=flat-square" alt="Platforms" />
   <img src="https://img.shields.io/badge/consoles-NES%20%C2%B7%20SNES%20%C2%B7%20GBA%20%C2%B7%20SEGA%20%C2%B7%20PS1%20%C2%B7%20Flash-2b2926?style=flat-square" alt="Consoles" />
@@ -29,21 +29,26 @@
 
 Every build connects to the same live lobbies and supports full **cross-platform netplay** (Windows ↔ Android ↔ Browser):
 
-| Build | Runtime | Highlights |
-| :--- | :--- | :--- |
-| **Native Rust Desktop** (`mrtcade-rust-desktop.exe`) | Rust + Tauri v2 + WebView2 | Standalone native Windows binary, local `%APPDATA%` preferences IPC, native fullscreen toggle |
-| **Portable Windows EXE** (`mrtcade.exe`) | Lightweight C# Loopback Host | Single-file zero-install executable (`< 1 MB`) with instant update check |
-| **Android Beta** (`mrtcade-android-beta.apk`) | Capacitor Native Android | Ergonomic multi-touch gamepad, landscape play mode, deep links (`mrtcade://join/...`), native room share |
-| **Instant Web Deck** (`mrtcade.online/play`) | Modern Browser (WASM + WebRTC) | Play or join a friend's invite link directly in the browser with zero install |
+| Build | Channel | Runtime | Highlights |
+| :--- | :--- | :--- | :--- |
+| **Portable Windows EXE** (`mrtcade.exe` / `mrtcade-beta.exe`) | Stable / Beta | Lightweight C# Loopback Host | Zero-install single executable (`~1.2 MB`), **mrtcade Station** unified launcher, native `F11` fullscreen, XInput/laptop battery HUD, Discord Rich Presence, SHA-256 auto-updater |
+| **Native Rust Desktop** (`mrtcade-rust.exe`) | Unstable | Rust + Tauri v2 + WebView2 | Standalone native Rust binary (`~4.5 MB`) with native Station Root Folder / external emulator backend, Discord Rich Presence, and shared `%LOCALAPPDATA%\mrtcade\station.json` |
+| **Android APK** (`mrtcade.apk` / `mrtcade-beta.apk`) | Stable / Beta | Capacitor Native Android | Ergonomic multi-touch gamepad, landscape play mode, deep links (`mrtcade://join/...`), cross-platform rooms with Windows PC players |
 
 ---
 
 ## What's New & Key Features
 
+### mrtcade Station — EmulationStation-Style Unified Launcher
+- **Single Root Folder Layout:** Set one Root Folder (e.g. `D:\mrtcade-station`) and auto-create/discover `roms/<console>` folders plus an embedded `emulators/` directory for portable binaries.
+- **1-Click External Emulators & Steam:** Auto-detects **PCSX2, RPCS3, DuckStation, Dolphin, PPSSPP, Cemu, Ryujinx, Xenia, RetroArch, and Steam**, plus lets you add unlimited **Custom Systems & RetroArch `.dll` Cores** (`{core}` / `{rom}` CLI templates).
+- **Zero-Conflict Handoff:** Suspends Big Picture gamepad polling and background video while an external emulator runs, tracks playtime automatically, updates Discord Rich Presence, and refocuses mrtcade when you exit.
+
 ### Big Picture (TV Arcade Mode) & `Shift+Tab` Control Center
-- **10-Foot Console Experience (`F10`):** Fullscreen CRT boot intro with Web Audio synth chime, dynamic cover-art backdrops, and full **Xbox / DualSense / Keyboard** spatial navigation.
-- **Full-Bleed Cinema Gameplay:** Games scale edge-to-edge with exact aspect-ratio lock (`4:3`, console native, or widescreen stretch) and optional PVM / GBA / Arcade bezels.
-- **PlayStation-Style In-Game Overlay (`Shift+Tab` or `L1+R1+Start`):** Frosted glass slide-over panel for instant Save Slots, live volume, CRT/Phosphor/LCD filters, bezels, Room/Netplay drawer, screenshots, and clean return to Big Picture.
+- **10-Foot Console Experience (`F10` / Always-Start Fullscreen):** True native fullscreen boot with **10 built-in opening effects** (Neon Core, 8-Bit Sakura Fall, Hero Title Card, Digital Rain, Starfield Warp, Monolith, Arcade Coin-Op, Cyber Horizon, CRT Warmup, Instant Snap) + an **open-source JSON Intro SDK** (`community-intros/`), custom monochrome SVG icons (zero OS emojis), and laptop + XInput gamepad battery HUD.
+- **Full-Bleed Cinema Gameplay & Working Retro Shaders:** Edge-to-edge scaling (`4:3`, native, stretch) with **Retro Video Filters** (CRT Curve, RGB Phosphor Grille, Game Boy Dot-Matrix LCD), **CRT Scanlines**, and **Screen Bezels** (Sony PVM-20M4U, GBA Handheld, Arcade Cabinet).
+- **PlayStation-Style In-Game Overlay (`Shift+Tab` or `L1+R1+Start`):** Frosted glass slide-over Control Center for instant Save Slots, live volume, filters, bezels, aspect ratio, Room/Netplay drawer, screenshots, and clean return to Big Picture.
+- **Embedded Theme-Matched Settings:** Full console Settings rail embedded right inside Big Picture (including Account/2FA, Friends, Library Keys, Storage Manager, and Station & Emulators) matching every theme.
 
 ### 6 Platforms · Zero-Desync Netplay
 - **NES:** Instant JSNES engine with optional Libretro FCEUmm WASM core, Frame-0 `retro_serialize` state sync, and Rollback / Lockstep netcode.
@@ -56,10 +61,12 @@ Every build connects to the same live lobbies and supports full **cross-platform
 - **Visual Save Slots (1–5):** Quick save (`F5`) / quick load (`F7`) plus 5 thumbnail slots stored locally in IndexedDB; loading a slot as Host automatically syncs the state to your peer.
 - **Curated & Open Archives:** Built-in **mrtcade Curated Catalog** (with Google Drive smart ROM caching), **NES & GBA Homebrew Hub**, **PS1 Open Discs**, and **100,000+ Flash Archive** titles — with automatic peer link push (`ROM_ARCHIVE_PUSH`) and SHA-256 verification.
 
-### Privacy-First Networking, Social & Localization
+### Privacy-First Networking, Library Keys, Discord RPC & Localization
 - **Encrypted IP Privacy Relay or Direct P2P:** Hide your home IP behind virtual relay networking (`10.64.x.y`), or flip **"Bypass Server · Direct P2P"** in one click.
-- **Live Lobbies, Spectators & Chat:** Public or password-protected rooms, live spectator streaming, P2P in-game chat, Discord-style auto-compressed profile avatars (PP), live audio output device switching, and WebM clip recording.
-- **9 Languages Everywhere:** Full UI and Big Picture support for **Türkçe, English, Deutsch, Español, Français, Русский, 中文, 한국어, and 日本語**.
+- **P2P File Transfer Privacy (`Auto-send game file to peer`):** Disable automatic local ROM sharing when hosting so guests simply pick their own SHA-256 matching copy.
+- **Custom Library Keys & Open-Source Relay (`community-relay/`):** Mount custom catalogs or self-hosted community library relays via `key@host` using the open `mrtcade-library/v1` protocol.
+- **Native Discord Rich Presence & Social:** Built-in Windows IPC Rich Presence (App ID `1581706896971145269`), `mrtcade.online` accounts with Email 2FA, Friends list, Trophies, Room History, live spectator streaming, P2P chat, and WebM clip recording.
+- **9 Languages Everywhere (Verified 100% Parity):** Full UI, Settings, Station, and Big Picture translations for **Türkçe, English, Deutsch, Español, Français, Русский, 中文, 한국어, and 日本語** verified via `node scripts/check-i18n.mjs`.
 
 ---
 

@@ -283,6 +283,9 @@ export class InputManager {
   public mouseSteerEnabled = false;
   /** When true (Flash/HTML5 mode), disables Mouse0/Mouse2/Wheel -> RetroPad hijacking */
   public webGameMode = false;
+  /** When true (Shift+Tab overlay / modal open) every game input source is muted */
+  public inputBlocked = false;
+
   /** Fired for every physical key press/release when not inside an input or binding listener */
   public onRawKeyEvent: ((code: string, key: string, keyCode: number, pressed: boolean) => void) | null = null;
   /** Fired whenever keyMap or padMap changes so settings can persist to disk */
@@ -505,6 +508,7 @@ export class InputManager {
 
   private onKeyDown = (e: KeyboardEvent) => {
     if ((e as any).__mrtSynced) return;
+    if (this.inputBlocked && !this.keyListener) return;
     if (this.keyListener) {
       e.preventDefault();
       e.stopPropagation();
@@ -576,8 +580,28 @@ export class InputManager {
   };
 
   public setVirtualButton(bit: number, pressed: boolean): void {
+    if (this.inputBlocked && pressed) return;
     if (pressed) this.virtualPadMask |= bit;
     else this.virtualPadMask &= ~bit;
+  }
+
+  /** Mutes/unmutes all game input; on block it releases every held key so nothing stays stuck. */
+  public setInputBlocked(blocked: boolean): void {
+    if (this.inputBlocked === blocked) return;
+    this.inputBlocked = blocked;
+    if (!blocked) return;
+    if (this.webGameMode && this.heldCodes.size > 0) {
+      for (const code of Array.from(this.heldCodes)) {
+        const d = codeToKeyDescriptor(code);
+        this.onRawKeyEvent?.(code, d.key, d.keyCode, false);
+      }
+    }
+    this.keyboardMask = 0;
+    this.heldCodes.clear();
+    this.mouseButtonMask = 0;
+    this.mouseSteerMask = 0;
+    this.virtualPadMask = 0;
+    this.wheelPulseMask = 0;
   }
 
   /**
@@ -585,6 +609,7 @@ export class InputManager {
    * ana InputManager'a aktarır (böylece P2P senkronizasyon asla kopmaz).
    */
   public handleExternalKey(code: string, pressed: boolean, key?: string, keyCode?: number): void {
+    if (this.inputBlocked && pressed) return;
     const wasHeld = this.heldCodes.has(code);
     if (pressed) {
       this.heldCodes.add(code);
@@ -631,6 +656,7 @@ export class InputManager {
   }
 
   public samplePhysicalGamepadMask(): number {
+    if (this.inputBlocked) return 0;
     let mask = 0;
     for (const pad of this.activePads()) {
       pad.buttons.forEach((b, i) => {
@@ -651,6 +677,7 @@ export class InputManager {
   }
 
   public sampleSplitKeyboardMasks(): { p1: number; p2: number } {
+    if (this.inputBlocked) return { p1: 0, p2: 0 };
     const has = (c: string) => this.heldCodes.has(c);
     let p1 = 0;
     if (has('KeyW')) p1 |= RETRO_BUTTON.UP;
@@ -684,6 +711,7 @@ export class InputManager {
   }
 
   public sampleWebLocalMask(): number {
+    if (this.inputBlocked) return 0;
     const split = this.sampleSplitKeyboardMasks();
     return (
       split.p1 |
@@ -695,6 +723,7 @@ export class InputManager {
   }
 
   public sampleLocalInput(): number {
+    if (this.inputBlocked) return 0;
     return (
       this.keyboardMask |
       this.mouseButtonMask |

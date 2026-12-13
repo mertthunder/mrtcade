@@ -1,0 +1,217 @@
+export interface MrtcadeUser {
+  id: string;
+  email: string;
+  username: string;
+  role: string;
+  emailVerified: boolean;
+  twoFactorEnabled: boolean;
+  avatarDataUrl: string;
+  customBadges?: { id: string; label: string; color: string }[];
+  manualTrophies?: string[];
+  createdAt: number;
+}
+
+export interface MrtcadeTrophy {
+  id: string;
+  name: string;
+  tier: 'bronze' | 'silver' | 'gold' | 'special';
+  icon: string;
+  desc: string;
+  unlocked: boolean;
+}
+
+export interface FriendPeer {
+  id: string;
+  username: string;
+  avatarDataUrl: string;
+  online: boolean;
+  roomCode: string | null;
+  roomGame: string | null;
+}
+
+export interface FriendsSnapshot {
+  friends: FriendPeer[];
+  incoming: FriendPeer[];
+  outgoing: FriendPeer[];
+}
+
+export interface RoomHistoryEntry {
+  id: string;
+  roomCode: string;
+  consoleType: string;
+  romName: string;
+  hostNick: string;
+  durationSec: number;
+  closedAt: number;
+}
+
+export interface MePayload {
+  authenticated: boolean;
+  user: MrtcadeUser | null;
+  trophies: MrtcadeTrophy[];
+  unlockedTrophies: number;
+  friendsSummary?: { total: number; online: number; incoming: number };
+  smtpConfigured: boolean;
+}
+
+const TOKEN_STORAGE_KEY = 'mrtcade.authToken.v1';
+
+export class AccountClient {
+  private baseUrl: string;
+  private token: string;
+
+  constructor(baseUrl = 'https://mrtcade.online') {
+    this.baseUrl = baseUrl.replace(/\/+$/, '');
+    this.token = this.loadStoredToken();
+  }
+
+  public setBaseUrl(url: string): void {
+    const clean = url.trim().replace(/\/+$/, '');
+    if (clean) this.baseUrl = clean;
+  }
+
+  public getToken(): string {
+    return this.token;
+  }
+
+  private loadStoredToken(): string {
+    try {
+      return localStorage.getItem(TOKEN_STORAGE_KEY) || '';
+    } catch {
+      return '';
+    }
+  }
+
+  private saveToken(tok: string): void {
+    this.token = tok.trim();
+    try {
+      if (this.token) localStorage.setItem(TOKEN_STORAGE_KEY, this.token);
+      else localStorage.removeItem(TOKEN_STORAGE_KEY);
+    } catch {}
+  }
+
+  private deviceLabel(): string {
+    if ((window as any).Capacitor?.isNativePlatform?.()) return 'mrtcade Android APK';
+    if ((window as any).__TAURI_INTERNALS__ || (window as any).__TAURI__) return 'mrtcade Windows Desktop';
+    return 'mrtcade Client';
+  }
+
+  private async api<T = any>(path: string, method = 'GET', body?: unknown): Promise<T> {
+    const headers: Record<string, string> = {};
+    if (this.token) headers['Authorization'] = `Bearer ${this.token}`;
+    if (body !== undefined) headers['Content-Type'] = 'application/json';
+    const res = await fetch(`${this.baseUrl}${path}`, {
+      method,
+      headers,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+      cache: 'no-store',
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data?.error || `HTTP ${res.status}`);
+    }
+    return data as T;
+  }
+
+  public async fetchMe(): Promise<MePayload> {
+    if (!this.token) {
+      return { authenticated: false, user: null, trophies: [], unlockedTrophies: 0, smtpConfigured: false };
+    }
+    try {
+      const data = await this.api<MePayload>('/api/user/me');
+      if (!data.authenticated) {
+        this.saveToken('');
+      }
+      return data;
+    } catch {
+      return { authenticated: false, user: null, trophies: [], unlockedTrophies: 0, smtpConfigured: false };
+    }
+  }
+
+  public async login(email: string, password: string): Promise<{
+    requires2FA?: boolean;
+    requiresVerification?: boolean;
+    challengeId?: string;
+    email?: string;
+    user?: MrtcadeUser;
+  }> {
+    const res = await this.api<any>('/api/user/login', 'POST', {
+      email,
+      password,
+      deviceLabel: this.deviceLabel(),
+    });
+    if (res.token) this.saveToken(res.token);
+    return res;
+  }
+
+  public async register(email: string, username: string, password: string): Promise<{
+    requires2FA?: boolean;
+    requiresVerification?: boolean;
+    challengeId?: string;
+    email?: string;
+    user?: MrtcadeUser;
+  }> {
+    const res = await this.api<any>('/api/user/register', 'POST', {
+      email,
+      username,
+      password,
+      deviceLabel: this.deviceLabel(),
+    });
+    if (res.token) this.saveToken(res.token);
+    return res;
+  }
+
+  public async verifyOtp(challengeId: string, code: string): Promise<{ user?: MrtcadeUser }> {
+    const res = await this.api<any>('/api/user/verify-otp', 'POST', {
+      challengeId,
+      code,
+      deviceLabel: this.deviceLabel(),
+    });
+    if (res.token) this.saveToken(res.token);
+    return res;
+  }
+
+  public async logout(): Promise<void> {
+    try {
+      if (this.token) await this.api('/api/user/logout', 'POST');
+    } catch {}
+    this.saveToken('');
+  }
+
+  public async updateProfile(patch: {
+    username?: string;
+    avatarDataUrl?: string;
+    twoFactorEnabled?: boolean;
+  }): Promise<MrtcadeUser> {
+    const res = await this.api<{ ok: boolean; user: MrtcadeUser }>('/api/user/profile', 'POST', patch);
+    return res.user;
+  }
+
+  public async fetchFriends(): Promise<FriendsSnapshot> {
+    if (!this.token) return { friends: [], incoming: [], outgoing: [] };
+    const res = await this.api<any>('/api/user/friends');
+    return {
+      friends: Array.isArray(res.friends) ? res.friends : [],
+      incoming: Array.isArray(res.incoming) ? res.incoming : [],
+      outgoing: Array.isArray(res.outgoing) ? res.outgoing : [],
+    };
+  }
+
+  public async sendFriendRequest(target: string): Promise<{ status: string }> {
+    return this.api('/api/user/friends/request', 'POST', { target });
+  }
+
+  public async acceptFriend(userId: string): Promise<void> {
+    await this.api('/api/user/friends/accept', 'POST', { userId });
+  }
+
+  public async removeFriend(userId: string): Promise<void> {
+    await this.api('/api/user/friends/remove', 'POST', { userId });
+  }
+
+  public async fetchRoomHistory(): Promise<RoomHistoryEntry[]> {
+    if (!this.token) return [];
+    const res = await this.api<{ ok: boolean; items: RoomHistoryEntry[] }>('/api/user/room-history');
+    return Array.isArray(res.items) ? res.items : [];
+  }
+}

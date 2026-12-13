@@ -14,8 +14,8 @@ export interface ThemeMeta {
 export const BUILTIN_THEMES: ThemeMeta[] = [
   {
     id: 'classic',
-    name: 'Classic (Mevcut)',
-    description: 'Koyu mat charcoal zemin, krem metin ve sinyal turuncusu.',
+    name: 'Classic',
+    description: 'Matte charcoal canvas, warm cream ink, and signal orange.',
     author: 'mrtcade',
     builtIn: true,
   },
@@ -88,7 +88,7 @@ function saveCustomThemes(list: CustomThemeManifest[]): void {
 export function listAllThemes(): ThemeMeta[] {
   const custom = loadCustomThemes().map<ThemeMeta>((t) => ({
     id: t.id,
-    name: `${t.name} (Topluluk)`,
+    name: `${t.name} (Community)`,
     description: t.description || 'Özel topluluk teması',
     author: t.author || 'Topluluk',
     builtIn: false,

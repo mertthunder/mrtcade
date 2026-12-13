@@ -47,6 +47,7 @@ export interface ControlMessage {
     | 'ROM_CHECK'
     | 'ROM_HAVE'
     | 'ROM_NEED'
+    | 'ROM_MANUAL_REQUIRED'
     | 'ROM_ARCHIVE_PUSH'
     | 'ROM_META'
     | 'ROM_READY'
@@ -252,16 +253,39 @@ export class WebRtcP2PTransport {
     return this.privacyMode === 'relay-fake-ip' && this.hasRelayTurnServer();
   }
 
-  private createPeerConnection(): RTCPeerConnection {
+  private expandTurnTransports(servers: RTCIceServer[]): RTCIceServer[] {
+    const out: RTCIceServer[] = [];
+    for (const s of servers) {
+      const urls = Array.isArray(s.urls) ? s.urls : [s.urls];
+      const expanded: string[] = [];
+      for (const u of urls) {
+        const str = String(u || '').trim();
+        if (!str) continue;
+        expanded.push(str);
+        // Mobile carriers/WiFi often block UDP TURN; add TCP TURN fallback automatically
+        if (str.startsWith('turn:') && str.includes('transport=udp')) {
+          const tcp = str.replace('transport=udp', 'transport=tcp');
+          if (!urls.includes(tcp) && !expanded.includes(tcp)) expanded.push(tcp);
+        }
+      }
+      if (expanded.length > 0) {
+        out.push({ ...s, urls: expanded.length === 1 ? expanded[0] : expanded });
+      }
+    }
+    return out;
+  }
+
+  private createPeerConnection(forceAll = false): RTCPeerConnection {
     if (this.pc) {
       this.pc.close();
     }
-    const forceRelay = this.shouldForceRelay();
+    const forceRelay = !forceAll && this.shouldForceRelay();
+    const customExpanded = this.expandTurnTransports(this.customIceServers);
     const iceServers =
-      this.customIceServers.length > 0
+      customExpanded.length > 0
         ? forceRelay
-          ? this.customIceServers
-          : [...this.customIceServers, ...DEFAULT_STUN_SERVERS]
+          ? customExpanded
+          : [...customExpanded, ...DEFAULT_STUN_SERVERS]
         : DEFAULT_STUN_SERVERS;
 
     const pc = new RTCPeerConnection({
@@ -295,11 +319,11 @@ export class WebRtcP2PTransport {
     return pc;
   }
 
-  private waitForIceGathering(pc: RTCPeerConnection, timeoutMs = 5500): Promise<void> {
+  private waitForIceGathering(pc: RTCPeerConnection, timeoutMs = 7000, forceRelayOverride?: boolean): Promise<void> {
     if (pc.iceGatheringState === 'complete') {
       return Promise.resolve();
     }
-    const forceRelay = this.shouldForceRelay();
+    const forceRelay = forceRelayOverride !== undefined ? forceRelayOverride : this.shouldForceRelay();
     return new Promise((resolve) => {
       let resolved = false;
 
@@ -340,40 +364,50 @@ export class WebRtcP2PTransport {
     romHash: string;
     frameDelay: number;
   }): Promise<SignalingPayload> {
-    const pc = this.createPeerConnection();
+    const buildOffer = async (forceAll: boolean): Promise<{ sdp: string; usedRelayOnly: boolean }> => {
+      const pc = this.createPeerConnection(forceAll);
+      const fast = pc.createDataChannel('fast-input', {
+        ordered: false,
+        maxRetransmits: 0,
+      });
+      this.setupFastChannel(fast);
 
-    const fast = pc.createDataChannel('fast-input', {
-      ordered: false,
-      maxRetransmits: 0,
-    });
-    this.setupFastChannel(fast);
+      const reliable = pc.createDataChannel('reliable-control', {
+        ordered: true,
+      });
+      this.setupReliableChannel(reliable);
 
-    const reliable = pc.createDataChannel('reliable-control', {
-      ordered: true,
-    });
-    this.setupReliableChannel(reliable);
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+      const relayOnly = !forceAll && this.shouldForceRelay();
+      await this.waitForIceGathering(pc, 7000, relayOnly);
 
-    const offer = await pc.createOffer();
-    await pc.setLocalDescription(offer);
-    await this.waitForIceGathering(pc);
+      const localDesc = pc.localDescription;
+      if (!localDesc) throw new Error('Yerel SDP oluşturulamadı.');
+      return { sdp: localDesc.sdp, usedRelayOnly: relayOnly };
+    };
 
-    const localDesc = pc.localDescription;
-    if (!localDesc) {
-      throw new Error('Yerel SDP oluşturulamadı.');
+    let res = await buildOffer(false);
+    // If TURN relay allocation yielded 0 candidates on a restricted network, retry with STUN+TURN ('all')
+    if (res.usedRelayOnly && !res.sdp.includes(' typ relay')) {
+      res = await buildOffer(true);
     }
+
+    const effectivePrivacy: NetworkPrivacyMode =
+      res.usedRelayOnly && res.sdp.includes(' typ relay') ? 'relay-fake-ip' : 'direct-p2p';
 
     return {
       v: 2,
       role: 'host',
       type: 'offer',
-      sdp: compactSdp(localDesc.sdp, this.shouldForceRelay()),
+      sdp: compactSdp(res.sdp, effectivePrivacy === 'relay-fake-ip'),
       consoleType: meta.consoleType,
       netcodeMode: meta.netcodeMode,
       romName: meta.romName,
       romHash: meta.romHash,
       frameDelay: meta.frameDelay,
       fakeIp: this.localFakeIp || undefined,
-      privacyMode: this.privacyMode,
+      privacyMode: effectivePrivacy,
     };
   }
 
@@ -381,43 +415,55 @@ export class WebRtcP2PTransport {
     offerPayload: SignalingPayload,
     guestRomHash: string
   ): Promise<SignalingPayload> {
-    const pc = this.createPeerConnection();
+    // Match host's candidate types: if host has no relay candidates (Direct P2P or fallback), never force relay-only on guest
+    const hostHasRelay = offerPayload.sdp.includes(' typ relay') && offerPayload.privacyMode !== 'direct-p2p';
+    const buildAnswer = async (forceAll: boolean): Promise<{ sdp: string; usedRelayOnly: boolean }> => {
+      const pc = this.createPeerConnection(forceAll);
+      pc.ondatachannel = (event) => {
+        const ch = event.channel;
+        if (ch.label === 'fast-input') {
+          this.setupFastChannel(ch);
+        } else if (ch.label === 'reliable-control') {
+          this.setupReliableChannel(ch);
+        }
+      };
 
-    pc.ondatachannel = (event) => {
-      const ch = event.channel;
-      if (ch.label === 'fast-input') {
-        this.setupFastChannel(ch);
-      } else if (ch.label === 'reliable-control') {
-        this.setupReliableChannel(ch);
-      }
+      await pc.setRemoteDescription({
+        type: 'offer',
+        sdp: offerPayload.sdp,
+      });
+
+      const answer = await pc.createAnswer();
+      await pc.setLocalDescription(answer);
+      const relayOnly = !forceAll && this.shouldForceRelay();
+      await this.waitForIceGathering(pc, 7000, relayOnly);
+
+      const localDesc = pc.localDescription;
+      if (!localDesc) throw new Error('Yanıt SDP oluşturulamadı.');
+      return { sdp: localDesc.sdp, usedRelayOnly: relayOnly };
     };
 
-    await pc.setRemoteDescription({
-      type: 'offer',
-      sdp: offerPayload.sdp,
-    });
-
-    const answer = await pc.createAnswer();
-    await pc.setLocalDescription(answer);
-    await this.waitForIceGathering(pc);
-
-    const localDesc = pc.localDescription;
-    if (!localDesc) {
-      throw new Error('Yanıt SDP oluşturulamadı.');
+    let res = await buildAnswer(!hostHasRelay);
+    // Crucial Android fix: if relay-only yielded 0 candidates on mobile carrier/WiFi, retry with 'all' (STUN+TURN)
+    if (res.usedRelayOnly && (!res.sdp.includes('a=candidate:') || !res.sdp.includes(' typ relay'))) {
+      res = await buildAnswer(true);
     }
+
+    const effectivePrivacy: NetworkPrivacyMode =
+      res.usedRelayOnly && res.sdp.includes(' typ relay') ? 'relay-fake-ip' : 'direct-p2p';
 
     return {
       v: 2,
       role: 'guest',
       type: 'answer',
-      sdp: compactSdp(localDesc.sdp, this.shouldForceRelay()),
+      sdp: compactSdp(res.sdp, effectivePrivacy === 'relay-fake-ip'),
       consoleType: offerPayload.consoleType,
       netcodeMode: offerPayload.netcodeMode,
       romName: offerPayload.romName,
       romHash: guestRomHash,
       frameDelay: offerPayload.frameDelay,
       fakeIp: this.localFakeIp || undefined,
-      privacyMode: this.privacyMode,
+      privacyMode: effectivePrivacy,
     };
   }
 

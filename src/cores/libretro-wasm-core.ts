@@ -317,6 +317,28 @@ export class LibretroWasmCore implements EmulatorCore {
       if (ctx?.gain?.gain && ctx?.audioCtx) {
         ctx.gain.gain.setTargetAtTime(this.volume, ctx.audioCtx.currentTime, 0.02);
       }
+      const ra = this.emscriptenRA || this.emscriptenModule?.RA;
+      if (ra?.context) {
+        if (this.volume <= 0.001 && ra.context.state === 'running') {
+          void ra.context.suspend().catch(() => {});
+        } else if (this.volume > 0.001 && ra.context.state === 'suspended') {
+          void ra.context.resume().catch(() => {});
+        }
+      }
+      if (this.nostalgist && typeof (this.nostalgist as any).sendCommand === 'function') {
+        try {
+          // RetroArch live mute toggle support if muted/unmuted
+          if (this.volume <= 0.001) {
+            for (const c of this.ownedAudioContexts) {
+              if (c.state === 'running') void c.suspend().catch(() => {});
+            }
+          } else {
+            for (const c of this.ownedAudioContexts) {
+              if (c.state === 'suspended') void c.resume().catch(() => {});
+            }
+          }
+        } catch {}
+      }
     } catch {}
   }
 

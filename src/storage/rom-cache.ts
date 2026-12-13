@@ -366,6 +366,108 @@ class RomCacheStore {
       }
     });
   }
+
+  // ---------- Storage Manager ----------
+
+  public async deleteStatesForRom(romHash: string): Promise<void> {
+    const db = await this.open();
+    if (!db || !romHash) return;
+    return new Promise((resolve) => {
+      try {
+        const tx = db.transaction(STATE_STORE, 'readwrite');
+        const store = tx.objectStore(STATE_STORE);
+        for (let s = 1; s <= 8; s++) store.delete(`${romHash}:${s}`);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+      } catch {
+        resolve();
+      }
+    });
+  }
+
+  public async clearAllStates(): Promise<void> {
+    const db = await this.open();
+    if (!db) return;
+    return new Promise((resolve) => {
+      try {
+        const tx = db.transaction(STATE_STORE, 'readwrite');
+        tx.objectStore(STATE_STORE).clear();
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+      } catch {
+        resolve();
+      }
+    });
+  }
+
+  public async getStorageBreakdown(): Promise<StorageBreakdown> {
+    const metas = await this.listMeta();
+    const db = await this.open();
+    const stateInfo = new Map<string, { count: number; bytes: number }>();
+    if (db) {
+      await new Promise<void>((resolve) => {
+        try {
+          const tx = db.transaction(STATE_STORE, 'readonly');
+          const req = tx.objectStore(STATE_STORE).getAll();
+          req.onsuccess = () => {
+            for (const r of (req.result as SaveStateSlotRecord[]) || []) {
+              const cur = stateInfo.get(r.romHash) || { count: 0, bytes: 0 };
+              cur.count++;
+              cur.bytes += (r.data ? r.data.byteLength : 0) + (r.thumbDataUrl ? r.thumbDataUrl.length : 0);
+              stateInfo.set(r.romHash, cur);
+            }
+            resolve();
+          };
+          req.onerror = () => resolve();
+        } catch {
+          resolve();
+        }
+      });
+    }
+    const entries: StorageEntry[] = metas.map((m) => {
+      const st = stateInfo.get(m.hash) || { count: 0, bytes: 0 };
+      return { ...m, stateCount: st.count, stateBytes: st.bytes };
+    });
+    // Orphan save states (ROM removed but saves kept)
+    let orphanBytes = 0;
+    let orphanCount = 0;
+    const known = new Set(metas.map((m) => m.hash));
+    for (const [hash, st] of stateInfo) {
+      if (!known.has(hash)) {
+        orphanBytes += st.bytes;
+        orphanCount += st.count;
+      }
+    }
+    let quota = 0;
+    let usage = 0;
+    try {
+      const est = await navigator.storage?.estimate?.();
+      quota = est?.quota ?? 0;
+      usage = est?.usage ?? 0;
+    } catch {}
+    return {
+      entries,
+      romBytes: entries.reduce((a, e) => a + e.size, 0),
+      stateBytes: entries.reduce((a, e) => a + e.stateBytes, 0) + orphanBytes,
+      stateCount: entries.reduce((a, e) => a + e.stateCount, 0) + orphanCount,
+      quota,
+      usage,
+    };
+  }
+}
+
+export interface StorageEntry extends CachedRomMeta {
+  stateCount: number;
+  stateBytes: number;
+}
+
+export interface StorageBreakdown {
+  entries: StorageEntry[];
+  romBytes: number;
+  stateBytes: number;
+  stateCount: number;
+  quota: number;
+  usage: number;
 }
 
 export const romCache = new RomCacheStore();

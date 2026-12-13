@@ -3,11 +3,32 @@ import { nativeGetGamepads } from './cores/libretro-wasm-core';
 import type { CustomServerGameItem } from './cores/nes-archive';
 import type { AppLang } from './i18n';
 import { bpTr } from './bp-i18n';
+import { bpExtra } from './bp-i18n-extra';
 import type { LobbyRoomItem } from './network/room-signaling';
-import type { CachedRomMeta } from './storage/rom-cache';
+import type { ResolvedLibraryCollection } from './network/library-keys';
+import type { CachedRomMeta, SaveStateSlotMeta } from './storage/rom-cache';
 import type { AppSettings, BezelMode, VideoFilterMode } from './settings';
+import { svgIcon, avatarIconName } from './ui/icons';
+import {
+  BUILTIN_INTROS,
+  getAllIntroOptions,
+  getCustomIntroByStyleId,
+  playIntroAudio,
+  startIntroCanvas,
+  type IntroCanvasEffect,
+} from './ui/intro-engine';
 
-export type BpTabId = 'home' | 'library' | 'lobby' | 'archives' | 'settings';
+import {
+  buildStationCoverUrl,
+  formatPlaytime,
+  getStationSystem,
+  type ActiveExternalStatus,
+  type CustomStationSystem,
+  type StationScannedGame,
+  type StationSystemDef,
+} from './station';
+
+export type BpTabId = 'home' | 'systems' | 'library' | 'lobby' | 'archives' | 'settings';
 
 export interface BpEntry {
   kind: 'local' | 'server' | 'archive' | 'room' | 'console' | 'setting';
@@ -18,6 +39,11 @@ export interface BpEntry {
   consoleKey: string;
   coverUrl?: string;
   playTimeLabel?: string;
+  hash?: string;
+  favorite?: boolean;
+  sizeBytes?: number;
+  videoId?: string;
+  videoStartSec?: number;
   action: () => void;
   hostAction?: () => void;
 }
@@ -25,23 +51,44 @@ export interface BpEntry {
 export interface BigPictureHostBridge {
   getSettings: () => AppSettings;
   updateSettings: (patch: Partial<AppSettings>) => void;
-  getProfile: () => { nick: string; avatarGlyph: string; profilePhoto: string; online: boolean };
+  getProfile: () => { nick: string; avatarId: string; profilePhoto: string; online: boolean };
   getCachedGames: () => CachedRomMeta[];
   getCustomGames: () => CustomServerGameItem[];
+  getMountedLibraries: () => ResolvedLibraryCollection[];
   getLobbyRooms: () => LobbyRoomItem[];
+  getOnlineCount: () => number;
   getCurrentGameTitle: () => string;
   isPlayingView: () => boolean;
+  setInputBlocked: (blocked: boolean) => void;
+  focusGame: () => void;
+  quickSave: () => Promise<boolean>;
+  quickLoad: () => Promise<boolean>;
+  toggleFavorite: (hash: string) => Promise<boolean>;
+  listSaveSlotsForHash: (hash: string) => Promise<SaveStateSlotMeta[]>;
+  launchLocalHashSlot: (hash: string, slot: number) => Promise<void>;
   refreshData: () => Promise<void>;
   launchLocalHash: (hash: string, autoHost?: boolean) => Promise<void>;
   launchCustomGame: (item: CustomServerGameItem, autoHost?: boolean) => Promise<void>;
   joinLobbyRoom: (room: LobbyRoomItem) => void;
-  openArchive: (src: 'custom' | 'nes' | 'gba' | 'ps1' | 'flash') => void;
+  openArchive: (src: string) => void;
+  openLibraryKeysSettings: () => void;
   openRomPicker: () => void;
   openSaveSlots: () => void;
   takeScreenshot: () => void;
   resetGame: () => void;
   returnToHub: () => void;
   openDesktopSettings: () => void;
+  openStorageSettings: () => void;
+  openStationSettings: () => void;
+  getStationAllSystems: () => StationSystemDef[];
+  getStationCustomSystems: () => CustomStationSystem[];
+  getStationGames: () => StationScannedGame[];
+  getStationPlaytime: (gameId: string) => number;
+  getStationConfiguredSystems: () => Set<string>;
+  launchStationGame: (game: StationScannedGame, onLifecycle: (st: ActiveExternalStatus | null) => void) => Promise<{ ok: boolean; error?: string }>;
+  killActiveStationGame: () => Promise<void>;
+  mountSettingsInto: (host: HTMLElement, tab?: string) => void;
+  unmountSettings: () => void;
 }
 
 const CONSOLE_ACCENTS: Record<string, string> = {
@@ -50,11 +97,22 @@ const CONSOLE_ACCENTS: Record<string, string> = {
   gba: 'linear-gradient(135deg, #1a285c 0%, #13182b 60%, #0f1014 100%)',
   sega: 'linear-gradient(135deg, #102d54 0%, #121b29 60%, #0e1014 100%)',
   ps1: 'linear-gradient(135deg, #263142 0%, #171b22 60%, #101114 100%)',
+  ps1_ext: 'linear-gradient(135deg, #133c4a 0%, #141c24 60%, #0e1014 100%)',
+  ps2: 'linear-gradient(135deg, #132863 0%, #12172b 60%, #0d0f16 100%)',
+  ps3: 'linear-gradient(135deg, #161d3d 0%, #121420 60%, #0c0d12 100%)',
+  psp: 'linear-gradient(135deg, #0d3a5c 0%, #111c28 60%, #0d1014 100%)',
+  gc: 'linear-gradient(135deg, #351b6b 0%, #191329 60%, #0e0d14 100%)',
+  wii: 'linear-gradient(135deg, #13445e 0%, #14212a 60%, #0e1114 100%)',
+  wiiu: 'linear-gradient(135deg, #0d3d5c 0%, #121d26 60%, #0d1014 100%)',
+  switch: 'linear-gradient(135deg, #631325 0%, #241216 60%, #110d0e 100%)',
+  x360: 'linear-gradient(135deg, #144d26 0%, #122117 60%, #0d120f 100%)',
+  pc: 'linear-gradient(135deg, #572512 0%, #241611 60%, #110e0d 100%)',
   flash: 'linear-gradient(135deg, #542810 0%, #241812 60%, #110f0e 100%)',
 };
 
 const TABS: Array<{ id: BpTabId; label: string }> = [
   { id: 'home', label: 'Ana Sayfa' },
+  { id: 'systems', label: 'Sistemler' },
   { id: 'library', label: 'Kütüphane' },
   { id: 'lobby', label: 'Canlı Odalar' },
   { id: 'archives', label: 'Arşivler' },
@@ -66,14 +124,34 @@ export class BigPictureController {
   private active = false;
   private inGameOverlayOpen = false;
   private bootTimer: number | null = null;
+  private bootStartedAt = 0;
+  private bootCanvasStop: (() => void) | null = null;
   private clockTimer: number | null = null;
+  private batTimer: number | null = null;
+  private ovMetaTimer: number | null = null;
+  private ovToastTimer: number | null = null;
   private padRaf: number | null = null;
   private sfxCtx: AudioContext | null = null;
 
   private activeTab: BpTabId = 'home';
+  private selectedSystemId: string | null = null;
+  private externalRunning = false;
+  private pendingSettingsTab: string | undefined = undefined;
+  private settingsMounted = false;
   private consoleFilter = 'all';
+  private searchQuery = '';
   private focusedIndex = 0;
   private visibleEntries: BpEntry[] = [];
+  private saveWidgetSeq = 0;
+
+  // Background YouTube preview player state
+  private bgVideoDebounce: number | null = null;
+  private ytPlayer: any = null;
+  private ytReady = false;
+  private ytApiLoading = false;
+  private activeVideoId = '';
+  private desiredVideoId = '';
+  private desiredVideoStart = 0;
 
   private prevPadButtons = new Set<number>();
   private lastStickMoveMs = 0;
@@ -86,6 +164,11 @@ export class BigPictureController {
     this.applyLanguage(this.bridge.getSettings().lang);
   }
 
+  public openEmbeddedSettings(tab?: string): void {
+    this.pendingSettingsTab = tab;
+    this.setTab('settings');
+  }
+
   public isActive(): boolean {
     return this.active;
   }
@@ -94,8 +177,43 @@ export class BigPictureController {
     return bpTr(this.bridge.getSettings().lang);
   }
 
+  private tx() {
+    return bpExtra(this.bridge.getSettings().lang);
+  }
+
+  public toggleInGameOverlayFromExternal(): void {
+    if (!this.active || !this.bridge.isPlayingView()) return;
+    this.toggleInGameOverlay();
+  }
+
+  public applyVideoSettings(): void {
+    const s = this.bridge.getSettings();
+    const blurPx = Math.max(2, Math.min(20, Number(s.bpBgVideoBlur ?? 8)));
+    document.documentElement.style.setProperty('--bp-vid-blur', `${blurPx}px`);
+    this.updateVideoMuteChip();
+
+    if (!s.bpBgVideo) {
+      this.stopBgVideo();
+      return;
+    }
+    if (this.ytPlayer && this.ytReady) {
+      try {
+        if (!s.bpBgVideoSound || s.muted || (s.bpBgVideoVolume ?? 30) <= 0) {
+          this.ytPlayer.mute?.();
+        } else {
+          this.ytPlayer.unMute?.();
+          this.ytPlayer.setVolume?.(Math.max(0, Math.min(100, Number(s.bpBgVideoVolume ?? 30))));
+        }
+      } catch {}
+    } else if (this.active && !this.bridge.isPlayingView()) {
+      const entry = this.visibleEntries[this.focusedIndex];
+      if (entry?.videoId) this.scheduleBgVideo(entry.videoId, entry.videoStartSec || 0);
+    }
+  }
+
   public applyLanguage(lang: AppLang): void {
     const t = bpTr(lang);
+    const ex = bpExtra(lang);
     const setText = (sel: string, txt: string) => {
       const node = document.querySelector<HTMLElement>(sel);
       if (node) node.textContent = txt;
@@ -107,13 +225,16 @@ export class BigPictureController {
     setText('[data-bp-tab="lobby"]', t.tabLobby);
     setText('[data-bp-tab="archives"]', t.tabArchives);
     setText('[data-bp-tab="settings"]', t.tabSettings);
-    setText('#bp-btn-exit', t.exitDesktop);
+    setText('#bp-exit-txt', t.exitDesktop);
     setText('#bp-hero-host', t.hostBtn);
+    setText('#bp-hero-vid-tag', ex.tagVideo);
     setText('#bp-ingame-trigger .bp-trigger-lbl', t.ovTrigger);
     setText('.bp-ov-head small', t.ovKicker);
     setText('#bp-ov-resume span:last-child', t.ovResume);
     setText('#bp-ov-room span:last-child', t.ovRoom);
     setText('#bp-drawer-title', t.ovRoom);
+    setText('#bp-ov-qsave span:last-child', ex.ovQuickSave);
+    setText('#bp-ov-qload span:last-child', ex.ovQuickLoad);
     setText('#bp-ov-saves span:last-child', t.ovSaves);
     setText('#bp-ov-shot span:last-child', t.ovShot);
     setText('#bp-ov-reset span:last-child', t.ovReset);
@@ -121,6 +242,10 @@ export class BigPictureController {
     setText('#bp-ov-exit-desktop', t.ovExitDesktop);
     setText('label[for="bp-ov-filter"]', t.ovFilter);
     setText('label[for="bp-ov-bezel"]', t.ovBezel);
+    setText('label[for="bp-ov-aspect"]', ex.ovAspect);
+    setText('#bp-ov-aspect option[value="4:3"]', ex.optAspect43);
+    setText('#bp-ov-aspect option[value="native"]', ex.optAspectNative);
+    setText('#bp-ov-aspect option[value="stretch"]', ex.optAspectStretch);
     const volLbl = document.querySelector<HTMLElement>('.bp-ov-sec .bp-ov-lbl');
     if (volLbl && volLbl.firstChild && volLbl.firstChild.nodeType === Node.TEXT_NODE) {
       volLbl.firstChild.textContent = `${t.ovVol} `;
@@ -140,6 +265,8 @@ export class BigPictureController {
 
     const allFilterBtn = document.querySelector<HTMLElement>('[data-bp-con="all"]');
     if (allFilterBtn) allFilterBtn.textContent = t.allFilter;
+    const bpSearch = this.el<HTMLInputElement>('bp-search-input');
+    if (bpSearch) bpSearch.placeholder = `${t.tabLibrary}… (Esc)`;
 
     this.updatePromptBar();
     if (this.active) {
@@ -154,7 +281,12 @@ export class BigPictureController {
   private bindDom(): void {
     this.el('btn-big-picture')?.addEventListener('click', () => this.toggle());
     this.el('bp-btn-exit')?.addEventListener('click', () => this.exit());
-    this.el('bp-boot')?.addEventListener('click', () => this.finishBoot(true));
+    this.el('bp-ext-kill')?.addEventListener('click', () => {
+      void this.bridge.killActiveStationGame();
+    });
+    this.el('bp-boot')?.addEventListener('click', () => {
+      if (performance.now() - this.bootStartedAt > 350) this.finishBoot(true);
+    });
 
     // Top tab clicks
     document.querySelectorAll<HTMLButtonElement>('[data-bp-tab]').forEach((btn) => {
@@ -167,7 +299,7 @@ export class BigPictureController {
       });
     });
 
-    // Hero primary action buttons
+    // Hero primary action buttons + Favorite + Quick widgets
     this.el('bp-hero-play')?.addEventListener('click', (e) => {
       (e.currentTarget as HTMLElement | null)?.blur?.();
       const entry = this.visibleEntries[this.focusedIndex];
@@ -178,8 +310,59 @@ export class BigPictureController {
       const entry = this.visibleEntries[this.focusedIndex];
       if (entry?.hostAction) this.triggerEntry(entry, true);
     });
+    this.el('bp-hero-fav')?.addEventListener('click', async (e) => {
+      (e.currentTarget as HTMLElement | null)?.blur?.();
+      const entry = this.visibleEntries[this.focusedIndex];
+      if (!entry?.hash) return;
+      this.playSfx('select');
+      const next = await this.bridge.toggleFavorite(entry.hash);
+      entry.favorite = next;
+      const btn = this.el('bp-hero-fav');
+      if (btn) {
+        btn.innerHTML = svgIcon(next ? 'star-fill' : 'star-outline');
+        btn.classList.toggle('on', next);
+      }
+    });
+    this.el('bp-online-pill')?.addEventListener('click', () => {
+      this.playSfx('tab');
+      this.setTab('lobby');
+    });
+    this.el('bp-vid-mute')?.addEventListener('click', () => {
+      const s = this.bridge.getSettings();
+      this.bridge.updateSettings({ bpBgVideoSound: !s.bpBgVideoSound });
+      this.applyVideoSettings();
+    });
+    const bpSearchInput = this.el<HTMLInputElement>('bp-search-input');
+    bpSearchInput?.addEventListener('input', () => {
+      this.searchQuery = bpSearchInput.value.trim().toLowerCase();
+      this.focusedIndex = 0;
+      this.renderCurrentTab();
+    });
+    bpSearchInput?.addEventListener('keydown', (e) => {
+      if (e.code === 'Escape') {
+        e.preventDefault();
+        bpSearchInput.value = '';
+        this.searchQuery = '';
+        this.el('bp-search-wrap')?.classList.add('hidden');
+        bpSearchInput.blur();
+        this.renderCurrentTab();
+      }
+    });
+
+    // Stop background video when tab/window loses visibility
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) this.stopBgVideo();
+    });
 
     // In-Game Quick Overlay Controls
+    const closeRoomDrawer = () => {
+      if (!document.body.classList.contains('bp-room-drawer')) return;
+      document.body.classList.remove('bp-room-drawer');
+      if (!this.inGameOverlayOpen) {
+        this.bridge.setInputBlocked(false);
+        this.bridge.focusGame();
+      }
+    };
     this.el('bp-ingame-trigger')?.addEventListener('click', () => this.toggleInGameOverlay());
     this.el('bp-ov-close')?.addEventListener('click', () => this.setInGameOverlay(false));
     this.el('bp-ov-resume')?.addEventListener('click', () => this.setInGameOverlay(false));
@@ -187,11 +370,30 @@ export class BigPictureController {
     this.el('bp-ov-room')?.addEventListener('click', () => {
       this.playSfx('select');
       this.setInGameOverlay(false);
-      document.body.classList.toggle('bp-room-drawer');
+      const next = document.body.classList.toggle('bp-room-drawer');
+      this.bridge.setInputBlocked(next);
+      if (!next) this.bridge.focusGame();
     });
     this.el('bp-drawer-close')?.addEventListener('click', () => {
       this.playSfx('back');
-      document.body.classList.remove('bp-room-drawer');
+      closeRoomDrawer();
+    });
+    this.el('bp-drawer-backdrop')?.addEventListener('click', () => {
+      this.playSfx('back');
+      closeRoomDrawer();
+    });
+    this.el('bp-ov-qsave')?.addEventListener('click', async () => {
+      this.playSfx('select');
+      const ok = await this.bridge.quickSave();
+      if (ok) this.showOvToast(this.tx().ovSaved);
+    });
+    this.el('bp-ov-qload')?.addEventListener('click', async () => {
+      this.playSfx('select');
+      const ok = await this.bridge.quickLoad();
+      if (ok) {
+        this.showOvToast(this.tx().ovLoaded);
+        window.setTimeout(() => this.setInGameOverlay(false), 320);
+      }
     });
 
     this.el('bp-ov-saves')?.addEventListener('click', () => {
@@ -223,7 +425,7 @@ export class BigPictureController {
       const v = Number(ovVol.value);
       this.bridge.updateSettings({ volume: v, muted: v === 0 });
       const out = this.el('bp-ov-vol-out');
-      if (out) out.textContent = `%${v}`;
+      if (out) out.textContent = v === 0 ? this.t().ovMuted : `%${v}`;
     });
     const ovFilter = this.el<HTMLSelectElement>('bp-ov-filter');
     ovFilter?.addEventListener('change', () => {
@@ -232,6 +434,10 @@ export class BigPictureController {
     const ovBezel = this.el<HTMLSelectElement>('bp-ov-bezel');
     ovBezel?.addEventListener('change', () => {
       this.bridge.updateSettings({ bezel: ovBezel.value as BezelMode });
+    });
+    const ovAspect = this.el<HTMLSelectElement>('bp-ov-aspect');
+    ovAspect?.addEventListener('change', () => {
+      this.bridge.updateSettings({ aspect: ovAspect.value as AppSettings['aspect'] });
     });
 
     // Global keyboard bindings for Big Picture (F10 toggle, Shift+Tab in-game overlay, arrows/Enter/Esc)
@@ -250,11 +456,15 @@ export class BigPictureController {
       // Never hijack keys while a native modal dialog (Save Slots, Settings, Archives, Cmd Palette) is open
       if (document.querySelector('dialog[open]')) return;
 
-      // Boot skip on any key
+      // Boot skip on intentional Space / Enter / Escape after 350ms grace period (ignore F11/F10/modifiers)
       const bootEl = this.el('bp-boot');
       if (bootEl && !bootEl.classList.contains('hidden')) {
-        e.preventDefault();
-        this.finishBoot(true);
+        if (e.code === 'Space' || e.code === 'Enter' || e.code === 'Escape') {
+          e.preventDefault();
+          if (performance.now() - this.bootStartedAt > 350) {
+            this.finishBoot(true);
+          }
+        }
         return;
       }
 
@@ -263,6 +473,10 @@ export class BigPictureController {
         e.preventDefault();
         this.playSfx('back');
         document.body.classList.remove('bp-room-drawer');
+        if (!this.inGameOverlayOpen) {
+          this.bridge.setInputBlocked(false);
+          this.bridge.focusGame();
+        }
         return;
       }
 
@@ -273,28 +487,58 @@ export class BigPictureController {
         return;
       }
 
+      // Quick search inside Big Picture main surface with "/"
+      if (!this.bridge.isPlayingView() && !this.inGameOverlayOpen && e.key === '/') {
+        e.preventDefault();
+        const wrap = this.el('bp-search-wrap');
+        const inp = this.el<HTMLInputElement>('bp-search-input');
+        wrap?.classList.remove('hidden');
+        inp?.focus();
+        return;
+      }
+
       // If in-game and overlay closed, don't hijack gameplay keys!
       if (this.bridge.isPlayingView() && !this.inGameOverlayOpen) {
         return;
       }
 
       if (this.inGameOverlayOpen) {
-        const tiles = Array.from(document.querySelectorAll<HTMLElement>('.bp-ov-tile, #bp-ov-exit-desktop'));
+        const focusables = Array.from(
+          document.querySelectorAll<HTMLElement>(
+            '.bp-ov-tile, #bp-ov-vol, #bp-ov-filter, #bp-ov-bezel, #bp-ov-aspect, #bp-ov-exit-desktop'
+          )
+        );
         if (e.code === 'Escape') {
           e.preventDefault();
           this.setInGameOverlay(false);
         } else if (e.code === 'ArrowRight' || e.code === 'ArrowDown') {
           e.preventDefault();
-          const cur = tiles.indexOf(document.activeElement as HTMLElement);
-          const next = tiles[(cur + 1 + tiles.length) % tiles.length];
+          const cur = focusables.indexOf(document.activeElement as HTMLElement);
+          const next = focusables[(cur + 1 + focusables.length) % focusables.length];
           next?.focus();
           this.playSfx('move');
         } else if (e.code === 'ArrowLeft' || e.code === 'ArrowUp') {
           e.preventDefault();
-          const cur = tiles.indexOf(document.activeElement as HTMLElement);
-          const prev = tiles[(cur - 1 + tiles.length) % tiles.length];
+          const cur = focusables.indexOf(document.activeElement as HTMLElement);
+          const prev = focusables[(cur - 1 + focusables.length) % focusables.length];
           prev?.focus();
           this.playSfx('move');
+        }
+        return;
+      }
+
+      // When embedded Settings tab is active, let native Settings rail/controls handle arrows/Enter
+      if (this.activeTab === 'settings') {
+        if (e.code === 'KeyE' || e.code === 'PageDown') {
+          e.preventDefault();
+          this.cycleTab(1);
+        } else if (e.code === 'KeyQ' || e.code === 'PageUp') {
+          e.preventDefault();
+          this.cycleTab(-1);
+        } else if (e.code === 'Escape') {
+          e.preventDefault();
+          this.playSfx('back');
+          this.setTab('home');
         }
         return;
       }
@@ -333,7 +577,13 @@ export class BigPictureController {
       } else if (e.code === 'Escape' || e.code === 'Backspace') {
         e.preventDefault();
         this.playSfx('back');
-        this.exit();
+        if (this.activeTab === 'systems' && this.selectedSystemId) {
+          this.selectedSystemId = null;
+          this.focusedIndex = 0;
+          this.renderCurrentTab();
+        } else {
+          this.exit();
+        }
       }
     });
 
@@ -375,23 +625,47 @@ export class BigPictureController {
     this.active = true;
     document.body.classList.add('bp-active');
     this.applyOverscan();
+    this.applyVideoSettings();
 
     const root = this.el('bp-root');
     root?.classList.remove('hidden');
 
-    // Request native Rust fullscreen (Tauri) or browser fullscreen cleanly
+    // Request native Rust fullscreen (Tauri), native Windows EXE F11 fullscreen, or browser fullscreen cleanly
+    // Wait for EXE fullscreen before playing the boot animation so it renders at true native resolution from frame 0.
     try {
       const tauriInv = (window as any).__TAURI_INTERNALS__?.invoke;
+      const mode = new URLSearchParams(window.location.search).get('mode');
       if (typeof tauriInv === 'function') {
         await tauriInv('set_fullscreen', { enabled: true }).catch(() => {});
+      } else if (mode === 'exe') {
+        const ctrl = new AbortController();
+        const tId = window.setTimeout(() => ctrl.abort(), 2400);
+        await fetch('/api/window-fullscreen?enabled=1', { method: 'POST', signal: ctrl.signal }).catch(() => {});
+        clearTimeout(tId);
       } else if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
-        await document.documentElement.requestFullscreen().catch(() => {});
+        try {
+          await document.documentElement.requestFullscreen();
+        } catch {
+          // Browsers block fullscreen on auto-boot before user gesture — enter fullscreen on first tap/key
+          const onFirstGesture = () => {
+            if (this.active && !document.fullscreenElement) {
+              void document.documentElement.requestFullscreen?.().catch(() => {});
+            }
+          };
+          window.addEventListener('pointerdown', onFirstGesture, { once: true, capture: true });
+          window.addEventListener('keydown', onFirstGesture, { once: true, capture: true });
+        }
       }
     } catch {}
 
+    document.documentElement.classList.remove('bp-autoboot-cover');
+
     this.syncProfileAndClock();
+    void this.refreshBatteryHud();
     if (this.clockTimer !== null) clearInterval(this.clockTimer);
     this.clockTimer = window.setInterval(() => this.syncProfileAndClock(), 5000);
+    if (this.batTimer !== null) clearInterval(this.batTimer);
+    this.batTimer = window.setInterval(() => void this.refreshBatteryHud(), 12_000);
 
     const s = this.bridge.getSettings();
     if (s.bpBootAnim) {
@@ -409,6 +683,11 @@ export class BigPictureController {
     if (!this.active) return;
     this.active = false;
     this.inGameOverlayOpen = false;
+    this.detachEmbeddedSettings();
+    this.stopBgVideo();
+    this.stopOvMetaTimer();
+    this.bridge.setInputBlocked(false);
+    document.documentElement.classList.remove('bp-autoboot-cover');
     document.body.classList.remove('bp-active', 'bp-playing', 'bp-room-drawer');
     this.el('bp-root')?.classList.add('hidden');
     this.el('bp-boot')?.classList.add('hidden');
@@ -419,9 +698,17 @@ export class BigPictureController {
       clearTimeout(this.bootTimer);
       this.bootTimer = null;
     }
+    if (this.bootCanvasStop) {
+      this.bootCanvasStop();
+      this.bootCanvasStop = null;
+    }
     if (this.clockTimer !== null) {
       clearInterval(this.clockTimer);
       this.clockTimer = null;
+    }
+    if (this.batTimer !== null) {
+      clearInterval(this.batTimer);
+      this.batTimer = null;
     }
     if (this.padRaf !== null) {
       cancelAnimationFrame(this.padRaf);
@@ -429,10 +716,16 @@ export class BigPictureController {
     }
     try {
       const tauriInv = (window as any).__TAURI_INTERNALS__?.invoke;
+      const mode = new URLSearchParams(window.location.search).get('mode');
       if (typeof tauriInv === 'function') {
         void tauriInv('set_fullscreen', { enabled: false }).catch(() => {});
-      } else if (document.fullscreenElement) {
-        void document.exitFullscreen().catch(() => {});
+      } else {
+        if (mode === 'exe') {
+          void fetch('/api/window-fullscreen?enabled=0', { method: 'POST' }).catch(() => {});
+        }
+        if (document.fullscreenElement) {
+          void document.exitFullscreen().catch(() => {});
+        }
       }
     } catch {}
   }
@@ -440,6 +733,8 @@ export class BigPictureController {
   public onViewChanged(view: 'hub' | 'play'): void {
     if (!this.active) return;
     if (view === 'play') {
+      this.detachEmbeddedSettings();
+      this.stopBgVideo();
       document.body.classList.add('bp-playing');
       this.el('bp-root')?.classList.add('hidden');
       this.el('bp-ingame-trigger')?.classList.remove('hidden');
@@ -463,14 +758,82 @@ export class BigPictureController {
     document.documentElement.style.setProperty('--bp-overscan', `${pct}vmin`);
   }
 
-  private startBootSequence(): void {
+  public previewIntro(styleOverride?: string): void {
+    const root = this.el('bp-root');
+    if (!root) return;
+    const wasHidden = root.classList.contains('hidden');
+    if (wasHidden) {
+      root.classList.remove('hidden');
+    }
+    this.startBootSequence(styleOverride, wasHidden);
+  }
+
+  private startBootSequence(styleOverride?: string, hideRootAfter = false): void {
     const boot = this.el('bp-boot');
     if (!boot) return;
+    const rawStyle = styleOverride || this.bridge.getSettings().bpBootStyle || 'neon-core';
+    const style = rawStyle === 'steam-pulse' ? 'neon-core' : rawStyle;
+    const customPack = getCustomIntroByStyleId(style);
+    const visualStyle = customPack ? (customPack.baseStyle || 'neon-core') : style;
+
+    boot.dataset.style = visualStyle;
+    // Reset custom overrides first
+    boot.style.removeProperty('--intro-bg');
+    boot.style.removeProperty('--intro-accent');
+    boot.style.removeProperty('--intro-accent2');
+    boot.style.removeProperty('--intro-text');
+    delete boot.dataset.layerRings;
+    delete boot.dataset.layerBeam;
+    delete boot.dataset.layerNebula;
+    delete boot.dataset.layerGrid;
+    delete boot.dataset.layerParticles;
+    delete boot.dataset.layerScanlines;
+    delete boot.dataset.layerBar;
+
+    const subEl = this.el('bp-boot-sub');
+    if (customPack) {
+      boot.style.setProperty('--intro-bg', customPack.palette.bg);
+      boot.style.setProperty('--intro-accent', customPack.palette.accent);
+      if (customPack.palette.accent2) boot.style.setProperty('--intro-accent2', customPack.palette.accent2);
+      if (customPack.palette.text) boot.style.setProperty('--intro-text', customPack.palette.text);
+      if (customPack.layers) {
+        if (customPack.layers.rings !== undefined) boot.dataset.layerRings = customPack.layers.rings ? '1' : '0';
+        if (customPack.layers.beam !== undefined) boot.dataset.layerBeam = customPack.layers.beam ? '1' : '0';
+        if (customPack.layers.nebula !== undefined) boot.dataset.layerNebula = customPack.layers.nebula ? '1' : '0';
+        if (customPack.layers.grid !== undefined) boot.dataset.layerGrid = customPack.layers.grid ? '1' : '0';
+        if (customPack.layers.particles !== undefined) boot.dataset.layerParticles = customPack.layers.particles ? '1' : '0';
+        if (customPack.layers.scanlines !== undefined) boot.dataset.layerScanlines = customPack.layers.scanlines ? '1' : '0';
+        if (customPack.layers.progressBar !== undefined) boot.dataset.layerBar = customPack.layers.progressBar ? '1' : '0';
+      }
+      if (subEl) subEl.textContent = customPack.subtitle || `${customPack.name.toUpperCase()} · ${customPack.author.toUpperCase()}`;
+    } else if (subEl) {
+      subEl.textContent = 'BIG PICTURE · TV ARCADE MODE';
+    }
+
+    boot.dataset.previewOnly = hideRootAfter ? '1' : '0';
+    this.bootStartedAt = performance.now();
     boot.classList.remove('hidden', 'bp-boot-fade');
     void boot.offsetWidth; // restart CSS animation cleanly
-    this.playBootChime();
+
+    if (this.bootCanvasStop) {
+      this.bootCanvasStop();
+      this.bootCanvasStop = null;
+    }
+    const builtinMeta = BUILTIN_INTROS.find((b) => b.id === style);
+    const canvasEffect: IntroCanvasEffect = customPack
+      ? (customPack.canvasEffect || 'none')
+      : (builtinMeta?.canvasEffect || 'none');
+    const canvasEl = this.el<HTMLCanvasElement>('bp-boot-canvas');
+    if (canvasEl) {
+      const acc = customPack?.palette.accent || getComputedStyle(document.documentElement).getPropertyValue('--signal').trim() || '#ff6a2b';
+      const acc2 = customPack?.palette.accent2 || '#4c8bf5';
+      this.bootCanvasStop = startIntroCanvas(canvasEl, canvasEffect, acc, acc2);
+    }
+
+    this.playBootChime(style, customPack);
     if (this.bootTimer !== null) clearTimeout(this.bootTimer);
-    this.bootTimer = window.setTimeout(() => this.finishBoot(false), 2150);
+    const dur = customPack ? customPack.durationMs : (builtinMeta ? builtinMeta.durationMs : 2400);
+    this.bootTimer = window.setTimeout(() => this.finishBoot(false), dur);
   }
 
   private finishBoot(instant: boolean): void {
@@ -478,21 +841,36 @@ export class BigPictureController {
       clearTimeout(this.bootTimer);
       this.bootTimer = null;
     }
+    const stopCanvas = () => {
+      if (this.bootCanvasStop) {
+        this.bootCanvasStop();
+        this.bootCanvasStop = null;
+      }
+    };
     const boot = this.el('bp-boot');
-    if (!boot || boot.classList.contains('hidden')) return;
+    if (!boot || boot.classList.contains('hidden')) {
+      stopCanvas();
+      return;
+    }
+    const hideRoot = boot.dataset.previewOnly === '1' && !this.active;
     if (instant) {
+      stopCanvas();
       boot.classList.add('hidden');
+      if (hideRoot) this.el('bp-root')?.classList.add('hidden');
       return;
     }
     boot.classList.add('bp-boot-fade');
     window.setTimeout(() => {
+      stopCanvas();
       boot.classList.add('hidden');
       boot.classList.remove('bp-boot-fade');
+      if (hideRoot) this.el('bp-root')?.classList.add('hidden');
     }, 340);
   }
 
   private setTab(tab: BpTabId): void {
     this.activeTab = tab;
+    if (tab !== 'systems') this.selectedSystemId = null;
     this.focusedIndex = 0;
     document.querySelectorAll<HTMLButtonElement>('[data-bp-tab]').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.bpTab === tab);
@@ -526,21 +904,32 @@ export class BigPictureController {
     if (this.activeTab === 'home' || this.activeTab === 'library') {
       const list: BpEntry[] = [];
       const seen = new Set<string>();
+      const customByTitle = new Map<string, CustomServerGameItem>();
+      for (const item of custom) {
+        customByTitle.set(item.title.trim().toLowerCase(), item);
+      }
 
       for (const g of cached) {
         if (this.activeTab === 'library' && this.consoleFilter !== 'all' && g.consoleType !== this.consoleFilter) continue;
         const cleanTitle = g.name.replace(/\.[^.]+$/, '');
+        if (this.searchQuery && !cleanTitle.toLowerCase().includes(this.searchQuery)) continue;
         seen.add(g.name.toLowerCase());
         seen.add(cleanTitle.toLowerCase());
+        const matched = customByTitle.get(cleanTitle.trim().toLowerCase());
         list.push({
           kind: 'local',
           id: `loc-${g.hash}`,
           title: cleanTitle,
-          subtitle: `${g.consoleType.toUpperCase()} · ${t.localCache} · ${formatTime(g.playTimeSec)}`,
+          subtitle: matched?.description || `${g.consoleType.toUpperCase()} · ${t.localCache} · ${formatTime(g.playTimeSec)}`,
           badge: g.consoleType.toUpperCase(),
           consoleKey: g.consoleType,
-          coverUrl: g.coverUrl,
+          coverUrl: g.coverUrl || matched?.coverUrl,
           playTimeLabel: formatTime(g.playTimeSec),
+          hash: g.hash,
+          favorite: g.favorite,
+          sizeBytes: g.size,
+          videoId: matched?.videoId || '',
+          videoStartSec: matched?.videoStartSec || 0,
           action: () => void this.bridge.launchLocalHash(g.hash, false),
           hostAction: () => void this.bridge.launchLocalHash(g.hash, true),
         });
@@ -549,6 +938,8 @@ export class BigPictureController {
       for (const item of custom) {
         if (this.activeTab === 'library' && this.consoleFilter !== 'all' && item.consoleType !== this.consoleFilter) continue;
         if (seen.has(item.title.toLowerCase())) continue;
+        if (this.searchQuery && !item.title.toLowerCase().includes(this.searchQuery)) continue;
+        seen.add(item.title.toLowerCase());
         list.push({
           kind: 'server',
           id: `srv-${item.id}`,
@@ -558,21 +949,225 @@ export class BigPictureController {
           consoleKey: item.consoleType,
           coverUrl: item.coverUrl,
           playTimeLabel: t.tagServer,
+          sizeBytes: item.size || 0,
+          videoId: item.videoId || '',
+          videoStartSec: item.videoStartSec || 0,
           action: () => void this.bridge.launchCustomGame(item, false),
           hostAction: () => void this.bridge.launchCustomGame(item, true),
         });
       }
 
-      list.push({
-        kind: 'archive',
-        id: 'pick-rom',
-        title: t.pickRomTitle,
-        subtitle: '.nes · .sfc · .gba · .md · .chd · .iso · .swf',
-        badge: t.tagFile,
-        consoleKey: 'nes',
-        action: () => this.bridge.openRomPicker(),
-      });
+      // Include games from mounted custom Library Keys
+      for (const col of this.bridge.getMountedLibraries()) {
+        for (const item of col.games) {
+          if (this.activeTab === 'library' && this.consoleFilter !== 'all' && item.consoleType !== this.consoleFilter) continue;
+          if (seen.has(item.title.toLowerCase())) continue;
+          if (this.searchQuery && !item.title.toLowerCase().includes(this.searchQuery)) continue;
+          seen.add(item.title.toLowerCase());
+          const asCustom: CustomServerGameItem = {
+            id: item.id,
+            title: item.title,
+            consoleType: item.consoleType as any,
+            fileName: item.fileName,
+            downloadUrl: item.downloadUrl,
+            coverUrl: item.coverUrl,
+            videoId: item.videoId,
+            videoStartSec: item.videoStartSec,
+            description: item.description,
+            tags: [col.name],
+            size: item.size,
+            featured: false,
+            createdAt: 0,
+          };
+          list.push({
+            kind: 'server',
+            id: `key-${col.key}-${item.id}`,
+            title: item.title,
+            subtitle: item.description || `${item.consoleType.toUpperCase()} · ${col.name}`,
+            badge: item.consoleType.toUpperCase(),
+            consoleKey: item.consoleType,
+            coverUrl: item.coverUrl,
+            playTimeLabel: col.name,
+            sizeBytes: item.size || 0,
+            videoId: item.videoId || '',
+            videoStartSec: item.videoStartSec || 0,
+            action: () => void this.bridge.launchCustomGame(asCustom, false),
+            hostAction: () => void this.bridge.launchCustomGame(asCustom, true),
+          });
+        }
+      }
 
+      // Include scanned external Station games in unified Library / Home
+      const customSysList = this.bridge.getStationCustomSystems();
+      for (const sg of this.bridge.getStationGames()) {
+        if (this.activeTab === 'library' && this.consoleFilter !== 'all' && sg.system !== this.consoleFilter) continue;
+        if (this.searchQuery && !sg.title.toLowerCase().includes(this.searchQuery)) continue;
+        if (seen.has(sg.title.toLowerCase())) continue;
+        seen.add(sg.title.toLowerCase());
+        const sysDef = getStationSystem(sg.system, customSysList);
+        const pt = this.bridge.getStationPlaytime(sg.id);
+        list.push({
+          kind: 'local',
+          id: sg.id,
+          title: sg.title,
+          subtitle: `${sysDef?.defaultEmulator || 'External'} · ${sg.steamAppId ? 'Steam' : sysDef?.name || sg.system.toUpperCase()}`,
+          badge: sysDef?.shortTag || sg.system.toUpperCase(),
+          consoleKey: sg.system,
+          coverUrl: buildStationCoverUrl(sg, customSysList) || undefined,
+          sizeBytes: sg.size || undefined,
+          playTimeLabel: pt > 0 ? `${sysDef?.defaultEmulator || 'Station'} · ${formatPlaytime(pt)}` : (sysDef?.defaultEmulator || 'Station'),
+          action: () => void this.launchExternalWithOverlay(sg),
+        });
+      }
+
+      if (!this.searchQuery) {
+        list.push({
+          kind: 'archive',
+          id: 'pick-rom',
+          title: t.pickRomTitle,
+          subtitle: '.nes · .sfc · .gba · .md · .chd · .iso · .swf',
+          badge: t.tagFile,
+          consoleKey: 'nes',
+          action: () => this.bridge.openRomPicker(),
+        });
+      }
+
+      return list;
+    }
+
+    if (this.activeTab === 'systems') {
+      const stationGames = this.bridge.getStationGames();
+      const configured = this.bridge.getStationConfiguredSystems();
+      const allSystems = this.bridge.getStationAllSystems();
+      const customSysList = this.bridge.getStationCustomSystems();
+
+      // Mode A: EmulationStation System Wheel (Console Carousel)
+      if (!this.selectedSystemId) {
+        const wheel: BpEntry[] = [];
+        for (const sys of allSystems) {
+          let count = 0;
+          let coverUrl: string | undefined = undefined;
+          if (sys.kind === 'builtin' && sys.builtinConsole) {
+            const cLocal = cached.filter((g) => g.consoleType === sys.builtinConsole);
+            const cSrv = custom.filter((g) => g.consoleType === sys.builtinConsole);
+            count = cLocal.length + cSrv.length;
+            coverUrl = cSrv.find((g) => g.coverUrl)?.coverUrl;
+          } else {
+            const extGames = stationGames.filter((g) => g.system === sys.id);
+            count = extGames.length;
+            if (extGames.length > 0) {
+              coverUrl = buildStationCoverUrl(extGames[0], customSysList) || undefined;
+            }
+          }
+          if (sys.kind === 'builtin' || sys.isCustom || count > 0 || configured.has(sys.id)) {
+            wheel.push({
+              kind: 'console',
+              id: `sys-${sys.id}`,
+              title: sys.name,
+              subtitle: `${sys.defaultEmulator} · ${count} ${count === 1 ? 'game' : 'games'}`,
+              badge: sys.shortTag,
+              consoleKey: sys.id,
+              coverUrl,
+              playTimeLabel: `${count} · ${sys.defaultEmulator}`,
+              action: () => {
+                this.selectedSystemId = sys.id;
+                this.focusedIndex = 0;
+                this.renderCurrentTab();
+              },
+            });
+          }
+        }
+        wheel.push({
+          kind: 'setting',
+          id: 'sys-configure-station',
+          title: 'Station & Emulators',
+          subtitle: 'Set EmulationStation Root Folder, add custom emulator cores & scan games',
+          badge: 'SETUP',
+          consoleKey: 'pc',
+          action: () => this.bridge.openStationSettings(),
+        });
+        return wheel;
+      }
+
+      // Mode B: Games Inside Selected Console
+      const sysDef = getStationSystem(this.selectedSystemId, customSysList);
+      const list: BpEntry[] = [
+        {
+          kind: 'console',
+          id: 'sys-back-wheel',
+          title: `← ${sysDef?.name || this.selectedSystemId.toUpperCase()}`,
+          subtitle: 'Return to Systems Wheel (Esc)',
+          badge: 'SYSTEMS',
+          consoleKey: this.selectedSystemId,
+          action: () => {
+            this.selectedSystemId = null;
+            this.focusedIndex = 0;
+            this.renderCurrentTab();
+          },
+        },
+      ];
+
+      if (sysDef?.kind === 'builtin' && sysDef.builtinConsole) {
+        for (const g of cached.filter((x) => x.consoleType === sysDef.builtinConsole)) {
+          list.push({
+            kind: 'local',
+            id: `sys-loc-${g.hash}`,
+            title: g.name.replace(/\.[^.]+$/, ''),
+            subtitle: `${g.consoleType.toUpperCase()} · ${t.localCache}`,
+            badge: g.consoleType.toUpperCase(),
+            consoleKey: g.consoleType,
+            hash: g.hash,
+            favorite: Boolean(g.favorite),
+            sizeBytes: g.size,
+            action: () => void this.bridge.launchLocalHash(g.hash, false),
+            hostAction: () => void this.bridge.launchLocalHash(g.hash, true),
+          });
+        }
+        for (const g of custom.filter((x) => x.consoleType === sysDef.builtinConsole)) {
+          list.push({
+            kind: 'server',
+            id: `sys-srv-${g.id}`,
+            title: g.title,
+            subtitle: g.description || `${g.consoleType.toUpperCase()} · ${t.serverCatalog}`,
+            badge: g.consoleType.toUpperCase(),
+            consoleKey: g.consoleType,
+            coverUrl: g.coverUrl || undefined,
+            videoId: g.videoId || undefined,
+            videoStartSec: g.videoStartSec || 0,
+            action: () => void this.bridge.launchCustomGame(g, false),
+            hostAction: () => void this.bridge.launchCustomGame(g, true),
+          });
+        }
+      } else {
+        for (const g of stationGames.filter((x) => x.system === this.selectedSystemId)) {
+          const pt = this.bridge.getStationPlaytime(g.id);
+          const emuLabel = sysDef?.defaultEmulator || 'External';
+          list.push({
+            kind: 'local',
+            id: g.id,
+            title: g.title,
+            subtitle: `${emuLabel} · ${g.steamAppId ? 'Steam' : g.path}`,
+            badge: sysDef?.shortTag || g.system.toUpperCase(),
+            consoleKey: g.system,
+            coverUrl: buildStationCoverUrl(g, customSysList) || undefined,
+            sizeBytes: g.size || undefined,
+            playTimeLabel: pt > 0 ? `${emuLabel} · ${formatPlaytime(pt)}` : emuLabel,
+            action: () => void this.launchExternalWithOverlay(g),
+          });
+        }
+      }
+
+      if (list.length === 1) {
+        list.push({
+          kind: 'setting',
+          id: 'sys-empty-setup',
+          title: 'Add ROM Folder / Scan Games',
+          subtitle: 'Open Station & Emulators settings to add your local game folder',
+          badge: 'SCAN',
+          consoleKey: this.selectedSystemId,
+          action: () => this.bridge.openStationSettings(),
+        });
+      }
       return list;
     }
 
@@ -580,7 +1175,7 @@ export class BigPictureController {
       const list: BpEntry[] = rooms.map((r) => ({
         kind: 'room',
         id: `room-${r.roomCode}`,
-        title: `${r.hasPassword ? '🔒 ' : ''}${r.romName}`,
+        title: r.hasPassword ? `[LOCKED] ${r.romName}` : r.romName,
         subtitle: r.guestNick
           ? `${r.hostNick} vs ${r.guestNick} · ${t.roomPlaying}`
           : `${r.hostNick} · ${t.roomWaiting} · ${t.roomCode}: ${r.roomCode}`,
@@ -603,7 +1198,26 @@ export class BigPictureController {
     }
 
     if (this.activeTab === 'archives') {
+      const mountedCards: BpEntry[] = this.bridge.getMountedLibraries().map((col) => ({
+        kind: 'archive' as const,
+        id: `arch-key-${col.key}`,
+        title: col.name,
+        subtitle: col.description || `${col.games.length} · ${col.serverName}`,
+        badge: col.key.toUpperCase().slice(0, 10),
+        consoleKey: 'ps1',
+        action: () => this.bridge.openArchive(`key:${col.key}@${col.serverUrl}`),
+      }));
       return [
+        ...mountedCards,
+        {
+          kind: 'archive',
+          id: 'arch-add-key',
+          title: this.tx().addLibKeyTitle,
+          subtitle: this.tx().addLibKeySub,
+          badge: 'KEY',
+          consoleKey: 'sega',
+          action: () => this.bridge.openLibraryKeysSettings(),
+        },
         {
           kind: 'archive',
           id: 'arch-custom',
@@ -652,7 +1266,64 @@ export class BigPictureController {
       ];
     }
 
+    const ex = this.tx();
+    const introOpts = getAllIntroOptions({
+      'neon-core': ex.bootNeonCore,
+      'sakura-8bit': ex.bootSakura8Bit,
+      'title-smash': ex.bootTitleSmash,
+      'matrix-rain': ex.bootMatrixRain,
+      'starfield-warp': ex.bootStarfieldWarp,
+      monolith: ex.bootMonolith,
+      'arcade-coin': ex.bootArcadeCoin,
+      'cyber-grid': ex.bootCyberGrid,
+      'crt-retro': ex.bootCrt,
+      fast: ex.bootFast,
+    });
+    const curBoot = s.bpBootStyle === 'steam-pulse' ? 'neon-core' : (s.bpBootStyle || 'neon-core');
+    const bootStyleLabel = introOpts.find((o) => o.id === curBoot)?.name || ex.bootNeonCore;
     return [
+      {
+        kind: 'setting',
+        id: 'set-bgvideo',
+        title: `${ex.setVidTitle}: ${s.bpBgVideo ? t.setOn : t.setOff}`,
+        subtitle: ex.setVidSub,
+        badge: s.bpBgVideo ? t.setOn : t.setOff,
+        consoleKey: 'flash',
+        action: () => {
+          this.bridge.updateSettings({ bpBgVideo: !s.bpBgVideo });
+          this.applyVideoSettings();
+          this.renderCurrentTab();
+        },
+      },
+      {
+        kind: 'setting',
+        id: 'set-bgsound',
+        title: `${ex.setVidSoundTitle}: ${s.bpBgVideoSound ? t.setOn : t.setOff}`,
+        subtitle: ex.setVidSoundSub,
+        badge: s.bpBgVideoSound ? t.setOn : t.setOff,
+        consoleKey: 'nes',
+        action: () => {
+          this.bridge.updateSettings({ bpBgVideoSound: !s.bpBgVideoSound });
+          this.applyVideoSettings();
+          this.renderCurrentTab();
+        },
+      },
+      {
+        kind: 'setting',
+        id: 'set-bootstyle',
+        title: `${ex.setBootStyleTitle}: ${bootStyleLabel}`,
+        subtitle: ex.setBootStyleSub,
+        badge: bootStyleLabel.toUpperCase(),
+        consoleKey: 'ps1',
+        action: () => {
+          const order = introOpts.map((o) => o.id);
+          const idx = order.indexOf(curBoot);
+          const next = order[(idx + 1) % order.length] || 'neon-core';
+          this.bridge.updateSettings({ bpBootStyle: next });
+          this.startBootSequence(next, false);
+          this.renderCurrentTab();
+        },
+      },
       {
         kind: 'setting',
         id: 'set-boot',
@@ -705,6 +1376,15 @@ export class BigPictureController {
       },
       {
         kind: 'setting',
+        id: 'set-storage',
+        title: ex.setStorageTitle,
+        subtitle: ex.setStorageSub,
+        badge: 'CACHE',
+        consoleKey: 'gba',
+        action: () => this.bridge.openStorageSettings(),
+      },
+      {
+        kind: 'setting',
         id: 'set-all',
         title: t.setAllTitle,
         subtitle: t.setAllSub,
@@ -715,8 +1395,35 @@ export class BigPictureController {
     ];
   }
 
+  private detachEmbeddedSettings(): void {
+    if (!this.settingsMounted) return;
+    this.settingsMounted = false;
+    this.bridge.unmountSettings();
+    this.el('bp-settings-host')?.classList.add('hidden');
+    document.querySelector('.bp-hero')?.classList.remove('hidden');
+    document.querySelector('.bp-shelf-bar')?.classList.remove('hidden');
+    document.querySelector('.bp-shelf-wrap')?.classList.remove('hidden');
+  }
+
   public renderCurrentTab(): void {
     if (!this.active) return;
+
+    if (this.activeTab === 'settings') {
+      this.stopBgVideo();
+      document.querySelector('.bp-hero')?.classList.add('hidden');
+      document.querySelector('.bp-shelf-bar')?.classList.add('hidden');
+      document.querySelector('.bp-shelf-wrap')?.classList.add('hidden');
+      const host = this.el('bp-settings-host');
+      if (host) {
+        host.classList.remove('hidden');
+        this.settingsMounted = true;
+        this.bridge.mountSettingsInto(host, this.pendingSettingsTab);
+        this.pendingSettingsTab = undefined;
+      }
+      return;
+    }
+
+    this.detachEmbeddedSettings();
 
     // Show console filter strip only in Library tab
     const filterStrip = this.el('bp-console-filters');
@@ -778,6 +1485,12 @@ export class BigPictureController {
       badge.className = 'bp-card-badge';
       badge.textContent = entry.badge;
       art.appendChild(badge);
+      if (entry.videoId) {
+        const vtag = document.createElement('span');
+        vtag.className = 'bp-card-vtag';
+        vtag.textContent = `▶ ${this.tx().tagVideo}`;
+        art.appendChild(vtag);
+      }
 
       const meta = document.createElement('div');
       meta.className = 'bp-card-meta';
@@ -816,13 +1529,22 @@ export class BigPictureController {
   }
 
   private syncFocusVisuals(scrollIntoView: boolean): void {
+    // Defensively lock outer shells to x=0 so sliding right can never push Big Picture off-screen
+    const bpRoot = this.el('bp-root');
+    if (bpRoot && bpRoot.scrollLeft !== 0) bpRoot.scrollLeft = 0;
+    const bpShell = bpRoot?.querySelector<HTMLElement>('.bp-shell');
+    if (bpShell && bpShell.scrollLeft !== 0) bpShell.scrollLeft = 0;
+
     const shelf = this.el('bp-carousel');
     if (shelf) {
       shelf.querySelectorAll<HTMLElement>('.bp-card').forEach((card, i) => {
         const isFoc = i === this.focusedIndex;
         card.classList.toggle('focused', isFoc);
         if (isFoc && scrollIntoView) {
-          card.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+          const targetLeft = card.offsetLeft - (shelf.clientWidth - card.offsetWidth) / 2;
+          const maxScroll = Math.max(0, shelf.scrollWidth - shelf.clientWidth);
+          const clamped = Math.max(0, Math.min(maxScroll, targetLeft));
+          shelf.scrollTo({ left: clamped, behavior: 'smooth' });
         }
       });
     }
@@ -831,15 +1553,50 @@ export class BigPictureController {
     const titleEl = this.el('bp-hero-title');
     const subEl = this.el('bp-hero-sub');
     const badgeEl = this.el('bp-hero-badge');
+    const vidTagEl = this.el('bp-hero-vid-tag');
+    const chipsEl = this.el('bp-meta-chips');
     const hostBtn = this.el('bp-hero-host');
+    const favBtn = this.el('bp-hero-fav');
     const playBtn = this.el('bp-hero-play');
     const backdrop = this.el('bp-backdrop');
+    const shelfLbl = this.el('bp-shelf-label');
+    const ex = this.tx();
+
+    if (shelfLbl) {
+      shelfLbl.textContent =
+        this.activeTab === 'home'
+          ? `${ex.shelfLibrary} (${this.visibleEntries.length})`
+          : this.activeTab === 'lobby'
+            ? `${ex.shelfOnline} (${this.bridge.getLobbyRooms().length})`
+            : `${this.visibleEntries.length}`;
+    }
 
     if (entry) {
       if (titleEl) titleEl.textContent = entry.title;
       if (subEl) subEl.textContent = entry.subtitle;
       if (badgeEl) badgeEl.textContent = entry.badge;
+      if (vidTagEl) vidTagEl.classList.toggle('hidden', !entry.videoId);
       if (hostBtn) hostBtn.classList.toggle('hidden', !entry.hostAction);
+      if (favBtn) {
+        favBtn.classList.toggle('hidden', !entry.hash);
+        favBtn.innerHTML = svgIcon(entry.favorite ? 'star-fill' : 'star-outline');
+        favBtn.classList.toggle('on', Boolean(entry.favorite));
+      }
+      if (chipsEl) {
+        chipsEl.innerHTML = '';
+        const addChip = (txt: string, cls = '') => {
+          const sp = document.createElement('span');
+          sp.className = 'bp-mchip' + (cls ? ` ${cls}` : '');
+          sp.textContent = txt;
+          chipsEl.appendChild(sp);
+        };
+        if (entry.kind === 'local') addChip(ex.chipCached, 'ok');
+        else if (entry.kind === 'server') addChip(ex.chipDownload);
+        if (entry.sizeBytes && entry.sizeBytes > 0) {
+          addChip(entry.sizeBytes >= 1048576 ? `${(entry.sizeBytes / 1048576).toFixed(1)} MB` : `${(entry.sizeBytes / 1024).toFixed(0)} KB`);
+        }
+        if (entry.playTimeLabel && entry.kind === 'local') addChip(`${ex.chipPlayed}: ${entry.playTimeLabel}`);
+      }
       if (playBtn) {
         const t = this.t();
         playBtn.textContent =
@@ -860,7 +1617,279 @@ export class BigPictureController {
           backdrop.classList.remove('has-art');
         }
       }
+      if (entry.videoId && this.bridge.getSettings().bpBgVideo) {
+        this.scheduleBgVideo(entry.videoId, entry.videoStartSec || 0);
+      } else {
+        this.stopBgVideo();
+      }
+    } else {
+      this.stopBgVideo();
     }
+  }
+
+  private async refreshBatteryHud(): Promise<void> {
+    const sysEl = this.el('bp-sys-bat');
+    const padEl = this.el('bp-pad-bat');
+    if (!sysEl && !padEl) return;
+
+    const renderBat = (
+      el: HTMLElement | null,
+      present: boolean,
+      pct: number,
+      charging: boolean,
+      prefixIcon: string,
+      wired = false,
+    ) => {
+      if (!el) return;
+      if (!present) {
+        el.classList.add('hidden');
+        return;
+      }
+      el.classList.remove('hidden');
+      el.classList.toggle('charging', charging || wired);
+      el.classList.toggle('low', !charging && !wired && pct >= 0 && pct <= 20);
+      const clamped = Math.max(4, Math.min(100, pct >= 0 ? pct : 100));
+      const label = wired ? 'USB' : pct >= 0 ? `${pct}%` : '';
+      const bolt = charging ? svgIcon('bolt', 'i', 12) : '';
+      el.innerHTML = `${prefixIcon}<span class="bp-bat-ico"><i class="bp-bat-fill" style="width:${clamped}%"></i></span>${bolt}${label ? `<span>${label}</span>` : ''}`;
+    };
+
+    let sysHandled = false;
+    let padHandled = false;
+
+    // 1. Native Windows EXE host (/api/system-battery: Win32 PowerStatus + XInputGetBatteryInformation)
+    try {
+      const mode = new URLSearchParams(window.location.search).get('mode');
+      if (mode === 'exe' || mode === 'web') {
+        const res = await fetch('/api/system-battery', { cache: 'no-store' });
+        if (res.ok) {
+          const data = await res.json();
+          if (data?.laptop) {
+            sysHandled = true;
+            renderBat(sysEl, Boolean(data.laptop.present), Number(data.laptop.percent ?? -1), Boolean(data.laptop.charging), '');
+          }
+          if (data?.gamepad && data.gamepad.present) {
+            padHandled = true;
+            renderBat(
+              padEl,
+              true,
+              Number(data.gamepad.percent ?? 100),
+              false,
+              svgIcon('gamepad', 'i', 14),
+              Boolean(data.gamepad.wired),
+            );
+          }
+        }
+      }
+    } catch {}
+
+    // 2. Standard Chromium / WebView2 / Android Battery API fallback for laptop/phone battery
+    if (!sysHandled && typeof (navigator as any).getBattery === 'function') {
+      try {
+        const bat = await (navigator as any).getBattery();
+        if (bat && typeof bat.level === 'number') {
+          const pct = Math.round(bat.level * 100);
+          const likelyDesktopNoBat = bat.charging && pct === 100 && bat.chargingTime === 0 && bat.dischargingTime === Infinity;
+          renderBat(sysEl, !likelyDesktopNoBat, pct, Boolean(bat.charging), '');
+          sysHandled = true;
+        }
+      } catch {}
+    }
+    if (!sysHandled && sysEl) sysEl.classList.add('hidden');
+
+    // 3. Web Gamepad API battery fallback (if controller connected & XInput didn't report)
+    if (!padHandled) {
+      const pads = nativeGetGamepads().filter((p): p is Gamepad => Boolean(p && p.connected && !p.id.includes('Mrtcade Virtual')));
+      const first = pads[0] as any;
+      if (first) {
+        const rawBat = first.battery;
+        if (rawBat && typeof rawBat.level === 'number') {
+          renderBat(padEl, true, Math.round(rawBat.level * 100), Boolean(rawBat.charging), svgIcon('gamepad', 'i', 14), false);
+        } else {
+          renderBat(padEl, true, 100, false, svgIcon('gamepad', 'i', 14), true);
+        }
+      } else if (padEl) {
+        padEl.classList.add('hidden');
+      }
+    }
+  }
+
+  // ---------- Blurred YouTube Background Video Player ----------
+
+  private updateVideoMuteChip(): void {
+    const btn = this.el('bp-vid-mute');
+    if (!btn) return;
+    const s = this.bridge.getSettings();
+    const playing = Boolean(this.activeVideoId && s.bpBgVideo);
+    btn.classList.toggle('hidden', !playing);
+    const muted = !s.bpBgVideoSound || s.muted || (s.bpBgVideoVolume ?? 30) <= 0;
+    btn.innerHTML = svgIcon(muted ? 'volume-mute' : 'volume-on');
+    btn.title = muted ? this.tx().vidUnmute : this.tx().vidMute;
+  }
+
+  private scheduleBgVideo(videoId: string, startSec: number): void {
+    if (this.bgVideoDebounce !== null) {
+      clearTimeout(this.bgVideoDebounce);
+      this.bgVideoDebounce = null;
+    }
+    if (!videoId || !this.bridge.getSettings().bpBgVideo) {
+      this.stopBgVideo();
+      return;
+    }
+    if (videoId === this.activeVideoId && this.ytPlayer && this.ytReady) {
+      this.el('bp-video-layer')?.classList.add('playing');
+      this.updateVideoMuteChip();
+      return;
+    }
+    this.desiredVideoId = videoId;
+    this.desiredVideoStart = Math.max(0, startSec | 0);
+    // Soft fade out old video while waiting 650ms debounce
+    this.el('bp-video-layer')?.classList.remove('playing');
+    this.bgVideoDebounce = window.setTimeout(() => {
+      this.bgVideoDebounce = null;
+      if (!this.active || this.bridge.isPlayingView() || document.hidden) return;
+      if (!this.bridge.getSettings().bpBgVideo) return;
+      if (this.desiredVideoId === videoId) {
+        this.startBgVideo(videoId, this.desiredVideoStart);
+      }
+    }, 650);
+  }
+
+  private startBgVideo(videoId: string, startSec: number): void {
+    this.activeVideoId = videoId;
+    const s = this.bridge.getSettings();
+    const wantSound = Boolean(s.bpBgVideoSound && !s.muted && (s.bpBgVideoVolume ?? 30) > 0);
+    const targetVol = Math.max(0, Math.min(100, Number(s.bpBgVideoVolume ?? 30)));
+    this.updateVideoMuteChip();
+
+    const applyPlayerVolume = (player: any) => {
+      try {
+        if (!wantSound) {
+          player.mute?.();
+        } else {
+          player.unMute?.();
+          player.setVolume?.(targetVol);
+        }
+      } catch {}
+    };
+
+    const bootWithYt = () => {
+      if (!this.active || this.bridge.isPlayingView() || this.activeVideoId !== videoId) return;
+      const YT = (window as any).YT;
+      if (!YT?.Player) return;
+      if (this.ytPlayer && this.ytReady) {
+        try {
+          this.ytPlayer.loadVideoById({ videoId, startSeconds: startSec });
+          applyPlayerVolume(this.ytPlayer);
+          this.el('bp-video-layer')?.classList.add('playing');
+        } catch {}
+        return;
+      }
+      const mount = this.el('bp-yt-mount');
+      if (!mount) return;
+      mount.innerHTML = '';
+      const host = document.createElement('div');
+      host.id = 'bp-yt-player-host';
+      mount.appendChild(host);
+      this.ytReady = false;
+      try {
+        this.ytPlayer = new YT.Player(host, {
+          videoId,
+          playerVars: {
+            autoplay: 1,
+            controls: 0,
+            disablekb: 1,
+            fs: 0,
+            iv_load_policy: 3,
+            modestbranding: 1,
+            playsinline: 1,
+            rel: 0,
+            loop: 1,
+            playlist: videoId,
+            start: startSec,
+          },
+          events: {
+            onReady: (ev: any) => {
+              this.ytReady = true;
+              if (!this.active || this.bridge.isPlayingView() || this.activeVideoId !== videoId) {
+                try { ev.target.stopVideo?.(); ev.target.mute?.(); } catch {}
+                return;
+              }
+              applyPlayerVolume(ev.target);
+              try { ev.target.playVideo?.(); } catch {}
+              this.el('bp-video-layer')?.classList.add('playing');
+            },
+            onStateChange: (ev: any) => {
+              // Loop cleanly if ended (state === 0)
+              if (ev.data === 0 && this.active && !this.bridge.isPlayingView() && this.activeVideoId === videoId) {
+                try { ev.target.seekTo?.(startSec, true); ev.target.playVideo?.(); } catch {}
+              }
+            },
+          },
+        });
+      } catch {}
+    };
+
+    if ((window as any).YT?.Player) {
+      bootWithYt();
+      return;
+    }
+    const prevCb = (window as any).onYouTubeIframeAPIReady;
+    (window as any).onYouTubeIframeAPIReady = () => {
+      try { prevCb?.(); } catch {}
+      bootWithYt();
+    };
+    if (!this.ytApiLoading) {
+      this.ytApiLoading = true;
+      const sc = document.createElement('script');
+      sc.src = 'https://www.youtube.com/iframe_api';
+      sc.async = true;
+      document.head.appendChild(sc);
+    }
+  }
+
+  private stopBgVideo(): void {
+    if (this.bgVideoDebounce !== null) {
+      clearTimeout(this.bgVideoDebounce);
+      this.bgVideoDebounce = null;
+    }
+    this.activeVideoId = '';
+    this.desiredVideoId = '';
+    this.el('bp-video-layer')?.classList.remove('playing');
+    this.updateVideoMuteChip();
+    if (this.ytPlayer && this.ytReady) {
+      try {
+        this.ytPlayer.mute?.();
+        this.ytPlayer.pauseVideo?.();
+      } catch {}
+    }
+  }
+
+  private showOvToast(msg: string): void {
+    const el = this.el('bp-ov-toast');
+    if (!el) return;
+    el.textContent = msg;
+    el.classList.remove('hidden');
+    if (this.ovToastTimer !== null) clearTimeout(this.ovToastTimer);
+    this.ovToastTimer = window.setTimeout(() => {
+      el.classList.add('hidden');
+      this.ovToastTimer = null;
+    }, 1700);
+  }
+
+  private stopOvMetaTimer(): void {
+    if (this.ovMetaTimer !== null) {
+      clearInterval(this.ovMetaTimer);
+      this.ovMetaTimer = null;
+    }
+  }
+
+  private refreshOverlayTelemetry(): void {
+    const liveMeta = this.el('bp-ov-live-meta');
+    if (!liveMeta) return;
+    const fpsTxt = document.getElementById('ro-fps')?.textContent || '60';
+    const pingTxt = document.getElementById('ro-ping')?.textContent || '—';
+    liveMeta.textContent = pingTxt !== '—' ? `● ${fpsTxt} FPS · ${pingTxt}` : `● ${fpsTxt} FPS · Solo`;
   }
 
   private toggleInGameOverlay(): void {
@@ -872,18 +1901,18 @@ export class BigPictureController {
     const ov = this.el('bp-ingame-overlay');
     if (!ov) return;
     ov.classList.toggle('hidden', !open);
+    this.stopOvMetaTimer();
+
     if (open) {
       document.body.classList.remove('bp-room-drawer');
+      this.bridge.setInputBlocked(true);
       this.playSfx('tab');
       const s = this.bridge.getSettings();
       const titleEl = this.el('bp-ov-game');
       if (titleEl) titleEl.textContent = this.bridge.getCurrentGameTitle() || 'Oyun';
-      const liveMeta = this.el('bp-ov-live-meta');
-      const fpsTxt = document.getElementById('ro-fps')?.textContent || '60';
-      const pingTxt = document.getElementById('ro-ping')?.textContent || '—';
-      if (liveMeta) {
-        liveMeta.textContent = pingTxt !== '—' ? `● ${fpsTxt} FPS · ${pingTxt}` : `● ${fpsTxt} FPS · Solo`;
-      }
+      this.refreshOverlayTelemetry();
+      this.ovMetaTimer = window.setInterval(() => this.refreshOverlayTelemetry(), 500);
+
       const ovVol = this.el<HTMLInputElement>('bp-ov-vol');
       if (ovVol) ovVol.value = String(s.muted ? 0 : s.volume);
       const ovVolOut = this.el('bp-ov-vol-out');
@@ -892,7 +1921,15 @@ export class BigPictureController {
       if (ovFilter) ovFilter.value = s.videoFilter;
       const ovBezel = this.el<HTMLSelectElement>('bp-ov-bezel');
       if (ovBezel) ovBezel.value = s.bezel;
+      const ovAspect = this.el<HTMLSelectElement>('bp-ov-aspect');
+      if (ovAspect) ovAspect.value = s.aspect;
       setTimeout(() => this.el('bp-ov-resume')?.focus(), 40);
+    } else {
+      const drawerOpen = document.body.classList.contains('bp-room-drawer');
+      this.bridge.setInputBlocked(drawerOpen);
+      if (!drawerOpen && this.bridge.isPlayingView()) {
+        this.bridge.focusGame();
+      }
     }
   }
 
@@ -902,6 +1939,12 @@ export class BigPictureController {
     if (clk) {
       clk.textContent = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     }
+    const onlineTxt = this.el('bp-online-txt');
+    if (onlineTxt) {
+      const n = this.bridge.getOnlineCount();
+      const rooms = this.bridge.getLobbyRooms().length;
+      onlineTxt.textContent = rooms > 0 ? `${n} ${this.tx().widgetOnline} · ${rooms}` : `${n} ${this.tx().widgetOnline}`;
+    }
     const prof = this.bridge.getProfile();
     const nickEl = this.el('bp-nick');
     if (nickEl) nickEl.textContent = prof.nick;
@@ -910,7 +1953,7 @@ export class BigPictureController {
       if (prof.profilePhoto) {
         avEl.innerHTML = `<img src="${prof.profilePhoto}" alt="" />`;
       } else {
-        avEl.textContent = prof.avatarGlyph;
+        avEl.innerHTML = svgIcon(avatarIconName(prof.avatarId));
       }
     }
   }
@@ -923,7 +1966,7 @@ export class BigPictureController {
     if (this.padStyle === 'ps') {
       if (padLabel) padLabel.textContent = t.padPs;
       host.innerHTML =
-        `<span><kbd>✕</kbd> ${t.promptSelect}</span><span><kbd>○</kbd> ${t.promptBack}</span><span><kbd>□</kbd> ${t.promptHost}</span><span><kbd>L1/R1</kbd> ${t.promptTab}</span><span><kbd>L1+R1+Start</kbd> ${t.promptQuickMenu}</span>`;
+        `<span><kbd>${svgIcon('ps-cross', 'i', 12)}</kbd> ${t.promptSelect}</span><span><kbd>${svgIcon('ps-circle', 'i', 12)}</kbd> ${t.promptBack}</span><span><kbd>${svgIcon('ps-square', 'i', 12)}</kbd> ${t.promptHost}</span><span><kbd>L1/R1</kbd> ${t.promptTab}</span><span><kbd>L1+R1+Start</kbd> ${t.promptQuickMenu}</span>`;
     } else if (this.padStyle === 'xbox') {
       if (padLabel) padLabel.textContent = t.padXbox;
       host.innerHTML =
@@ -941,6 +1984,10 @@ export class BigPictureController {
 
     const poll = (now: number) => {
       if (!this.active) return;
+      if (this.externalRunning) {
+        this.padRaf = requestAnimationFrame(poll);
+        return;
+      }
       const pads = nativeGetGamepads();
       let pad: Gamepad | null = null;
       for (const p of pads) {
@@ -969,18 +2016,34 @@ export class BigPictureController {
           if (down(4) && down(5) && justPressed(9)) {
             this.toggleInGameOverlay();
           } else if (this.inGameOverlayOpen) {
-            const tiles = Array.from(document.querySelectorAll<HTMLElement>('.bp-ov-tile, #bp-ov-exit-desktop'));
-            const cur = tiles.indexOf(document.activeElement as HTMLElement);
+            const focusables = Array.from(
+              document.querySelectorAll<HTMLElement>(
+                '.bp-ov-tile, #bp-ov-vol, #bp-ov-filter, #bp-ov-bezel, #bp-ov-aspect, #bp-ov-exit-desktop'
+              )
+            );
+            const active = document.activeElement as HTMLElement | null;
+            const cur = active ? focusables.indexOf(active) : -1;
             if (justPressed(1)) {
               this.setInGameOverlay(false);
+            } else if (active instanceof HTMLInputElement && active.type === 'range' && (justPressed(15) || justPressed(14))) {
+              const step = justPressed(15) ? 5 : -5;
+              const nextV = Math.max(0, Math.min(100, Number(active.value) + step));
+              active.value = String(nextV);
+              active.dispatchEvent(new Event('input'));
+              this.playSfx('move');
+            } else if (active instanceof HTMLSelectElement && (justPressed(15) || justPressed(14))) {
+              const dir = justPressed(15) ? 1 : -1;
+              active.selectedIndex = (active.selectedIndex + dir + active.options.length) % active.options.length;
+              active.dispatchEvent(new Event('change'));
+              this.playSfx('move');
             } else if (justPressed(15) || justPressed(13)) {
-              tiles[(cur + 1 + tiles.length) % tiles.length]?.focus();
+              focusables[(cur + 1 + focusables.length) % focusables.length]?.focus();
               this.playSfx('move');
             } else if (justPressed(14) || justPressed(12)) {
-              tiles[(cur - 1 + tiles.length) % tiles.length]?.focus();
+              focusables[(cur - 1 + focusables.length) % focusables.length]?.focus();
               this.playSfx('move');
             } else if (justPressed(0)) {
-              (document.activeElement as HTMLElement | null)?.click();
+              active?.click();
             }
           }
         } else {
@@ -989,6 +2052,23 @@ export class BigPictureController {
           if (bootEl && !bootEl.classList.contains('hidden')) {
             if (justPressed(0) || justPressed(1) || justPressed(9)) {
               this.finishBoot(true);
+            }
+          } else if (this.activeTab === 'settings') {
+            if (justPressed(5)) this.cycleTab(1);
+            if (justPressed(4)) this.cycleTab(-1);
+            if (justPressed(1)) {
+              this.playSfx('back');
+              this.setTab('home');
+            }
+            if (justPressed(13) || justPressed(12)) {
+              const tabs = Array.from(document.querySelectorAll<HTMLButtonElement>('#bp-settings-host .ps-rail [data-tab]'));
+              const cur = tabs.findIndex((t) => t.classList.contains('active'));
+              if (tabs.length && cur >= 0) {
+                const next = (cur + (justPressed(13) ? 1 : -1) + tabs.length) % tabs.length;
+                tabs[next]?.click();
+                tabs[next]?.focus();
+                this.playSfx('move');
+              }
             }
           } else {
             if (justPressed(15)) this.moveFocus(1);
@@ -1007,7 +2087,13 @@ export class BigPictureController {
             }
             if (justPressed(1)) {
               this.playSfx('back');
-              this.exit();
+              if (this.activeTab === 'systems' && this.selectedSystemId) {
+                this.selectedSystemId = null;
+                this.focusedIndex = 0;
+                this.renderCurrentTab();
+              } else {
+                this.exit();
+              }
             }
 
             // Left analog stick smooth repeat
@@ -1044,6 +2130,46 @@ export class BigPictureController {
     this.padRaf = requestAnimationFrame(poll);
   }
 
+  private async launchExternalWithOverlay(game: StationScannedGame): Promise<void> {
+    const ov = this.el('bp-ext-overlay');
+    const badge = this.el('bp-ext-badge');
+    const titleEl = this.el('bp-ext-title');
+    const subEl = this.el('bp-ext-sub');
+    const sysDef = getStationSystem(game.system, this.bridge.getStationCustomSystems());
+    const emuName = sysDef?.defaultEmulator || game.system.toUpperCase();
+
+    this.stopBgVideo();
+    this.externalRunning = true;
+    if (badge) badge.textContent = sysDef?.shortTag || game.system.toUpperCase();
+    if (titleEl) titleEl.textContent = game.title;
+    if (subEl) subEl.textContent = `${emuName}…`;
+    ov?.classList.remove('hidden');
+
+    const res = await this.bridge.launchStationGame(game, (st) => {
+      if (st && st.running) {
+        if (subEl) subEl.textContent = `${emuName} · ${formatPlaytime(st.elapsedSec)}`;
+      } else {
+        this.externalRunning = false;
+        ov?.classList.add('hidden');
+        this.renderCurrentTab();
+      }
+    });
+
+    if (!res.ok) {
+      this.externalRunning = false;
+      if (subEl) subEl.textContent = res.error || 'Launch failed';
+      window.setTimeout(() => ov?.classList.add('hidden'), 2600);
+    } else if (!this.externalRunning) {
+      ov?.classList.add('hidden');
+    } else if (game.steamAppId) {
+      // Steam URI launches detached via Steam client
+      window.setTimeout(() => {
+        this.externalRunning = false;
+        ov?.classList.add('hidden');
+      }, 2400);
+    }
+  }
+
   private getSfxAudio(): AudioContext | null {
     try {
       if (!this.sfxCtx || this.sfxCtx.state === 'closed') {
@@ -1058,25 +2184,12 @@ export class BigPictureController {
     }
   }
 
-  private playBootChime(): void {
+  private playBootChime(style = 'neon-core', customPack = getCustomIntroByStyleId(style)): void {
     const s = this.bridge.getSettings();
     if (!s.bpUiSfx || s.muted) return;
     const ctx = this.getSfxAudio();
     if (!ctx) return;
-    const now = ctx.currentTime + 0.15;
-    const notes = [261.63, 329.63, 392.0, 523.25]; // Warm Cmaj7 retro console chord
-    notes.forEach((freq, i) => {
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = i === 3 ? 'triangle' : 'sine';
-      osc.frequency.setValueAtTime(freq, now + i * 0.09);
-      gain.gain.setValueAtTime(0.0001, now + i * 0.09);
-      gain.gain.exponentialRampToValueAtTime(0.055 * (s.volume / 100), now + i * 0.09 + 0.08);
-      gain.gain.exponentialRampToValueAtTime(0.0001, now + i * 0.09 + 1.15);
-      osc.connect(gain).connect(ctx.destination);
-      osc.start(now + i * 0.09);
-      osc.stop(now + i * 0.09 + 1.2);
-    });
+    playIntroAudio(ctx, style, s.volume, customPack);
   }
 
   private playSfx(kind: 'move' | 'select' | 'back' | 'tab'): void {

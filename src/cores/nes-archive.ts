@@ -220,6 +220,8 @@ export interface CustomServerGameItem {
   fileName: string;
   downloadUrl: string;
   coverUrl: string;
+  videoId?: string;
+  videoStartSec?: number;
   description: string;
   tags: string[];
   size: number;
@@ -249,6 +251,8 @@ export async function fetchCustomServerGames(
       fileName: String(g.fileName || 'game.rom'),
       downloadUrl: resolvedUrl,
       coverUrl: resolvedCover,
+      videoId: /^[A-Za-z0-9_-]{11}$/.test(String(g.videoId || '')) ? String(g.videoId) : '',
+      videoStartSec: Math.max(0, Number(g.videoStartSec || 0)) | 0,
       description: String(g.description || ''),
       tags: Array.isArray(g.tags) ? g.tags.map(String).slice(0, 4) : [],
       size: Number(g.size || 0),

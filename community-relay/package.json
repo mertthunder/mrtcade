@@ -1,0 +1,13 @@
+{
+  "name": "mrtcade-community-relay",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Open-source self-hosted game library & P2P signaling relay for mrtcade (mrtcade-library/v1)",
+  "license": "MIT",
+  "scripts": {
+    "start": "node server.mjs"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}

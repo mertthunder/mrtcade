@@ -6,6 +6,11 @@
     <meta name="theme-color" content="#121110" />
     <meta name="mobile-web-app-capable" content="yes" />
     <title>mrtcade</title>
+    <script>
+      if (location.search.indexOf('autobp=1') !== -1) {
+        document.documentElement.classList.add('bp-autoboot-cover');
+      }
+    </script>
     <link
       rel="icon"
       type="image/svg+xml"
@@ -16,7 +21,7 @@
   <body>
     <div id="drop-overlay" class="drop-overlay hidden">
       <div class="drop-box">
-        <strong>ROM / SWF Dosyasını Bırak</strong>
+        <strong data-i18n="dropRomTitle">ROM / SWF Dosyasını Bırak</strong>
         <span>.nes · .sfc · .gba · .md · .chd · .iso · .swf</span>
       </div>
     </div>
@@ -44,7 +49,7 @@
 
         <button id="btn-runtime-switch" class="btn btn-ghost hidden" type="button">
           <svg class="i" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M3 9h18M9 4v5" /></svg>
-          <span id="runtime-switch-text">Masaüstü modu</span>
+          <span id="runtime-switch-text" data-i18n="btnOpenAppWin">Desktop Mode</span>
         </button>
 
         <div class="indicator">
@@ -65,15 +70,20 @@
           <svg class="i" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7" /><path d="M20 20l-3.5-3.5" /></svg>
         </button>
 
+        <button id="btn-friends-top" class="btn btn-ghost friends-top-btn" type="button" data-i18n-title="tabFriends" title="Friends">
+          <svg class="i" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+          <span id="top-friends-badge" class="fr-top-count hidden">0</span>
+        </button>
+
         <button id="btn-profile-pill" class="profile-pill" type="button" data-i18n-title="profileTooltip">
           <span class="pp-wrap">
-            <span id="top-avatar-glyph" class="avatar-badge">A</span>
+            <span id="top-avatar-glyph" class="avatar-badge"></span>
             <i id="top-pp-status" class="pp-status-dot"></i>
           </span>
           <span id="top-nick-label">Oyuncu</span>
         </button>
 
-        <button id="btn-big-picture" class="btn btn-bp-trigger" type="button" title="Geniş Ekran Modu (TV / Gamepad · F10)">
+        <button id="btn-big-picture" class="btn btn-bp-trigger" type="button" data-i18n-title="bpTriggerTip" title="Big Picture Mode (TV / Gamepad · F10)">
           <svg class="i" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="13" rx="2"/><path d="M8 21h8M12 17v4"/><path d="M7 10.5h3M8.5 9v3"/><circle cx="15.5" cy="10" r="0.9" fill="currentColor" stroke="none"/><circle cx="17.5" cy="11.5" r="0.9" fill="currentColor" stroke="none"/></svg>
           <span>Geniş Ekran</span>
         </button>
@@ -96,9 +106,11 @@
               <button type="button" class="hub-pill" data-hub-con="sega">SEGA</button>
               <button type="button" class="hub-pill" data-hub-con="ps1">PS1</button>
               <button type="button" class="hub-pill" data-hub-con="flash">Flash</button>
+              <button type="button" class="hub-pill" data-hub-con="station">Station</button>
             </div>
             <div class="hub-tools-right">
               <input id="hub-search" class="hub-search" type="search" data-i18n-ph="hubSearchPh" placeholder="Kütüphanede ara…" />
+              <button id="btn-hub-station" class="btn btn-sm" type="button" data-i18n="hubStationBtn">Station &amp; Emulators</button>
               <button id="btn-hub-upload" class="btn btn-accent btn-sm" type="button" data-i18n="hubAddRom">+ ROM Seç</button>
             </div>
           </div>
@@ -108,10 +120,10 @@
             <div class="hub-hero-copy">
               <div class="hub-hero-kicker">
                 <span id="hub-hero-console" class="hub-badge">NES · SNES · GBA · SEGA · PS1 · FLASH</span>
-                <span id="hub-hero-time" class="hub-hero-time">Hazır</span>
+                <span id="hub-hero-time" class="hub-hero-time" data-i18n="hubHeroReady">Hazır</span>
               </div>
               <h1 id="hub-hero-title" class="hub-hero-title">mrtcade v2.4</h1>
-              <p id="hub-hero-sub" class="hub-hero-sub">Kütüphanenden bir oyun seç, pencereye ROM sürükle-bırak veya aşağıdaki açık arşivlerden tek tıkla başlat.</p>
+              <p id="hub-hero-sub" class="hub-hero-sub" data-i18n="hubHeroDefaultSub">Kütüphanenden bir oyun seç, pencereye ROM sürükle-bırak veya aşağıdaki açık arşivlerden tek tıkla başlat.</p>
               <div class="hub-hero-actions">
                 <button id="btn-hero-play" class="btn" type="button" data-i18n="heroPlaySolo">▶ Tek Kişilik Oyna</button>
                 <button id="btn-hero-host" class="btn btn-accent" type="button" data-i18n="heroHostRoom">Netplay Odası Kur</button>
@@ -130,23 +142,23 @@
           </div>
           <div class="hub-archive-strip">
             <button type="button" class="arch-chip-card accent" data-open-arch="custom">
-              <strong>mrtcade Özel Kütüphane</strong>
-              <span id="hub-custom-count">Tüm konsollar · Sunucu kataloğu</span>
+              <strong data-i18n="hubArchCustom">mrtcade Özel Kütüphane</strong>
+              <span id="hub-custom-count" data-i18n="hubArchCustomSub">Tüm konsollar · Sunucu kataloğu</span>
             </button>
             <button type="button" class="arch-chip-card" data-open-arch="nes">
-              <strong>NES Arşivi</strong>
+              <strong data-i18n="hubArchNes">NES Arşivi</strong>
               <span>Homebrew Hub · .nes</span>
             </button>
             <button type="button" class="arch-chip-card" data-open-arch="gba">
-              <strong>GBA Arşivi</strong>
+              <strong data-i18n="hubArchGba">GBA Arşivi</strong>
               <span>Homebrew Hub · .gba / .gbc</span>
             </button>
             <button type="button" class="arch-chip-card" data-open-arch="ps1">
-              <strong>PS1 Açık Arşivi</strong>
+              <strong data-i18n="hubArchPs1">PS1 Açık Arşivi</strong>
               <span>Internet Archive · Homebrew &amp; Demo</span>
             </button>
             <button type="button" class="arch-chip-card" data-open-arch="flash">
-              <strong>Flash Arşivi</strong>
+              <strong data-i18n="hubArchFlash">Flash Arşivi</strong>
               <span>Internet Archive · 100K+ SWF</span>
             </button>
           </div>
@@ -164,21 +176,21 @@
           <div class="hub-lobby-head">
             <div>
               <strong data-i18n="hubLiveRooms">Canlı Odalar</strong>
-              <div id="hub-lobby-meta" class="hint" style="margin:2px 0 0;">Bağlanıyor…</div>
+              <div id="hub-lobby-meta" class="hint" style="margin:2px 0 0;" data-i18n="hubConnecting">Bağlanıyor…</div>
             </div>
             <button id="btn-hub-lobby-refresh" class="btn btn-sm btn-ghost" type="button" data-i18n="refreshBtn">yenile</button>
           </div>
           <!-- Mobile Quick Play Card (Screen 3: Relay/P2P + Join Code + Native Share) -->
           <div class="mob-quick-net mobile-only">
             <div class="mob-net-toggle">
-              <button id="mob-net-relay" class="active" type="button">Şifreli Köprü (IP Gizli)</button>
-              <button id="mob-net-direct" type="button">Doğrudan P2P</button>
+              <button id="mob-net-relay" class="active" type="button" data-i18n="optPrivacyRelay">Şifreli Köprü (IP Gizli)</button>
+              <button id="mob-net-direct" type="button" data-i18n="optPrivacyDirect">Doğrudan P2P</button>
             </div>
             <div class="mob-join-row">
-              <input id="mob-join-code" type="text" maxlength="24" placeholder="8 haneli oda kodu…" autocomplete="off" />
-              <button id="btn-mob-join" class="btn btn-accent btn-sm" type="button">Katıl</button>
+              <input id="mob-join-code" type="text" maxlength="24" data-i18n-ph="guestPlaceholder" placeholder="8 haneli oda kodu…" autocomplete="off" />
+              <button id="btn-mob-join" class="btn btn-accent btn-sm" type="button" data-i18n="lobbyJoinBtn">Katıl</button>
             </div>
-            <button id="btn-mob-share-host" class="btn btn-sm" style="width:100%;" type="button">Oda Kur &amp; Davet Linki Paylaş</button>
+            <button id="btn-mob-share-host" class="btn btn-sm" style="width:100%;" type="button" data-i18n="mobHostShare">Oda Kur &amp; Davet Linki Paylaş</button>
           </div>
           <div id="hub-lobby-list" class="hub-lobby-list"></div>
           <div class="hub-lobby-foot">
@@ -191,20 +203,20 @@
       <main id="view-play" class="stage">
         <!-- Mobile Floating Top HUD Pill (Screen 2: Landscape / Portrait Play) -->
         <div id="mobile-hud-pill" class="mobile-hud-pill mobile-only">
-          <button id="mob-hud-back" class="mob-hud-btn" type="button" title="Kütüphaneye dön">
+          <button id="mob-hud-back" class="mob-hud-btn" type="button" data-i18n-title="navHub" title="Library">
             <svg class="i" viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg>
           </button>
           <span id="mob-hud-ping" class="mob-hud-ping">● Solo</span>
-          <button id="mob-hud-saves" class="mob-hud-btn" type="button" title="Kayıt Yuvaları">
+          <button id="mob-hud-saves" class="mob-hud-btn" type="button" data-i18n-title="saveSlotsTitle" title="Save Slots">
             <svg class="i" viewBox="0 0 24 24"><path d="M5 4h11l3 3v13H5z"/><path d="M8 4v5h7V4"/></svg>
           </button>
-          <button id="mob-hud-chat" class="mob-hud-btn" type="button" title="Sohbet">
+          <button id="mob-hud-chat" class="mob-hud-btn" type="button" data-i18n-title="chatTitle" title="Chat">
             <svg class="i" viewBox="0 0 24 24"><path d="M4 5h16v11H8l-4 3z"/></svg>
           </button>
-          <button id="mob-hud-pad" class="mob-hud-btn active" type="button" title="Dokunmatik Kolu Göster/Gizle">
+          <button id="mob-hud-pad" class="mob-hud-btn active" type="button" data-i18n-title="lblVpad" title="Touch Gamepad">
             <svg class="i" viewBox="0 0 24 24"><rect x="2" y="7" width="20" height="10" rx="4"/><path d="M6 12h4M8 10v4"/><circle cx="15.5" cy="11" r="1"/><circle cx="17.5" cy="13" r="1"/></svg>
           </button>
-          <button id="mob-hud-drawer" class="mob-hud-btn" type="button" title="Oda &amp; Seçenekler">
+          <button id="mob-hud-drawer" class="mob-hud-btn" type="button" data-i18n-title="ssoRoomPanel" title="Room Panel">
             <svg class="i" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
           </button>
         </div>
@@ -218,14 +230,15 @@
             <div id="stage-status-overlay" class="stage-status-overlay hidden">
               <div class="sso-card">
                 <div class="sso-spinner"></div>
-                <strong id="sso-title">Odaya bağlanılıyor…</strong>
-                <p id="sso-text">Güvenli bağlantı ve oyun eşitlemesi hazırlanıyor.</p>
+                <strong id="sso-title" data-i18n="ssoConnecting">Odaya bağlanılıyor…</strong>
+                <p id="sso-text" data-i18n="ssoSub">Güvenli bağlantı ve oyun eşitlemesi hazırlanıyor.</p>
                 <div id="sso-prog-wrap" class="sso-prog-wrap hidden">
                   <div id="sso-prog-fill" class="sso-prog-fill"></div>
                 </div>
                 <div class="sso-actions">
-                  <button id="sso-btn-drawer" class="btn btn-sm" type="button">Oda Paneli</button>
-                  <button id="sso-btn-back" class="btn btn-sm btn-ghost" type="button">Lobiye Dön</button>
+                  <button id="sso-btn-pick-rom" class="btn btn-sm btn-accent hidden" type="button" data-i18n="ssoManualRomBtn">Oyun Dosyasını Seç</button>
+                  <button id="sso-btn-drawer" class="btn btn-sm" type="button" data-i18n="ssoRoomPanel">Oda Paneli</button>
+                  <button id="sso-btn-back" class="btn btn-sm btn-ghost" type="button" data-i18n="ssoBackLobby">Lobiye Dön</button>
                 </div>
               </div>
             </div>
@@ -277,7 +290,7 @@
               <button id="btn-reset" class="btn btn-ghost icon-btn" type="button" data-i18n-title="resetTitle">
                 <svg class="i" viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 0 2.4-5.7" /><path d="M4 4v4h4" /></svg>
               </button>
-              <button id="btn-cinema-toggle" class="btn btn-ghost icon-btn" type="button" title="Sinema Odak Modu">
+              <button id="btn-cinema-toggle" class="btn btn-ghost icon-btn" type="button" data-i18n-title="cinemaFocusTitle" title="Cinema Focus Mode">
                 <svg class="i" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M15 5v14"/></svg>
               </button>
               <button id="btn-fullscreen" class="btn btn-ghost icon-btn" type="button" data-i18n-title="fullscreenTitle">
@@ -360,7 +373,7 @@
       <aside class="side">
         <div class="bp-drawer-bar">
           <span id="bp-drawer-title">Oda / Netplay</span>
-          <button id="bp-drawer-close" class="bp-ov-x" type="button" title="Kapat (Esc)">✕</button>
+          <button id="bp-drawer-close" class="bp-ov-x" type="button" title="Close (Esc)"><svg class="i" viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></svg></button>
         </div>
         <!-- 01 Oyun -->
         <section class="sec">
@@ -392,13 +405,13 @@
 
           <button id="btn-open-gba-lib-side" class="btn btn-lib-side hidden" type="button">
             <svg class="i" viewBox="0 0 24 24"><rect x="2.5" y="7" width="19" height="10" rx="3" /><path d="M7 12h3M8.5 10.5v3" /><circle cx="16" cy="11" r="1" /><circle cx="18" cy="13" r="1" /></svg>
-            <span>GBA Arşivinde Ara</span>
+            <span data-i18n="btnGbaLib">GBA Arşivinde Ara</span>
             <small>Homebrew Hub</small>
           </button>
 
           <button id="btn-open-ps1-lib-side" class="btn btn-lib-side hidden" type="button">
             <svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" /><circle cx="12" cy="12" r="3" /></svg>
-            <span>PS1 Açık Arşivinde Ara</span>
+            <span data-i18n="btnPs1Lib">PS1 Açık Arşivinde Ara</span>
             <small>Internet Archive</small>
           </button>
 
@@ -410,8 +423,8 @@
 
           <button id="btn-open-custom-lib-side" class="btn btn-lib-side" type="button">
             <svg class="i" viewBox="0 0 24 24"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/></svg>
-            <span>mrtcade Özel Kütüphane</span>
-            <small>Tüm Konsollar</small>
+            <span data-i18n="hubArchCustom">mrtcade Özel Kütüphane</span>
+            <small data-i18n="storAllConsoles">Tüm Konsollar</small>
           </button>
 
           <div id="rom-transfer-box" class="transfer-box hidden">
@@ -468,7 +481,7 @@
               <button id="btn-copy-invite-link" class="btn btn-ghost" type="button" disabled title="Davet Linki Kopyala">Link</button>
             </div>
             <div class="nanoid-box">
-              <input id="txt-host-password" class="text-input pw-input" type="password" maxlength="32" autocomplete="off" data-i18n-ph="roomPwOptPh" placeholder="🔒 Oda şifresi (isteğe bağlı)" />
+              <input id="txt-host-password" class="text-input pw-input" type="password" maxlength="32" autocomplete="off" data-i18n-ph="roomPwOptPh" placeholder="Oda şifresi (isteğe bağlı)" />
             </div>
             <div class="row">
               <button id="btn-create-offer" class="btn btn-accent" type="button" data-i18n="createOfferBtn">Davet kodu oluştur</button>
@@ -482,7 +495,7 @@
               <input id="txt-guest-offer-input" class="nanoid-input" type="text" maxlength="64" data-i18n-ph="guestPlaceholder" placeholder="Kodu yapıştır" />
             </div>
             <div class="nanoid-box">
-              <input id="txt-guest-password" class="text-input pw-input" type="password" maxlength="32" autocomplete="off" data-i18n-ph="roomPwPh" placeholder="🔒 Oda şifresi (varsa)" />
+              <input id="txt-guest-password" class="text-input pw-input" type="password" maxlength="32" autocomplete="off" data-i18n-ph="roomPwPh" placeholder="Oda şifresi (varsa)" />
             </div>
             <div class="row">
               <button id="btn-create-answer" class="btn btn-accent" type="button" data-i18n="joinBtn">Odaya katıl</button>
@@ -517,23 +530,23 @@
       <nav id="mobile-bottom-nav" class="mobile-bottom-nav" aria-label="Main Navigation">
         <button id="mb-tab-hub" class="mb-tab active" type="button">
           <svg class="i" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
-          <span>Kütüphane</span>
+          <span data-i18n="navHub">Kütüphane</span>
         </button>
         <button id="mb-tab-play" class="mb-tab" type="button">
           <svg class="i" viewBox="0 0 24 24"><rect x="2.5" y="4" width="19" height="14" rx="2"/><path d="M8 21h8M12 18v3"/></svg>
-          <span>Oyun Ekranı</span>
+          <span data-i18n="navPlay">Oyun Ekranı</span>
         </button>
         <button id="mb-tab-lobby" class="mb-tab" type="button">
           <svg class="i" viewBox="0 0 24 24"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
-          <span id="mb-lobby-lbl">Lobi</span>
+          <span id="mb-lobby-lbl" data-i18n="hubLobbyShort">Lobi</span>
         </button>
         <button id="mb-tab-archives" class="mb-tab" type="button">
           <svg class="i" viewBox="0 0 24 24"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5M2 12l10 5 10-5"/></svg>
-          <span>Arşivler</span>
+          <span data-i18n="navArchives">Arşivler</span>
         </button>
         <button id="mb-tab-profile" class="mb-tab" type="button">
           <svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 20a8 8 0 0 1 16 0"/></svg>
-          <span>Profil</span>
+          <span data-i18n="tabProfile">Profil</span>
         </button>
       </nav>
     </div>
@@ -565,7 +578,7 @@
           <input id="ob-nick" class="text-input ob-input" type="text" maxlength="20" autocomplete="off" placeholder="" required />
           <div class="ob-preview">
             <span data-i18n="obPreviewLbl">Canlı Lobide Görünümün:</span>
-            <strong id="ob-preview-chip">👤 Oyuncu · 10.64.x.y</strong>
+            <strong id="ob-preview-chip"><svg class="i" viewBox="0 0 24 24" style="width:14px;height:14px;vertical-align:-2px;margin-right:4px;"><circle cx="12" cy="8" r="4"/><path d="M4.5 20a7.5 7.5 0 0 1 15 0"/></svg>Oyuncu · 10.64.x.y</strong>
           </div>
           <div id="ob-err" class="ob-err"></div>
         </div>
@@ -583,26 +596,77 @@
       </form>
     </dialog>
 
-    <!-- Ayarlar -->
-    <dialog id="settings" class="settings">
-      <div class="dlg">
-        <div class="dlg-head">
-          <h3 data-i18n="settingsTitle">Ayarlar</h3>
-          <button id="btn-close-settings" class="btn btn-ghost icon-btn" type="button" title="Close">
-            <svg class="i" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" /></svg>
-          </button>
+    <!-- Ayarlar (PlayStation 5 System Settings UI) -->
+    <dialog id="settings" class="settings ps-settings">
+      <div class="dlg ps-dlg">
+        <div class="ps-ambient" aria-hidden="true"></div>
+        <div class="dlg-head ps-head">
+          <div class="ps-head-title">
+            <button id="btn-ps-back" class="btn btn-ghost icon-btn ps-mobile-back hidden" type="button" title="Back">
+              <svg class="i" viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg>
+            </button>
+            <svg class="i ps-head-ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+            <div class="ps-crumb">
+              <h3 data-i18n="settingsTitle">Ayarlar</h3>
+              <span class="ps-crumb-sep" aria-hidden="true">/</span>
+              <span class="ps-head-sub" id="ps-active-cat-label">Display</span>
+            </div>
+          </div>
+          <div class="ps-head-right">
+            <span id="ps-clock" class="ps-clock">00:00</span>
+            <button id="btn-close-settings" class="btn btn-ghost icon-btn ps-close-btn" type="button" title="Close (Esc)">
+              <svg class="i" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" /></svg>
+            </button>
+          </div>
         </div>
 
-        <nav class="dlg-tabs">
-          <button class="active" data-tab="display" type="button" data-i18n="tabDisplay">Görüntü</button>
-          <button data-tab="audio" type="button" data-i18n="tabAudio">Ses</button>
-          <button data-tab="keys" type="button" data-i18n="tabKeys">Klavye ve fare</button>
-          <button data-tab="pad" type="button" data-i18n="tabPad">Kol</button>
-          <button data-tab="net" type="button" data-i18n="tabNet">Ağ</button>
-          <button data-tab="profile" type="button" data-i18n="tabProfile">Profil</button>
-        </nav>
+        <div class="ps-shell">
+          <nav class="dlg-tabs ps-rail">
+            <button data-tab="profile" type="button">
+              <svg class="i" viewBox="0 0 24 24"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+              <span data-i18n="tabProfile">Hesap &amp; Profil</span>
+            </button>
+            <button data-tab="friends" type="button" id="tab-friends-btn">
+              <svg class="i" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+              <span data-i18n="tabFriends">Arkadaşlar</span>
+              <em id="ps-friends-pill" class="ps-rail-badge hidden">0</em>
+            </button>
+            <button data-tab="libraries" type="button" id="tab-libraries-btn">
+              <svg class="i" viewBox="0 0 24 24"><circle cx="8" cy="12" r="4"/><path d="M12 12h9M17 12v3M20 12v2.5"/></svg>
+              <span data-i18n="tabLibraries">Kütüphane Anahtarları</span>
+              <em id="ps-keys-pill" class="ps-rail-badge hidden">0</em>
+            </button>
+            <button class="active" data-tab="display" type="button">
+              <svg class="i" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg>
+              <span data-i18n="tabDisplay">Görüntü</span>
+            </button>
+            <button data-tab="audio" type="button">
+              <svg class="i" viewBox="0 0 24 24"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
+              <span data-i18n="tabAudio">Ses</span>
+            </button>
+            <button data-tab="keys" type="button">
+              <svg class="i" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M6 8h.01M10 8h.01M14 8h.01M18 8h.01M8 12h.01M12 12h.01M16 12h.01M7 16h10"/></svg>
+              <span data-i18n="tabKeys">Klavye ve fare</span>
+            </button>
+            <button data-tab="pad" type="button">
+              <svg class="i" viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="4"/><path d="M6 12h4M8 10v4M15 11h.01M18 13h.01"/></svg>
+              <span data-i18n="tabPad">Oyun Kolu</span>
+            </button>
+            <button data-tab="net" type="button">
+              <svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M2 12h20M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+              <span data-i18n="tabNet">Ağ &amp; Netplay</span>
+            </button>
+            <button data-tab="storage" type="button" id="tab-storage-btn">
+              <svg class="i" viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14a9 3 0 0 0 18 0V5"/><path d="M3 12a9 3 0 0 0 18 0"/></svg>
+              <span data-i18n="tabStorage">Depolama</span>
+            </button>
+            <button data-tab="station" type="button" id="tab-station-btn">
+              <svg class="i" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M7 20h10M12 16v4M7 9h3M8.5 7.5v3"/><circle cx="15.5" cy="9" r="0.9" fill="currentColor" stroke="none"/><circle cx="17.5" cy="11" r="0.9" fill="currentColor" stroke="none"/></svg>
+              <span data-i18n="tabStation">Station &amp; Emulators</span>
+            </button>
+          </nav>
 
-        <div class="dlg-body">
+          <div class="dlg-body ps-content">
           <!-- Görüntü -->
           <section class="panel active" data-panel="display">
             <div class="field">
@@ -643,16 +707,16 @@
               <span class="hint" data-i18n="hintVideoFilter">Performansı etkilemeyen saf CSS retro filtreleri.</span>
             </div>
             <div class="field">
-              <label for="s-bezel">Ekran çerçevesi (Bezel)</label>
+              <label for="s-bezel" data-i18n="lblBezel">Ekran çerçevesi (Bezel)</label>
               <select id="s-bezel" data-setting="bezel">
-                <option value="none">Çerçevesiz (Varsayılan)</option>
-                <option value="crt-pvm">Sony PVM Stüdyo Monitör</option>
-                <option value="gba-handheld">GBA El Konsolu Kasası</option>
-                <option value="arcade-cabinet">Klasik Arcade Kabin</option>
+                <option value="none" data-i18n="optBezelNone">Çerçevesiz (Varsayılan)</option>
+                <option value="crt-pvm" data-i18n="optBezelPvm">Sony PVM Stüdyo Monitör</option>
+                <option value="gba-handheld" data-i18n="optBezelGba">GBA El Konsolu Kasası</option>
+                <option value="arcade-cabinet" data-i18n="optBezelArcade">Klasik Arcade Kabin</option>
               </select>
             </div>
             <div class="field">
-              <label for="s-brightness">Parlaklık / Kontrast / Doygunluk</label>
+              <label for="s-brightness" data-i18n="lblColorTune">Parlaklık / Kontrast / Doygunluk</label>
               <div style="display:grid;gap:6px;">
                 <div class="range-wrap"><input id="s-brightness" type="range" min="60" max="140" data-setting="brightness" /><output data-out="brightness"></output></div>
                 <div class="range-wrap"><input id="s-contrast" type="range" min="60" max="150" data-setting="contrast" /><output data-out="contrast"></output></div>
@@ -683,30 +747,86 @@
               <span class="hint" data-i18n="hintVpad">Fareyle ya da dokunmatik ekranla oynamak için.</span>
             </div>
             <div class="field">
-              <label for="s-touch-opacity">Dokunmatik kol saydamlığı (Mobil)</label>
+              <label for="s-touch-opacity" data-i18n="lblTouchOpacity">Dokunmatik kol saydamlığı (Mobil)</label>
               <div class="range-wrap">
                 <input id="s-touch-opacity" type="range" min="20" max="100" data-setting="touchOpacity" />
                 <output data-out="touchOpacity"></output>
               </div>
             </div>
             <div class="field">
-              <label for="s-touch-haptics">Dokunmatik tuş titreşimi (Mobil)</label>
+              <label for="s-touch-haptics" data-i18n="lblTouchHaptics">Dokunmatik tuş titreşimi (Mobil)</label>
               <input id="s-touch-haptics" class="switch" type="checkbox" data-setting="touchHaptics" />
             </div>
             <div class="field">
-              <label for="s-bp-boot">Geniş Ekran açılış animasyonu</label>
+              <label for="s-bp-boot" data-i18n="lblBpBoot">Geniş Ekran açılış animasyonu</label>
               <input id="s-bp-boot" class="switch" type="checkbox" data-setting="bpBootAnim" />
             </div>
             <div class="field">
-              <label for="s-bp-sfx">Geniş Ekran arayüz sesleri (SFX)</label>
+              <label for="s-bp-bootstyle" data-i18n="lblBpBootStyle">Açılış efekti ve sesi</label>
+              <div class="ps-row-actions">
+                <select id="s-bp-bootstyle" data-setting="bpBootStyle">
+                  <option value="neon-core">Neon Core</option>
+                  <option value="sakura-8bit">8-Bit Sakura Fall</option>
+                  <option value="title-smash">Hero Title Card</option>
+                  <option value="matrix-rain">Digital Rain</option>
+                  <option value="starfield-warp">Starfield Warp</option>
+                  <option value="monolith">Monolith Glow</option>
+                  <option value="arcade-coin">Arcade Coin-Op</option>
+                  <option value="cyber-grid">Cyber Horizon</option>
+                  <option value="crt-retro">CRT Warmup</option>
+                  <option value="fast">Instant Snap</option>
+                </select>
+                <button id="btn-preview-intro" class="btn btn-sm" type="button" data-i18n="btnPreviewIntro">Önizle</button>
+              </div>
+            </div>
+            <div class="field stack">
+              <span class="lbl" data-i18n="lblCustomIntro">Topluluk Açılış Efektleri (Açık Kaynak)</span>
+              <div class="theme-actions">
+                <input id="intro-file-input" type="file" accept=".json" hidden />
+                <button id="btn-import-intro" class="btn btn-sm" type="button" data-i18n="btnImportIntro">Açılış efekti yükle (.json)</button>
+                <button id="btn-export-intro-tpl" class="btn btn-sm btn-ghost" type="button" data-i18n="btnExportIntro">Şablon indir</button>
+                <button id="btn-delete-intro" class="btn btn-sm btn-ghost hidden" type="button" data-i18n="btnDeleteIntro">Seçili özel efekti sil</button>
+              </div>
+              <span id="intro-status" class="hint" data-i18n="hintCustomIntro">Güvenli mrtcade-intro/v1 JSON formatı — özel renkler, katmanlar ve WebAudio ses notaları.</span>
+            </div>
+            <div class="field">
+              <label for="s-bp-bgvideo" data-i18n="lblBpBgVideo">Geniş Ekran arka plan oyun videosu</label>
+              <input id="s-bp-bgvideo" class="switch" type="checkbox" data-setting="bpBgVideo" />
+              <span class="hint" data-i18n="hintBpBgVideo">Oyun seçilince yönetici videosu varsa arkada hafif bulanık oynar.</span>
+            </div>
+            <div class="field">
+              <label for="s-bp-bgsound" data-i18n="lblBpBgSound">Arka plan videosu sesi</label>
+              <input id="s-bp-bgsound" class="switch" type="checkbox" data-setting="bpBgVideoSound" />
+            </div>
+            <div class="field">
+              <label for="s-bp-bgvol" data-i18n="lblBpBgVol">Arka plan video ses düzeyi</label>
+              <div class="range-wrap">
+                <input id="s-bp-bgvol" type="range" min="0" max="100" data-setting="bpBgVideoVolume" />
+                <output data-out="bpBgVideoVolume"></output>
+              </div>
+            </div>
+            <div class="field">
+              <label for="s-bp-bgblur" data-i18n="lblBpBgBlur">Arka plan bulanıklığı</label>
+              <div class="range-wrap">
+                <input id="s-bp-bgblur" type="range" min="2" max="20" data-setting="bpBgVideoBlur" />
+                <output data-out="bpBgVideoBlur"></output>
+              </div>
+            </div>
+            <div class="field">
+              <label for="s-bp-sfx" data-i18n="lblBpSfx">Geniş Ekran arayüz sesleri (SFX)</label>
               <input id="s-bp-sfx" class="switch" type="checkbox" data-setting="bpUiSfx" />
             </div>
             <div class="field">
-              <label for="s-bp-autopad">Kol takılıysa Geniş Ekran ile başla</label>
+              <label for="s-bp-always" data-i18n="lblBpAlways">Uygulamayı her zaman Geniş Ekran ile aç</label>
+              <input id="s-bp-always" class="switch" type="checkbox" data-setting="bpAlwaysStart" />
+              <span class="hint" data-i18n="hintBpAlways">mrtcade açıldığında doğrudan Geniş Ekran (Big Picture) modunda başlar.</span>
+            </div>
+            <div class="field">
+              <label for="s-bp-autopad" data-i18n="lblBpAutoPad">Kol takılıysa Geniş Ekran ile başla</label>
               <input id="s-bp-autopad" class="switch" type="checkbox" data-setting="bpAutoGamepad" />
             </div>
             <div class="field">
-              <label for="s-bp-overscan">Geniş Ekran TV kenar boşluğu (Overscan)</label>
+              <label for="s-bp-overscan" data-i18n="lblBpOverscan">Geniş Ekran TV kenar boşluğu (Overscan)</label>
               <div class="range-wrap">
                 <input id="s-bp-overscan" type="range" min="0" max="8" step="1" data-setting="bpOverscan" />
                 <output data-out="bpOverscan"></output>
@@ -876,6 +996,11 @@
               <span class="hint" data-i18n="hintPublicRoom">Açıkken web sitesindeki Canlı Lobi listesinde kullanıcı adın ve oyunun görünür.</span>
             </div>
             <div class="field">
+              <label for="s-auto-send-rom" data-i18n="lblAutoSendRom">Oyun dosyasını arkadaşa otomatik gönder</label>
+              <input id="s-auto-send-rom" class="switch" type="checkbox" data-setting="allowAutoSendRom" />
+              <span class="hint" data-i18n="hintAutoSendRom">Kapalıyken yerel ROM dosyan karşıya gönderilmez; arkadaşının kendi dosyasını seçmesi beklenir.</span>
+            </div>
+            <div class="field">
               <label for="s-web-sync-mode" data-i18n="lblWebSync">Flash / Web senkron modu</label>
               <select id="s-web-sync-mode" data-setting="webSyncMode">
                 <option value="remote-play" data-i18n="optSyncRemote">Sıfır-Desync Host Yayın (60fps WebRTC · Önerilen)</option>
@@ -919,38 +1044,221 @@
             </div>
           </section>
 
-          <!-- Profil -->
+          <!-- Depolama & Önbellek Yöneticisi -->
+          <section class="panel" data-panel="storage">
+            <div class="stor-summary" id="stor-summary"></div>
+            <div class="stor-bar"><span id="stor-bar-rom"></span><span id="stor-bar-state"></span></div>
+            <div class="stor-legend"><i class="d-rom"></i> <span id="stor-leg-rom"></span> <i class="d-state"></i> <span id="stor-leg-state"></span> <span id="stor-leg-quota" class="stor-quota"></span></div>
+            <div class="stor-tools">
+              <select id="stor-filter">
+                <option value="all" data-i18n="storAllConsoles">Tüm konsollar</option>
+                <option value="nes">NES</option><option value="snes">SNES</option><option value="gba">GBA</option>
+                <option value="sega">SEGA</option><option value="ps1">PS1</option><option value="flash">Flash</option>
+              </select>
+              <select id="stor-sort">
+                <option value="size" data-i18n="storSortSize">En büyük</option>
+                <option value="recent" data-i18n="storSortRecent">Son oynanan</option>
+                <option value="name">A–Z</option>
+              </select>
+            </div>
+            <div id="stor-list" class="stor-list"></div>
+            <div class="stor-foot">
+              <button id="btn-stor-clear-states" class="btn btn-sm" type="button" data-i18n="storClearStates">Tüm kayıt slotlarını temizle</button>
+              <button id="btn-stor-clear-roms" class="btn btn-sm" type="button" data-i18n="storClearRoms">Tüm oyun önbelleğini temizle</button>
+            </div>
+          </section>
+
+          <!-- mrtcade Station & External Emulators (EmulationStation-Style) -->
+          <section class="panel" data-panel="station">
+            <div class="ps-section-card">
+              <div class="ps-card-head">
+                <span class="ps-card-title" data-i18n="stRootTitle">EmulationStation Root Folder</span>
+                <span id="station-game-count" class="hint">0</span>
+              </div>
+              <p class="hint" style="margin:0 0 10px;" data-i18n="stRootDesc">Pick one root folder (e.g. D:\Emulation) and mrtcade automatically creates or discovers roms/&lt;console&gt; folders and embedded emulators/ binaries inside it.</p>
+              <div class="st-input-row" style="margin-bottom:10px;">
+                <input id="s-station-root" class="text-input" type="text" data-i18n-ph="stRootPh" placeholder="Root folder path (e.g. D:\mrtcade-station)…" />
+                <button id="btn-station-pick-root" class="btn btn-sm" type="button" data-i18n="stBtnBrowseRoot">Browse Root</button>
+              </div>
+              <div class="st-toolbar">
+                <button id="btn-station-init-root" class="btn btn-sm btn-accent" type="button" data-i18n="stBtnInitRoot">Create Subfolders &amp; Map</button>
+                <button id="btn-station-detect" class="btn btn-sm" type="button" data-i18n="stBtnDetect">Auto-Detect Emulators</button>
+                <button id="btn-station-scan" class="btn btn-sm" type="button" data-i18n="stBtnScan">Scan All Folders</button>
+                <label class="st-steam-chk">
+                  <input id="s-station-steam" type="checkbox" checked />
+                  <span data-i18n="stIncludeSteam">Include Steam Library</span>
+                </label>
+              </div>
+              <div id="station-status" class="hint" style="margin-top:8px;"></div>
+            </div>
+
+            <div class="ps-section-card" style="margin-top:12px;">
+              <div class="ps-card-head">
+                <span class="ps-card-title" data-i18n="stCustomAddTitle">Add Custom System / Emulator Core / Library</span>
+              </div>
+              <form id="station-custom-form" class="st-sys-fields">
+                <div style="display:grid;grid-template-columns:1fr 110px 1fr;gap:8px;">
+                  <input id="st-cus-name" class="text-input" type="text" data-i18n-ph="stCustomNamePh" placeholder="System name (e.g. Nintendo 64)" required />
+                  <input id="st-cus-tag" class="text-input" type="text" maxlength="10" data-i18n-ph="stCustomTagPh" placeholder="Tag (N64)" required />
+                  <input id="st-cus-exts" class="text-input" type="text" data-i18n-ph="stCustomExtsPh" placeholder=".z64,.n64,.v64" />
+                </div>
+                <div class="st-input-row">
+                  <input id="st-cus-folder" class="text-input" type="text" data-i18n-ph="stFolderPh" placeholder="ROM folder path…" />
+                  <button id="btn-st-cus-folder" class="btn btn-sm" type="button" data-i18n="stBtnBrowseFolder">Browse Folder</button>
+                </div>
+                <div class="st-input-row">
+                  <input id="st-cus-exe" class="text-input" type="text" placeholder="Emulator .exe (e.g. retroarch.exe, project64.exe)" />
+                  <button id="btn-st-cus-exe" class="btn btn-sm" type="button" data-i18n="stBtnBrowseExe">Browse EXE</button>
+                </div>
+                <div class="st-input-row">
+                  <input id="st-cus-core" class="text-input" type="text" data-i18n-ph="stCustomCorePh" placeholder="Optional core (.dll for RetroArch)" />
+                  <button id="btn-st-cus-core" class="btn btn-sm" type="button" data-i18n="stBtnBrowseCore">Browse Core</button>
+                </div>
+                <div class="st-input-row">
+                  <input id="st-cus-args" class="text-input" type="text" data-i18n-ph="stCustomArgsPh" placeholder='CLI args (e.g. -f -L "{core}" "{rom}")' />
+                  <button class="btn btn-sm btn-accent" type="submit" data-i18n="stBtnAddCustom">+ Add System / Core</button>
+                </div>
+              </form>
+            </div>
+
+            <div id="station-systems-list" class="st-sys-list"></div>
+          </section>
+
+          <!-- Kütüphane Anahtarları & Topluluk Sunucuları -->
+          <section class="panel" data-panel="libraries">
+            <div class="ps-section-card">
+              <div class="ps-card-head">
+                <span class="ps-card-title" data-i18n="libKeyAddTitle">Kütüphane Anahtarı Ekle</span>
+                <button id="btn-libkeys-refresh" class="btn btn-sm btn-ghost" type="button" data-i18n="refreshBtn">yenile</button>
+              </div>
+              <p class="hint" style="margin:0 0 12px;" data-i18n="libKeyDesc">mrtcade.online üzerindeki özel kütüphane anahtarını (örn: mert-pack) veya topluluk relay sunucusunu (örn: retro@sunucu.com) yaz; oyunların Arşivler ve Geniş Ekran'da anında açılır.</p>
+              <form id="app-libkey-form" class="ps-inline-form">
+                <input id="app-libkey-input" class="text-input" type="text" data-i18n-ph="libKeyPh" placeholder="mert-pack veya key@sunucu.com" required />
+                <button id="btn-libkey-submit" class="btn btn-sm btn-accent" type="submit" data-i18n="libKeyAddBtn">Bağla</button>
+              </form>
+              <div id="app-libkey-status" class="hint" style="margin-top:8px;"></div>
+            </div>
+
+            <div class="ps-section-card">
+              <div class="ps-card-title" data-i18n="libKeyMountedTitle">Bağlı Kütüphaneler</div>
+              <div id="app-libkeys-list" class="ps-list"></div>
+            </div>
+          </section>
+
+          <!-- Arkadaşlar & Oda Geçmişi -->
+          <section class="panel" data-panel="friends">
+            <div id="app-fr-logged-out" class="ps-section-card">
+              <div class="ps-card-title" data-i18n="frTitle">mrtcade Arkadaşlar</div>
+              <p class="hint" style="margin:6px 0 14px;" data-i18n="frSignInHint">Arkadaşlarını görmek, tek tıkla odalarına katılmak ve Oda Geçmişini kaydetmek için mrtcade.online hesabına giriş yap.</p>
+              <button id="btn-fr-go-login" class="btn btn-accent" type="button" data-i18n="frGoLogin">Hesaba Giriş Yap →</button>
+            </div>
+
+            <div id="app-fr-logged-in" class="hidden">
+              <div class="ps-section-card">
+                <div class="ps-card-head">
+                  <span class="ps-card-title" data-i18n="frAddTitle">Arkadaş Ekle</span>
+                  <button id="btn-app-fr-refresh" class="btn btn-sm btn-ghost" type="button" data-i18n="refreshBtn">yenile</button>
+                </div>
+                <form id="app-fr-add-form" class="ps-inline-form">
+                  <input id="app-fr-target" class="text-input" type="text" data-i18n-ph="frTargetPh" placeholder="Kullanıcı adı veya e-posta…" required />
+                  <button class="btn btn-sm btn-accent" type="submit" data-i18n="frSendBtn">Gönder</button>
+                </form>
+                <div id="app-fr-status" class="hint" style="margin-top:6px;"></div>
+              </div>
+
+              <div class="ps-section-card" id="app-fr-incoming-wrap">
+                <div class="ps-card-title" data-i18n="frIncomingTitle">Gelen İstekler</div>
+                <div id="app-fr-incoming" class="ps-list"></div>
+              </div>
+
+              <div class="ps-section-card">
+                <div class="ps-card-title" data-i18n="frListTitle">Arkadaş Listesi</div>
+                <div id="app-fr-list" class="ps-list"></div>
+              </div>
+
+              <div class="ps-section-card">
+                <div class="ps-card-title" data-i18n="frHistoryTitle">Son Oda Geçmişim</div>
+                <div id="app-room-history" class="ps-list"></div>
+              </div>
+            </div>
+          </section>
+
+          <!-- Profil & mrtcade Hesabı -->
           <section class="panel" data-panel="profile">
+            <div class="ps-section-card" id="app-acc-card">
+              <div class="ps-card-head">
+                <span class="ps-card-title" data-i18n="accTitle">mrtcade.online Hesabı</span>
+                <span id="app-acc-pill" class="ps-status-tag" data-i18n="accGuest">Misafir</span>
+              </div>
+
+              <div id="app-acc-guest">
+                <div style="display:flex;gap:6px;margin-bottom:10px;">
+                  <button id="app-auth-mode-login" class="btn btn-sm btn-accent" type="button" data-i18n="accSignIn">Giriş Yap</button>
+                  <button id="app-auth-mode-reg" class="btn btn-sm btn-ghost" type="button" data-i18n="accRegister">Kayıt Ol</button>
+                </div>
+                <form id="app-auth-form" class="ps-auth-grid">
+                  <input id="app-auth-user" class="text-input hidden" type="text" data-i18n-ph="accUserPh" placeholder="Kullanıcı adı" />
+                  <input id="app-auth-email" class="text-input" type="email" data-i18n-ph="accEmailPh" placeholder="E-posta" required />
+                  <input id="app-auth-pass" class="text-input" type="password" data-i18n-ph="accPassPh" placeholder="Şifre" required />
+                  <button id="app-auth-submit" class="btn btn-sm btn-accent" type="submit" data-i18n="accSignIn">Giriş Yap</button>
+                </form>
+                <form id="app-otp-form" class="ps-auth-grid hidden">
+                  <div id="app-otp-hint" class="hint" data-i18n="accOtpHint">E-postana gelen 6 haneli doğrulama kodunu gir.</div>
+                  <input id="app-otp-code" class="text-input" type="text" inputmode="numeric" maxlength="6" placeholder="123456" />
+                  <div style="display:flex;gap:6px;">
+                    <button class="btn btn-sm btn-accent" type="submit" data-i18n="accVerifyBtn">Doğrula</button>
+                    <button id="app-otp-back" class="btn btn-sm btn-ghost" type="button" data-i18n="accBackBtn">Geri</button>
+                  </div>
+                </form>
+                <div id="app-auth-msg" class="hint" style="margin-top:8px;"></div>
+              </div>
+
+              <div id="app-acc-signed" class="hidden">
+                <div class="ps-acc-summary">
+                  <div>
+                    <strong id="app-acc-name">—</strong>
+                    <div id="app-acc-email" class="hint" style="margin:0;">—</div>
+                    <div id="app-acc-badges" style="display:flex;gap:5px;flex-wrap:wrap;margin-top:6px;"></div>
+                  </div>
+                  <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                    <button id="btn-app-open-friends" class="btn btn-sm" type="button" data-i18n="tabFriends">Arkadaşlar</button>
+                    <button id="btn-app-logout" class="btn btn-sm btn-ghost" type="button" data-i18n="accSignOut">Çıkış Yap</button>
+                  </div>
+                </div>
+                <div id="app-acc-trophies" class="ps-trophy-strip"></div>
+              </div>
+            </div>
+
             <div class="field">
               <label for="s-nick" data-i18n="lblNick">Kullanıcı adı (Takma ad)</label>
               <input id="s-nick" class="text-input" type="text" maxlength="20" data-setting="nick" />
               <span class="hint" data-i18n="hintNick">Canlı lobide ve arkadaşının ekranında bu isimle görünürsün.</span>
             </div>
             <div class="field stack">
-              <span class="lbl">Profil Fotoğrafı (PP) &amp; Avatar</span>
+              <span class="lbl" data-i18n="lblPpAvatar">Profil Fotoğrafı (PP) &amp; Avatar</span>
               <div class="pp-editor">
-                <button id="btn-pp-circle" class="pp-wrap pp-lg pp-clickable" type="button" title="Profil fotoğrafını değiştir">
-                  <span id="pp-preview" class="pp-preview">A</span>
-                  <span class="pp-hover-veil">Değiştir</span>
+                <button id="btn-pp-circle" class="pp-wrap pp-lg pp-clickable" type="button" data-i18n-title="btnChangePp" title="Profil fotoğrafını değiştir">
+                  <span id="pp-preview" class="pp-preview"></span>
+                  <span class="pp-hover-veil" data-i18n="btnChangePpShort">Değiştir</span>
                   <i class="pp-status-dot on"></i>
                 </button>
                 <div class="pp-editor-actions">
                   <input id="pp-file-input" type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden />
                   <div style="display:flex;gap:8px;flex-wrap:wrap;">
-                    <button id="btn-upload-pp" class="btn btn-sm btn-accent" type="button">Fotoğraf Yükle (PP)</button>
-                    <button id="btn-remove-pp" class="btn btn-sm btn-ghost hidden" type="button">Fotoğrafı Kaldır</button>
+                    <button id="btn-upload-pp" class="btn btn-sm btn-accent" type="button" data-i18n="btnUploadPp">Fotoğraf Yükle (PP)</button>
+                    <button id="btn-remove-pp" class="btn btn-sm btn-ghost hidden" type="button" data-i18n="btnRemovePp">Fotoğrafı Kaldır</button>
                   </div>
-                  <span id="pp-size-hint" class="hint" style="margin:0;">Otomatik sıkıştırılır (Discord PP formatı · 128×128 WebP/JPG).</span>
+                  <span id="pp-size-hint" class="hint" style="margin:0;" data-i18n="ppHintDefault">Otomatik sıkıştırılır (128×128 WebP/JPG).</span>
                 </div>
               </div>
               <div id="avatar-picker" class="avatar-picker"></div>
             </div>
             <div class="field stack">
-              <span class="lbl">Ayar &amp; Profil Yedeği</span>
+              <span class="lbl" data-i18n="lblProfileBackup">Ayar &amp; Profil Yedeği</span>
               <div style="display:flex;gap:8px;flex-wrap:wrap;">
-                <button id="btn-export-profile" class="btn btn-sm" type="button">Profili Dışa Aktar (.json)</button>
+                <button id="btn-export-profile" class="btn btn-sm" type="button" data-i18n="btnExportProfile">Profili Dışa Aktar (.json)</button>
                 <input id="profile-import-input" type="file" accept=".json" hidden />
-                <button id="btn-import-profile" class="btn btn-sm btn-ghost" type="button">İçe Aktar</button>
+                <button id="btn-import-profile" class="btn btn-sm btn-ghost" type="button" data-i18n="btnImportProfile">İçe Aktar</button>
               </div>
             </div>
             <div class="field">
@@ -982,7 +1290,17 @@
               <span id="update-build-hash" class="hint"></span>
             </div>
           </section>
+          </div>
         </div>
+
+        <footer class="ps-footer">
+          <div id="ps-help-text" class="ps-help-text"></div>
+          <div class="ps-hints">
+            <span><kbd>↑</kbd><kbd>↓</kbd> <em data-i18n="psHintNav">Gezin</em></span>
+            <span><kbd>Enter</kbd> <em data-i18n="psHintSelect">Seç</em></span>
+            <span><kbd>Esc</kbd> <em data-i18n="psHintBack">Kapat</em></span>
+          </div>
+        </footer>
       </div>
     </dialog>
 
@@ -1010,11 +1328,16 @@
         </div>
 
         <div id="flib-sources" class="flib-sources">
-          <button type="button" class="flib-src-btn" data-arch-src="custom">mrtcade Özel</button>
+          <button type="button" class="flib-src-btn" data-arch-src="custom" data-i18n="archTabCustom">mrtcade Özel</button>
           <button type="button" class="flib-src-btn" data-arch-src="nes">NES</button>
           <button type="button" class="flib-src-btn" data-arch-src="gba">GBA</button>
-          <button type="button" class="flib-src-btn" data-arch-src="ps1">PS1 Açık</button>
+          <button type="button" class="flib-src-btn" data-arch-src="ps1" data-i18n="archTabPs1">PS1 Açık</button>
           <button type="button" class="flib-src-btn" data-arch-src="flash">Flash 100K+</button>
+          <span id="flib-key-tabs" class="flib-key-tabs"></span>
+          <button type="button" id="btn-flib-add-key" class="flib-src-btn flib-key-add">
+            <svg class="i" viewBox="0 0 24 24" style="width:13px;height:13px;margin-right:4px;vertical-align:-2px;"><circle cx="8" cy="12" r="4"/><path d="M12 12h9M17 12v3M20 12v2.5"/></svg>
+            <span data-i18n="libKeyShortBtn">+ Anahtar</span>
+          </button>
         </div>
 
         <div id="flib-cats" class="flib-cats"></div>
@@ -1051,7 +1374,7 @@
       <div class="cmd-box">
         <div class="cmd-head">
           <svg class="i" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7" /><path d="M20 20l-3.5-3.5" /></svg>
-          <input id="cmd-input" type="text" autocomplete="off" placeholder="Oyun, arşiv, oda veya komut ara (Esc ile kapat)…" />
+          <input id="cmd-input" type="text" autocomplete="off" data-i18n-ph="cmdInputPh" placeholder="Oyun, arşiv, oda veya komut ara (Esc ile kapat)…" />
           <kbd>ESC</kbd>
         </div>
         <div id="cmd-results" class="cmd-results"></div>
@@ -1071,22 +1394,35 @@
       </div>
     </div>
 
-    <!-- Steam-Benzeri Geniş Ekran Modu (Big Picture / TV Arcade Mode) -->
+    <!-- Steam-Benzeri Geniş Ekran Modu (Big Picture 2.0 / TV Arcade Mode) -->
     <div id="bp-root" class="bp-root hidden" role="dialog" aria-label="Geniş Ekran Modu">
       <div id="bp-backdrop" class="bp-backdrop"></div>
+      <div id="bp-video-layer" class="bp-video-layer" aria-hidden="true">
+        <div id="bp-yt-mount" class="bp-yt-mount"></div>
+      </div>
       <div class="bp-vignette"></div>
 
-      <!-- Sinematik CRT + Logo Açılış Animasyonu -->
-      <div id="bp-boot" class="bp-boot hidden">
+      <!-- Sinematik Geniş Ekran Açılış Animasyonları (Canvas + CSS + Community JSON) -->
+      <div id="bp-boot" class="bp-boot hidden" data-style="neon-core">
+        <canvas id="bp-boot-canvas" class="bp-boot-canvas hidden" aria-hidden="true"></canvas>
+        <div class="bp-boot-nebula"></div>
+        <div class="bp-boot-grid"></div>
+        <div class="bp-boot-particles"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+        <div class="bp-boot-scanlines"></div>
+        <div class="bp-boot-ring r1"></div>
+        <div class="bp-boot-ring r2"></div>
+        <div class="bp-boot-ring r3"></div>
         <div class="bp-boot-beam"></div>
         <div class="bp-boot-emblem">
+          <div class="bp-boot-coin" aria-hidden="true">INSERT COIN</div>
           <svg class="bp-boot-svg" viewBox="0 0 24 24" aria-hidden="true">
-            <rect x="4" y="2.5" width="16" height="19" rx="2" />
+            <rect class="frame" x="4" y="2.5" width="16" height="19" rx="2" />
             <rect x="7.5" y="6" width="9" height="6" class="scr" />
-            <path d="M8 17.5h1.5M11.25 17.5h1.5M14.5 17.5H16" />
+            <path class="dashes" d="M8 17.5h1.5M11.25 17.5h1.5M14.5 17.5H16" />
           </svg>
           <div class="bp-boot-word">mrt<b>cade</b></div>
-          <div class="bp-boot-sub">BIG PICTURE · TV ARCADE MODE</div>
+          <div id="bp-boot-sub" class="bp-boot-sub">BIG PICTURE · TV ARCADE MODE</div>
+          <div class="bp-boot-bar"><i></i></div>
         </div>
         <span class="bp-boot-skip">Geçmek için herhangi bir tuşa bas</span>
       </div>
@@ -1105,6 +1441,7 @@
 
           <nav class="bp-tabs" aria-label="Geniş Ekran Sekmeleri">
             <button type="button" class="bp-tab active" data-bp-tab="home">Ana Sayfa</button>
+            <button type="button" class="bp-tab" data-bp-tab="systems" data-i18n="bpTabSystems">Sistemler</button>
             <button type="button" class="bp-tab" data-bp-tab="library">Kütüphane</button>
             <button type="button" class="bp-tab" data-bp-tab="lobby">Canlı Odalar</button>
             <button type="button" class="bp-tab" data-bp-tab="archives">Arşivler</button>
@@ -1112,37 +1449,71 @@
           </nav>
 
           <div class="bp-status">
+            <button id="bp-online-pill" class="bp-chip bp-online-pill" type="button" title="Canlı Odalar">
+              <span class="bp-online-dot"></span>
+              <span id="bp-online-txt">0 çevrimiçi</span>
+            </button>
+            <button id="bp-vid-mute" class="bp-chip bp-vid-mute hidden" type="button" title="Background video sound"><svg class="i" viewBox="0 0 24 24"><path d="M11 5L6 9H3v6h3l5 4V5z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M18.5 5.5a9 9 0 0 1 0 13"/></svg></button>
+            <span id="bp-pad-bat" class="bp-chip bp-bat-pill hidden" title="Gamepad battery"></span>
+            <span id="bp-sys-bat" class="bp-chip bp-bat-pill hidden" title="Device battery"></span>
             <span id="bp-pad-label" class="bp-chip">Klavye + Fare</span>
             <span id="bp-clock" class="bp-clock">16:45</span>
             <div class="bp-prof">
-              <span id="bp-avatar" class="avatar-badge">A</span>
+              <span id="bp-avatar" class="avatar-badge"></span>
               <span id="bp-nick">Oyuncu</span>
             </div>
-            <button id="bp-btn-exit" class="bp-exit-btn" type="button" title="Masaüstüne Dön (Esc)">✕ Masaüstü</button>
+            <button id="bp-btn-exit" class="bp-exit-btn" type="button" title="Exit to Desktop (Esc)"><svg class="i" viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></svg><span id="bp-exit-txt">Masaüstü</span></button>
           </div>
         </header>
 
         <section class="bp-hero">
           <div class="bp-hero-inner">
-            <span id="bp-hero-badge" class="bp-hero-badge">MRTCADE</span>
+            <div class="bp-hero-badges">
+              <span id="bp-hero-badge" class="bp-hero-badge">MRTCADE</span>
+              <span id="bp-hero-vid-tag" class="bp-hero-vid-tag hidden">▶ VİDEO</span>
+            </div>
             <h1 id="bp-hero-title" class="bp-hero-title">mrtcade Geniş Ekran</h1>
             <p id="bp-hero-sub" class="bp-hero-sub">Kütüphanenden bir oyun seç veya kolla gezinerek anında başlat.</p>
+            <div id="bp-meta-chips" class="bp-meta-chips"></div>
             <div class="bp-hero-actions">
               <button id="bp-hero-play" class="bp-cta primary" type="button">▶ Oyna</button>
               <button id="bp-hero-host" class="bp-cta" type="button">Online Oda Kur</button>
+              <button id="bp-hero-fav" class="bp-cta bp-cta-ico hidden" type="button" title="Favorite"><svg class="i" viewBox="0 0 24 24"><path d="M12 3.2l2.6 5.3 5.8.8-4.2 4.1 1 5.8L12 16.4 6.8 19.2l1-5.8-4.2-4.1 5.8-.8L12 3.2z"/></svg></button>
             </div>
           </div>
         </section>
 
-        <div id="bp-console-filters" class="bp-console-filters hidden"></div>
+        <div class="bp-shelf-bar">
+          <div id="bp-console-filters" class="bp-console-filters hidden"></div>
+          <div id="bp-search-wrap" class="bp-search-wrap hidden">
+            <input id="bp-search-input" type="search" placeholder="Oyun ara… (Esc ile kapat)" autocomplete="off" />
+          </div>
+          <span id="bp-shelf-label" class="bp-shelf-label"></span>
+        </div>
 
         <section class="bp-shelf-wrap">
           <div id="bp-carousel" class="bp-carousel"></div>
         </section>
 
+        <section id="bp-settings-host" class="bp-settings-host hidden" aria-label="Settings"></section>
+
+        <div id="bp-ext-overlay" class="bp-ext-overlay hidden" aria-live="polite">
+          <div class="bp-ext-card">
+            <div class="sso-spinner"></div>
+            <span id="bp-ext-badge" class="bp-hero-badge">STATION</span>
+            <h2 id="bp-ext-title">Launching…</h2>
+            <p id="bp-ext-sub" class="hint"></p>
+            <div class="bp-ext-actions">
+              <button id="bp-ext-kill" class="btn btn-sm" type="button" data-i18n="stForceClose">Force Close Emulator</button>
+            </div>
+          </div>
+        </div>
+
         <footer id="bp-prompts" class="bp-prompts"></footer>
       </div>
     </div>
+
+    <div id="bp-drawer-backdrop" class="bp-drawer-backdrop" aria-hidden="true"></div>
 
     <!-- Big Picture Oyun İçi Hızlı Menü Tetikleyici & PlayStation-Tarzı Kontrol Merkezi (Shift+Tab / L1+R1+Start) -->
     <button id="bp-ingame-trigger" class="bp-ingame-trigger hidden" type="button" title="Hızlı Menü (Shift+Tab / L1+R1+Start)">
@@ -1160,7 +1531,7 @@
             <strong id="bp-ov-game">Oyun</strong>
             <div id="bp-ov-live-meta" class="bp-ov-live-meta">● 60 FPS · Solo</div>
           </div>
-          <button id="bp-ov-close" class="bp-ov-x" type="button" title="Kapat (Shift+Tab / Esc)">✕</button>
+          <button id="bp-ov-close" class="bp-ov-x" type="button" title="Close (Shift+Tab / Esc)"><svg class="i" viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></svg></button>
         </div>
 
         <div class="bp-ov-tiles">
@@ -1171,6 +1542,14 @@
           <button id="bp-ov-room" class="bp-ov-tile" type="button">
             <span class="bp-tile-ico">◎</span>
             <span>Oda / Netplay</span>
+          </button>
+          <button id="bp-ov-qsave" class="bp-ov-tile" type="button">
+            <span class="bp-tile-ico">↓</span>
+            <span>Hızlı Kaydet</span>
+          </button>
+          <button id="bp-ov-qload" class="bp-ov-tile" type="button">
+            <span class="bp-tile-ico">↑</span>
+            <span>Hızlı Yükle</span>
           </button>
           <button id="bp-ov-saves" class="bp-ov-tile" type="button">
             <span class="bp-tile-ico">▣</span>
@@ -1189,6 +1568,8 @@
             <span>Geniş Ekrana Dön</span>
           </button>
         </div>
+
+        <div id="bp-ov-toast" class="bp-ov-toast hidden"></div>
 
         <div class="bp-ov-card">
           <div class="bp-ov-sec">
@@ -1215,6 +1596,15 @@
                 <option value="arcade-cabinet">Arcade Kabin</option>
               </select>
             </div>
+          </div>
+
+          <div class="bp-ov-sec">
+            <label class="bp-ov-lbl" for="bp-ov-aspect">Ekran Oranı</label>
+            <select id="bp-ov-aspect">
+              <option value="4:3">4:3 (TV)</option>
+              <option value="native">Orijinal piksel</option>
+              <option value="stretch">Alanı doldur</option>
+            </select>
           </div>
         </div>
 

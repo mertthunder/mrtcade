@@ -103,6 +103,7 @@ export class NanoidRoomSignaler {
   private peerId = randomBinaryId20();
 
   private serverUrl = '';
+  private authToken = '';
   private activeHostNick = 'Oyuncu';
   private activeHostPassword = '';
   public sessionInfo: ServerSessionInfo | null = null;
@@ -112,6 +113,10 @@ export class NanoidRoomSignaler {
 
   public setServerUrl(url: string): void {
     this.serverUrl = url.trim();
+  }
+
+  public setAuthToken(token: string): void {
+    this.authToken = token.trim();
   }
 
   /**
@@ -133,7 +138,7 @@ export class NanoidRoomSignaler {
       try {
         const ws = new WebSocket(wsUrl);
         ws.onopen = () => {
-          ws.send(JSON.stringify({ type: 'HELLO_CLIENT', nick }));
+          ws.send(JSON.stringify({ type: 'HELLO_CLIENT', nick, authToken: this.authToken || undefined }));
         };
         ws.onmessage = (ev) => {
           try {
@@ -200,6 +205,9 @@ export class NanoidRoomSignaler {
             const sws = new WebSocket(wsUrl);
             this.serverWs = sws;
             sws.onopen = () => {
+              if (this.authToken) {
+                sws.send(JSON.stringify({ type: 'HELLO_CLIENT', nick: this.activeHostNick, authToken: this.authToken }));
+              }
               sws.send(
                 JSON.stringify({
                   type: 'HOST_ROOM',
@@ -374,6 +382,9 @@ export class NanoidRoomSignaler {
           const sws = new WebSocket(wsUrl);
           this.serverWs = sws;
           sws.onopen = () => {
+            if (this.authToken) {
+              sws.send(JSON.stringify({ type: 'HELLO_CLIENT', nick: guestNick, authToken: this.authToken }));
+            }
             sws.send(
               JSON.stringify({
                 type: 'JOIN_ROOM',
@@ -387,6 +398,15 @@ export class NanoidRoomSignaler {
             if (handlingOffer || resolved) return;
             try {
               const msg = JSON.parse(String(ev.data));
+              if (msg.type === 'SESSION_ASSIGNED' && msg.fakeIp) {
+                this.sessionInfo = {
+                  fakeIp: String(msg.fakeIp),
+                  iceServers: Array.isArray(msg.iceServers) ? msg.iceServers : [],
+                  onlineCount: Number(msg.onlineCount || 1),
+                  roomCount: Number(msg.roomCount || 0),
+                };
+                return;
+              }
               if (msg.type === 'ROOM_ERROR' && msg.error) {
                 clearTimeout(timeoutId);
                 resolved = true;
@@ -396,14 +416,17 @@ export class NanoidRoomSignaler {
               }
               if (msg.type === 'HOST_OFFER' && msg.offer?.sdp) {
                 handlingOffer = true;
-                onStatus?.('Oda bulundu (Fake IP tüneli), bağlantı kuruluyor…');
+                onStatus?.('Oda bulundu, güvenli bağlantı kuruluyor…');
                 const offer = msg.offer as SignalingPayload;
                 const answer = await createAnswerFn(offer);
-                sws.send(JSON.stringify({ type: 'GUEST_ANSWER', roomCode: cleanCode, answer }));
+                if (sws.readyState === WebSocket.OPEN) {
+                  sws.send(JSON.stringify({ type: 'GUEST_ANSWER', roomCode: cleanCode, answer }));
+                }
                 finish(offer);
               }
-            } catch {
+            } catch (err) {
               handlingOffer = false;
+              console.warn('[mrtcade] joinRoom offer handling error:', err);
             }
           };
         } catch {}

@@ -43,6 +43,13 @@ import {
 } from './cores/ps1-archive';
 import { CachedRomMeta, romCache } from './storage/rom-cache';
 import {
+  buildStationCoverUrl,
+  formatPlaytime,
+  getStationSystem,
+  StationManager,
+  type StationScannedGame,
+} from './station';
+import {
   applyTheme,
   buildThemeTemplateJson,
   listAllThemes,
@@ -68,6 +75,22 @@ import {
   trackedAudioContexts,
 } from './audio-tracker';
 import { BigPictureController } from './big-picture';
+import { AccountClient, type MrtcadeTrophy, type MrtcadeUser } from './account/account-client';
+import { svgIcon, avatarIconName } from './ui/icons';
+import {
+  createStarterIntroTemplate,
+  deleteCustomIntro,
+  getAllIntroOptions,
+  saveCustomIntro,
+  validateIntroPack,
+} from './ui/intro-engine';
+import {
+  formatLibraryKeyHandle,
+  parseLibraryKeyInput,
+  resolveLibraryKey,
+  type ResolvedLibraryCollection,
+} from './network/library-keys';
+import { bpExtra } from './bp-i18n-extra';
 import {
   AppHotkeys,
   AppSettings,
@@ -136,15 +159,15 @@ const HOTKEY_DEFS: { key: keyof AppHotkeys; i18nKey: string }[] = [
   { key: 'chat', i18nKey: 'hkChat' },
 ];
 
-const AVATARS: { id: string; glyph: string; bg: string }[] = [
-  { id: 'arcade', glyph: 'A', bg: '#ff6a2b' },
-  { id: 'bolt', glyph: '⚡', bg: '#f0bf4c' },
-  { id: 'disc', glyph: '◎', bg: '#4c8bf5' },
-  { id: 'star', glyph: '★', bg: '#a3e36b' },
-  { id: 'knight', glyph: '♞', bg: '#9b6bff' },
-  { id: 'crown', glyph: '♛', bg: '#ec5a4a' },
-  { id: 'heart', glyph: '♥', bg: '#e85d9e' },
-  { id: 'omega', glyph: 'Ω', bg: '#26a69a' },
+const AVATARS: { id: string; bg: string }[] = [
+  { id: 'arcade', bg: '#ff6a2b' },
+  { id: 'bolt', bg: '#f0bf4c' },
+  { id: 'disc', bg: '#4c8bf5' },
+  { id: 'star', bg: '#a3e36b' },
+  { id: 'knight', bg: '#9b6bff' },
+  { id: 'crown', bg: '#ec5a4a' },
+  { id: 'heart', bg: '#e85d9e' },
+  { id: 'omega', bg: '#26a69a' },
 ];
 
 type Tone = 'info' | 'ok' | 'warn' | 'err';
@@ -204,6 +227,7 @@ class Mrtcade {
   private canvas = $<HTMLCanvasElement>('emu-canvas');
   private remoteVideo = $<HTMLVideoElement>('remote-video');
   private dialog = $<HTMLDialogElement>('settings');
+  private psDlg = $<HTMLDialogElement>('settings').querySelector<HTMLElement>('.ps-dlg')!;
   private flashLibDialog = $<HTMLDialogElement>('flash-library');
   private onboardingDialog = $<HTMLDialogElement>('onboarding');
   private saveSlotsDialog = $<HTMLDialogElement>('save-slots-dialog');
@@ -211,6 +235,8 @@ class Mrtcade {
 
   // v2.4.0: Hybrid Concept A (Cinema Deck) + Concept B (Console Hub) state
   private activeView: 'hub' | 'play' = 'hub';
+  private manualRomRequiredName = '';
+  private station = new StationManager();
   private bigPicture!: BigPictureController;
   private hubConsoleFilter = 'all';
   private hubSearchQuery = '';
@@ -218,6 +244,13 @@ class Mrtcade {
   private customServerGames: CustomServerGameItem[] = [];
   private latestLobbyRooms: LobbyRoomItem[] = [];
   private latestLobbyOnline = 0;
+
+  // Unified mrtcade.online Account, Email 2FA & Friends state
+  private account = new AccountClient('https://mrtcade.online');
+  private accountUser: MrtcadeUser | null = null;
+  private accountTrophies: MrtcadeTrophy[] = [];
+  private appAuthMode: 'login' | 'register' = 'login';
+  private appOtpChallengeId = '';
 
   // v2.3.0: Capture, Chat, Lobby & Spectator state
   private mediaRecorder: MediaRecorder | null = null;
@@ -228,15 +261,17 @@ class Mrtcade {
   private spectatingCleanup: (() => void) | null = null;
   private spectatingPc: RTCPeerConnection | null = null;
 
-  // Unified Archive Library state (Custom Server, NES, GBA, PS1, Flash)
-  private flibMode: 'custom' | 'nes' | 'gba' | 'ps1' | 'flash' = 'custom';
-  private flibLoadedModes: Record<'custom' | 'nes' | 'gba' | 'ps1' | 'flash', boolean> = {
+  // Unified Archive Library state (Custom Server, NES, GBA, PS1, Flash, or mounted 'key:...')
+  private flibMode: string = 'custom';
+  private flibLoadedModes: Record<string, boolean> = {
     custom: false,
     nes: false,
     gba: false,
     ps1: false,
     flash: false,
   };
+  private mountedLibraries: ResolvedLibraryCollection[] = [];
+  private psClockTimer: number | null = null;
   private flibCategory = 'all';
   private flibQuery = '';
   private flibPage = 1;
@@ -309,6 +344,7 @@ class Mrtcade {
     this.bindVirtualPad();
     this.bindSettingsDialog();
     this.bindSettingInputs();
+    this.bindStoragePanel();
     this.bindThemeControls();
     this.bindFlashLibrary();
     this.bindLanguageSwitch();
@@ -322,10 +358,15 @@ class Mrtcade {
     this.bindSpectatorHostHooks();
     this.bindAudioOutputDevices();
     this.bindV24HubAndCinema();
+    this.bindAccountAndFriends();
+    this.bindIntroControls();
+    this.bindLibraryKeys();
+    this.bindStationPanel();
     this.bindMobileApkUi();
     this.bindBigPictureMode();
 
     this.populateThemeSelect();
+    this.populateIntroSelect();
     this.applyLanguage();
     this.updateProfileBadge();
     this.renderBindings();
@@ -342,7 +383,27 @@ class Mrtcade {
   private async bootHydrateAndSession(): Promise<void> {
     await this.hydrateExePrefs();
     this.maybeShowOnboarding();
+    const hasJoinParam = new URLSearchParams(window.location.search).has('join');
+    const shouldAutoBp =
+      this.settings.bpAlwaysStart &&
+      !this.onboardingDialog.open &&
+      !hasJoinParam &&
+      !this.bigPicture?.isActive();
+
+    if (shouldAutoBp) {
+      // Enter Big Picture immediately (native F11 fullscreen + boot animation) without waiting for internet fetches
+      void this.bigPicture.enter();
+    } else {
+      document.documentElement.classList.remove('bp-autoboot-cover');
+    }
+
+    await Promise.all([this.refreshAccountState(), this.hydrateLibraryKeys(), this.station.load()]);
+    this.renderHubGrid();
     await this.initServerSessionAndQueryParams();
+    if (this.bigPicture?.isActive()) {
+      await this.refreshHubLibrary();
+      this.bigPicture.renderCurrentTab();
+    }
   }
 
   private async hydrateExePrefs(): Promise<void> {
@@ -364,8 +425,8 @@ class Mrtcade {
     this.applyDisplay();
   }
 
-  private resolveEffectiveServerUrl(): string {
-    if (this.settings.bypassServerDirectP2P) return '';
+  /** Signaling URL used for room codes, live lobby & accounts (works even in Direct P2P mode). */
+  private resolveSignalingServerUrl(): string {
     const manual = this.settings.serverUrl.trim();
     if (manual) return manual;
     const params = new URLSearchParams(window.location.search);
@@ -378,7 +439,6 @@ class Mrtcade {
     const isLocalHost =
       host === 'localhost' ||
       host === '127.0.0.1' ||
-      host === '::1' ||
       host.endsWith('.localhost');
     if (
       !isNativeShell &&
@@ -391,24 +451,32 @@ class Mrtcade {
     return 'https://mrtcade.online';
   }
 
+  private resolveEffectiveServerUrl(): string {
+    if (this.settings.bypassServerDirectP2P) return '';
+    return this.resolveSignalingServerUrl();
+  }
+
   private async applyNetworkMode(announce = false): Promise<void> {
     const quick = $<HTMLInputElement>('chk-direct-p2p-quick');
     quick.checked = this.settings.bypassServerDirectP2P;
 
     const pill = $('fakeip-pill');
+    const sigUrl = this.resolveSignalingServerUrl();
+    this.account.setBaseUrl(sigUrl);
     if (this.settings.bypassServerDirectP2P) {
       this.localFakeIp = '';
-      this.roomSignaler.setServerUrl('');
+      // Keep room code signaling active so Mobile <-> PC Direct P2P still finds rooms by code!
+      this.roomSignaler.setServerUrl(sigUrl);
       this.transport.configureNetwork({
         iceServers: [],
         privacyMode: 'direct-p2p',
         fakeIp: '',
       });
-      pill.textContent = 'DOĞRUDAN P2P';
+      pill.textContent = tr(this.settings.lang, 'pillDirectP2p');
       pill.classList.add('direct');
       pill.classList.remove('hidden');
       if (announce) {
-        this.setStatus('Sunucu atlandı: doğrudan P2P modu aktif (en düşük ping).', 'ok');
+        this.setStatus(tr(this.settings.lang, 'statusDirectP2pOn'), 'ok');
       }
       return;
     }
@@ -427,10 +495,10 @@ class Mrtcade {
           privacyMode: this.settings.privacyMode,
           fakeIp: info.fakeIp,
         });
-        pill.textContent = `SANAL IP: ${info.fakeIp}`;
+        pill.textContent = `${tr(this.settings.lang, 'pillVirtualIp')}: ${info.fakeIp}`;
         pill.classList.remove('hidden');
         if (announce) {
-          this.setStatus(`Aktarım sunucusu aktif · Sanal IP: ${info.fakeIp}`, 'ok');
+          this.setStatus(`${tr(this.settings.lang, 'statusRelayOn')} · ${info.fakeIp}`, 'ok');
         }
         return;
       }
@@ -438,7 +506,7 @@ class Mrtcade {
 
     pill.classList.add('hidden');
     if (announce) {
-      this.setStatus('Sunucu modu seçildi (sunucu URL boş veya erişilemiyor; yedek P2P hazır).');
+      this.setStatus(tr(this.settings.lang, 'statusServerFallback'));
     }
   }
 
@@ -472,7 +540,7 @@ class Mrtcade {
     if (params.get('mode') === 'exe') {
       badge.textContent = 'EXE';
       badge.classList.add('exe');
-      switchTxt.textContent = 'Tarayıcıda aç';
+      switchTxt.textContent = tr(this.settings.lang, 'btnOpenBrowser');
 
       const sendPing = () => {
         fetch('/api/ping', { method: 'POST' }).catch(() => {});
@@ -492,7 +560,7 @@ class Mrtcade {
       });
     } else if (isExeHost && params.get('mode') === 'web') {
       badge.textContent = 'WEB · EXE';
-      switchTxt.textContent = 'Uygulama penceresi';
+      switchTxt.textContent = tr(this.settings.lang, 'btnOpenAppWin');
       const sendPing = () => {
         fetch('/api/ping', { method: 'POST' }).catch(() => {});
       };
@@ -506,7 +574,7 @@ class Mrtcade {
       });
     } else {
       badge.textContent = 'WEB';
-      switchTxt.textContent = 'Uygulama penceresi';
+      switchTxt.textContent = tr(this.settings.lang, 'btnOpenAppWin');
       switchBtn.addEventListener('click', () => {
         const win = window.open(
           window.location.href,
@@ -680,6 +748,32 @@ class Mrtcade {
     if (rom.archiveSource && this.role === 'host') {
       this.pushArchiveLinkToPeer(rom, false);
       return;
+    }
+
+    if (this.role === 'guest' && this.peerRomHash) {
+      if (rom.hash === this.peerRomHash) {
+        this.manualRomRequiredName = '';
+        document.getElementById('sso-btn-pick-rom')?.classList.add('hidden');
+        this.engine?.setPaused(true);
+        this.transport.sendControl({ type: 'ROM_HAVE', payload: { sha256: rom.hash } });
+        this.setStatus(
+          tr(this.settings.lang, 'statusManualRomMatched').replace('{name}', rom.name),
+          'ok'
+        );
+        return;
+      }
+      if (this.manualRomRequiredName) {
+        this.engine?.setPaused(true);
+        this.setStatus(
+          tr(this.settings.lang, 'statusManualRomMismatch')
+            .replace('{expected}', this.manualRomRequiredName)
+            .replace('{actual}', rom.name),
+          'warn'
+        );
+        document.getElementById('sso-btn-pick-rom')?.classList.remove('hidden');
+        this.updateStageStatusOverlay(true);
+        return;
+      }
     }
 
     await this.initiateRomCheckWithPeer(rom);
@@ -1041,6 +1135,8 @@ class Mrtcade {
   }
 
   private async onRomReceivedFromPeer(rom: RomInfo): Promise<void> {
+    this.manualRomRequiredName = '';
+    document.getElementById('sso-btn-pick-rom')?.classList.add('hidden');
     this.peerRomHash = rom.hash;
     void romCache.put(rom);
     await this.loadRom(rom, true);
@@ -1135,7 +1231,13 @@ class Mrtcade {
 
     this.currentRom = rom;
     this.setConsole(rom.consoleType);
-    $('rom-name-label').textContent = rom.name.replace(/\.[^.]+$/, '');
+    const cleanRomTitle = rom.name.replace(/\.[^.]+$/, '');
+    this.syncDiscordPresence(
+      `Playing ${cleanRomTitle}`,
+      `${rom.consoleType.toUpperCase()} · ${connected ? 'Online Netplay (2P)' : 'Solo'}`,
+      true
+    );
+    $('rom-name-label').textContent = cleanRomTitle;
     $('rom-size-label').textContent =
       rom.size > 1024 * 1024 ? `${(rom.size / 1048576).toFixed(1)} MB` : `${(rom.size / 1024).toFixed(1)} KB`;
     $('rom-hash-label').textContent = shortHash(rom.hash);
@@ -1243,6 +1345,7 @@ class Mrtcade {
           this.applyDisplay();
         },
         onExternalKey: (code, pressed, key, keyCode) => this.input.handleExternalKey(code, pressed, key, keyCode),
+        onShiftTab: () => this.bigPicture?.toggleInGameOverlayFromExternal(),
         onSendWebEvent: (ev) => {
           if (this.connected) {
             this.transport.sendControl({ type: 'WEB_EVENT', payload: ev });
@@ -1415,9 +1518,10 @@ class Mrtcade {
     const btn = $<HTMLButtonElement>('btn-create-offer');
     btn.disabled = true;
 
+    const sigUrl = this.resolveSignalingServerUrl();
     const serverUrl = this.resolveEffectiveServerUrl();
-    this.roomSignaler.setServerUrl(serverUrl);
-    if (serverUrl && !this.localFakeIp) {
+    this.roomSignaler.setServerUrl(sigUrl);
+    if (serverUrl && (!this.localFakeIp || !this.roomSignaler.sessionInfo?.iceServers?.length)) {
       const info = await this.roomSignaler.acquireFakeIpSession(this.settings.nick);
       if (info) {
         this.localFakeIp = info.fakeIp;
@@ -1427,7 +1531,7 @@ class Mrtcade {
           fakeIp: info.fakeIp,
         });
         const pill = $('fakeip-pill');
-        pill.textContent = `SANAL IP: ${info.fakeIp}`;
+        pill.textContent = `${tr(this.settings.lang, 'pillVirtualIp')}: ${info.fakeIp}`;
         pill.classList.remove('hidden');
       }
     }
@@ -1481,20 +1585,31 @@ class Mrtcade {
   }
 
   private async joinWithCode(): Promise<void> {
-    const raw = $<HTMLInputElement>('txt-guest-offer-input').value.trim();
+    let raw = $<HTMLInputElement>('txt-guest-offer-input').value.trim();
     if (!raw) {
       this.setStatus('Arkadaşından gelen 8 haneli davet kodunu gir.', 'warn');
       return;
     }
+    // Extract ?join=CODE if user pasted a full invite link (prevents mistaking https:// for a legacy ':' invite blob)
+    if (/^https?:\/\//i.test(raw)) {
+      try {
+        const parsedUrl = new URL(raw);
+        const extracted = parsedUrl.searchParams.get('join') || parsedUrl.searchParams.get('room') || '';
+        if (extracted) raw = extracted.trim();
+      } catch {}
+    }
 
     const btn = $<HTMLButtonElement>('btn-create-answer');
     btn.disabled = true;
+    this.setRole('guest');
+    this.transport.destroy();
     this.setConnLed('wait', 'aranıyor');
     this.setStatus(`"${raw}" odasına bağlanılıyor…`);
 
+    const sigUrl = this.resolveSignalingServerUrl();
     const serverUrl = this.resolveEffectiveServerUrl();
-    this.roomSignaler.setServerUrl(serverUrl);
-    if (serverUrl && !this.localFakeIp) {
+    this.roomSignaler.setServerUrl(sigUrl);
+    if (serverUrl && (!this.localFakeIp || !this.roomSignaler.sessionInfo?.iceServers?.length)) {
       const info = await this.roomSignaler.acquireFakeIpSession(this.settings.nick);
       if (info) {
         this.localFakeIp = info.fakeIp;
@@ -1504,9 +1619,15 @@ class Mrtcade {
           fakeIp: info.fakeIp,
         });
         const pill = $('fakeip-pill');
-        pill.textContent = `SANAL IP: ${info.fakeIp}`;
+        pill.textContent = `${tr(this.settings.lang, 'pillVirtualIp')}: ${info.fakeIp}`;
         pill.classList.remove('hidden');
       }
+    } else if (!serverUrl) {
+      this.transport.configureNetwork({
+        iceServers: [],
+        privacyMode: 'direct-p2p',
+        fakeIp: '',
+      });
     }
 
     try {
@@ -1567,6 +1688,12 @@ class Mrtcade {
     });
 
     this.setStatus(`Bağlandı! SHA-256 doğrulama ve 0. Kare eşitlemesi başlıyor…`, 'ok');
+    if (this.currentRom) {
+      const cleanName = this.currentRom.name.replace(/\.[^.]+$/, '');
+      this.syncDiscordPresence(`Playing ${cleanName}`, `${this.currentRom.consoleType.toUpperCase()} · Online Netplay (2P)`, true);
+    } else {
+      this.syncDiscordPresence('In Online Netplay Room', '2P Connected · Syncing Game', true);
+    }
   }
 
   private onPeerDisconnected(reason: string): void {
@@ -1587,10 +1714,16 @@ class Mrtcade {
       this.core.setRemotePlayHostMode(false);
       this.core.setMouseAuthority(true);
     }
+    this.manualRomRequiredName = '';
+    document.getElementById('sso-btn-pick-rom')?.classList.add('hidden');
     this.setConnLed('err', 'bağlantı koptu');
     $<HTMLButtonElement>('btn-resync').disabled = true;
     this.updateWebMouseToolbar();
     this.setStatus('Bağlantı koptu. Oyun tek kişilik devam ediyor.', 'err');
+    if (this.currentRom) {
+      const cleanName = this.currentRom.name.replace(/\.[^.]+$/, '');
+      this.syncDiscordPresence(`Playing ${cleanName}`, `${this.currentRom.consoleType.toUpperCase()} · Solo`, false);
+    }
   }
 
   private async onControl(msg: ControlMessage): Promise<void> {
@@ -1799,6 +1932,22 @@ class Mrtcade {
       case 'ROM_NEED': {
         const wantedHash = String(msg.payload?.sha256 ?? '');
         if (this.role === 'host' && this.currentRom && this.currentRom.hash === wantedHash) {
+          if (!this.settings.allowAutoSendRom) {
+            this.transport.sendControl({
+              type: 'ROM_MANUAL_REQUIRED',
+              payload: {
+                sha256: this.currentRom.hash,
+                name: this.currentRom.name,
+                size: this.currentRom.size,
+                consoleType: this.currentRom.consoleType,
+              },
+            });
+            this.setStatus(
+              tr(this.settings.lang, 'statusWaitingPeerRom').replace('{name}', this.currentRom.name),
+              'warn'
+            );
+            break;
+          }
           if (this.currentRom.size <= MAX_AUTO_PUSH_ROM_BYTES) {
             this.setStatus(`"${this.currentRom.name}" P2P ile arkadaşına gönderiliyor…`, 'info');
             await this.transport.sendRomFile(this.currentRom);
@@ -1809,6 +1958,26 @@ class Mrtcade {
             await this.transport.sendRomFile(this.currentRom);
           }
         }
+        break;
+      }
+
+      case 'ROM_MANUAL_REQUIRED': {
+        const p = msg.payload ?? {};
+        const targetHash = String(p.sha256 ?? '');
+        const name = String(p.name ?? 'ROM');
+        this.peerRomHash = targetHash;
+        this.manualRomRequiredName = name;
+        this.engine?.setPaused(true);
+        this.setView('play');
+        const pickBtn = document.getElementById('sso-btn-pick-rom');
+        pickBtn?.classList.remove('hidden');
+        this.setStatus(
+          tr(this.settings.lang, 'statusManualRomRequired').replace('{name}', name),
+          'warn'
+        );
+        const ssoTitle = document.getElementById('sso-title');
+        if (ssoTitle) ssoTitle.textContent = tr(this.settings.lang, 'ssoManualRomTitle');
+        this.updateStageStatusOverlay(true);
         break;
       }
 
@@ -1839,6 +2008,8 @@ class Mrtcade {
       }
 
       case 'START_SYNCED': {
+        this.manualRomRequiredName = '';
+        document.getElementById('sso-btn-pick-rom')?.classList.add('hidden');
         this.engine?.setPaused(false);
         this.screen.classList.remove('paused');
         this.setStatus(`"${this.currentRom?.name ?? 'Oyun'}" Kare #0'dan senkronize başlatıldı!`, 'ok');
@@ -2066,8 +2237,11 @@ class Mrtcade {
         e.preventDefault();
         void triggerReset();
       } else if (hk.fullscreen && e.code === hk.fullscreen) {
-        e.preventDefault();
-        toggleFullscreen();
+        // Never intercept native F11 outside gameplay (allows Chromium/Edge true native fullscreen in Hub & Big Picture)
+        if (this.activeView === 'play' && !this.bigPicture?.isActive()) {
+          e.preventDefault();
+          toggleFullscreen();
+        }
       } else if (hk.capture && e.code === hk.capture) {
         e.preventDefault();
         $('btn-pointer-lock').click();
@@ -2141,10 +2315,11 @@ class Mrtcade {
     this.renderFlashCategories();
   }
 
-  private openArchiveLibrary(mode: 'custom' | 'nes' | 'gba' | 'ps1' | 'flash'): void {
+  private openArchiveLibrary(mode: string): void {
     const modeChanged = this.flibMode !== mode;
     this.flibMode = mode;
 
+    this.renderArchiveKeyTabs();
     document.querySelectorAll<HTMLButtonElement>('[data-arch-src]').forEach((b) => {
       b.classList.toggle('active', b.dataset.archSrc === mode);
     });
@@ -2154,26 +2329,32 @@ class Mrtcade {
     const iconEl = $('flib-icon');
     const searchInput = $<HTMLInputElement>('flib-search-input');
     const lang = this.settings.lang;
-    if (mode === 'custom') {
-      heading.textContent = 'mrtcade Özel Oyun Kütüphanesi';
-      countEl.textContent = 'NES · SNES · GBA · SEGA · PS1 · Flash · Sunucu Kataloğu';
+    if (mode.startsWith('key:')) {
+      const col = this.findMountedLibraryByMode(mode);
+      heading.textContent = col ? col.name : mode.slice(4);
+      countEl.textContent = col ? `${col.games.length} · ${col.serverName} · KEY: ${col.key}` : tr(lang, 'archLoading');
+      iconEl.innerHTML = '<circle cx="8" cy="12" r="4"/><path d="M12 12h9M17 12v3M20 12v2.5"/>';
+      searchInput.placeholder = tr(lang, 'hubSearchPh');
+    } else if (mode === 'custom') {
+      heading.textContent = tr(lang, 'archCustomTitle');
+      countEl.textContent = tr(lang, 'archCustomSub');
       iconEl.innerHTML = '<path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/>';
-      searchInput.placeholder = 'Özel kütüphanede ara…';
+      searchInput.placeholder = tr(lang, 'hubSearchPh');
     } else if (mode === 'nes') {
       heading.textContent = tr(lang, 'archNesTitle');
       countEl.textContent = tr(lang, 'archNesSub');
       iconEl.innerHTML = '<rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 12h4M9 10v4"/><circle cx="15.5" cy="11" r="1"/><circle cx="17.5" cy="13" r="1"/>';
       searchInput.placeholder = tr(lang, 'archNesPh');
     } else if (mode === 'gba') {
-      heading.textContent = 'GBA / GBC Açık Arşivi';
-      countEl.textContent = 'Homebrew Hub · Açık Kaynak GBA & GBC Oyunları';
+      heading.textContent = tr(lang, 'archGbaTitle');
+      countEl.textContent = tr(lang, 'archGbaSub');
       iconEl.innerHTML = '<rect x="2.5" y="7" width="19" height="10" rx="3"/><path d="M7 12h3M8.5 10.5v3"/>';
-      searchInput.placeholder = 'GBA oyunu ara (örn: celeste, puzzle, rpg)…';
+      searchInput.placeholder = tr(lang, 'hubSearchPh');
     } else if (mode === 'ps1') {
-      heading.textContent = 'PlayStation 1 Açık Arşivi';
-      countEl.textContent = 'Internet Archive · PS1 Homebrew, Net Yaroze & Demolar';
+      heading.textContent = tr(lang, 'archPs1Title');
+      countEl.textContent = tr(lang, 'archPs1Sub');
       iconEl.innerHTML = '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3"/>';
-      searchInput.placeholder = 'PS1 homebrew veya demo ara…';
+      searchInput.placeholder = tr(lang, 'hubSearchPh');
     } else {
       heading.textContent = tr(lang, 'archFlashTitle');
       countEl.textContent = tr(lang, 'archFlashSub');
@@ -2193,7 +2374,7 @@ class Mrtcade {
       this.flashLibDialog.showModal();
     }
 
-    if (modeChanged || !this.flibLoadedModes[mode] || this.flibCategory === 'cached' || mode === 'custom') {
+    if (modeChanged || !this.flibLoadedModes[mode] || this.flibCategory === 'cached' || mode === 'custom' || mode.startsWith('key:')) {
       this.flibLoadedModes[mode] = true;
       void this.fetchFlashLibrary(false);
     }
@@ -2203,7 +2384,7 @@ class Mrtcade {
     const bar = $('flib-cats');
     bar.innerHTML = '';
     const customCats = [
-      { id: 'all', label: 'Tümü' },
+      { id: 'all', label: tr(this.settings.lang, 'hubAll') },
       { id: 'nes', label: 'NES' },
       { id: 'snes', label: 'SNES' },
       { id: 'gba', label: 'GBA' },
@@ -2212,7 +2393,7 @@ class Mrtcade {
       { id: 'flash', label: 'Flash' },
     ];
     const cats =
-      this.flibMode === 'custom'
+      this.flibMode === 'custom' || this.flibMode.startsWith('key:')
         ? customCats
         : this.flibMode === 'nes' || this.flibMode === 'gba'
           ? NES_CATEGORIES
@@ -2260,10 +2441,40 @@ class Mrtcade {
       moreBtn.classList.add('hidden');
     } else {
       moreBtn.disabled = true;
-      moreBtn.textContent = 'Yükleniyor…';
+      moreBtn.textContent = tr(this.settings.lang, 'archLoading');
     }
 
     try {
+      if (mode.startsWith('key:')) {
+        const col = this.findMountedLibraryByMode(mode);
+        const list: CustomServerGameItem[] = (col?.games || [])
+          .filter((g) => this.flibCategory === 'all' || g.consoleType === this.flibCategory)
+          .map((g) => ({
+            id: g.id,
+            title: g.title,
+            consoleType: g.consoleType as any,
+            fileName: g.fileName,
+            downloadUrl: g.downloadUrl,
+            coverUrl: g.coverUrl,
+            videoId: g.videoId,
+            videoStartSec: g.videoStartSec,
+            description: g.description,
+            tags: col ? [col.name] : [],
+            size: g.size,
+            featured: false,
+            createdAt: 0,
+          }));
+        const q = this.flibQuery.toLowerCase();
+        const filtered = q
+          ? list.filter((g) => `${g.title} ${g.consoleType} ${g.description}`.toLowerCase().includes(q))
+          : list;
+        countEl.textContent = col ? `${filtered.length} · ${col.name} (${col.serverName})` : `${filtered.length}`;
+        statusEl.textContent = filtered.length > 0 ? tr(this.settings.lang, 'archDefaultStatus') : tr(this.settings.lang, 'libKeyEmptyGames');
+        this.renderCustomArchiveCards(filtered);
+        moreBtn.classList.add('hidden');
+        return;
+      }
+
       if (mode === 'custom') {
         const list = await fetchCustomServerGames(this.resolveEffectiveServerUrl(), this.flibCategory);
         this.customServerGames = list;
@@ -2336,7 +2547,7 @@ class Mrtcade {
         const hasMore = pageCurrent < this.flibNesPageTotal && items.length > 0;
         moreBtn.classList.toggle('hidden', !hasMore);
         moreBtn.disabled = false;
-        moreBtn.textContent = 'Daha fazla yükle';
+        moreBtn.textContent = tr(this.settings.lang, 'archMoreBtn');
         return;
       }
 
@@ -2384,7 +2595,7 @@ class Mrtcade {
         const hasMore = this.flibPs1Items.length < this.flibTotal && items.length > 0;
         moreBtn.classList.toggle('hidden', !hasMore);
         moreBtn.disabled = false;
-        moreBtn.textContent = 'Daha fazla yükle';
+        moreBtn.textContent = tr(this.settings.lang, 'archMoreBtn');
         return;
       }
 
@@ -2438,7 +2649,7 @@ class Mrtcade {
       const hasMore = this.flibItems.length < this.flibTotal && items.length > 0;
       moreBtn.classList.toggle('hidden', !hasMore);
       moreBtn.disabled = false;
-      moreBtn.textContent = 'Daha fazla yükle';
+      moreBtn.textContent = tr(this.settings.lang, 'archMoreBtn');
     } catch (err: any) {
       statusEl.textContent = `Arşiv bağlantı hatası: ${err?.message ?? err}`;
       if (!append) {
@@ -2448,7 +2659,7 @@ class Mrtcade {
             : '<div class="flib-empty">Internet Archive bağlantısı kurulamadı. İnternet bağlantını kontrol et veya Önbellek sekmesine bak.</div>';
       }
       moreBtn.disabled = false;
-      moreBtn.textContent = 'Tekrar dene';
+      moreBtn.textContent = tr(this.settings.lang, 'btnRetry');
     } finally {
       this.flibBusy = false;
     }
@@ -2492,7 +2703,7 @@ class Mrtcade {
 
       const badge = document.createElement('span');
       badge.className = 'fcard-badge' + (item.cachedHash ? ' cached' : '');
-      badge.textContent = item.cachedHash ? 'ÖNBELLEK' : 'NES';
+      badge.textContent = item.cachedHash ? tr(this.settings.lang, 'cmdCatCache').toUpperCase() : 'NES';
       thumb.appendChild(badge);
 
       if (!item.cachedHash && item.tags.length > 0) {
@@ -2504,7 +2715,7 @@ class Mrtcade {
 
       const veil = document.createElement('div');
       veil.className = 'fcard-play-veil';
-      veil.innerHTML = '<span class="fcard-play-pill">▶ OYNAT</span>';
+      veil.innerHTML = `<span class="fcard-play-pill">${tr(this.settings.lang, 'storPlayBtn').toUpperCase()}</span>`;
       thumb.appendChild(veil);
 
       const info = document.createElement('div');
@@ -2634,7 +2845,7 @@ class Mrtcade {
 
       const badge = document.createElement('span');
       badge.className = 'fcard-badge' + (item.cachedHash ? ' cached' : '');
-      badge.textContent = item.cachedHash ? 'ÖNBELLEK' : 'SWF';
+      badge.textContent = item.cachedHash ? tr(this.settings.lang, 'cmdCatCache').toUpperCase() : 'SWF';
       thumb.appendChild(badge);
 
       if (!item.cachedHash && item.downloads > 0) {
@@ -2646,7 +2857,7 @@ class Mrtcade {
 
       const veil = document.createElement('div');
       veil.className = 'fcard-play-veil';
-      veil.innerHTML = '<span class="fcard-play-pill">▶ OYNAT</span>';
+      veil.innerHTML = `<span class="fcard-play-pill">${tr(this.settings.lang, 'storPlayBtn').toUpperCase()}</span>`;
       thumb.appendChild(veil);
 
       const info = document.createElement('div');
@@ -2825,12 +3036,24 @@ class Mrtcade {
     const b = Math.max(60, Math.min(140, Number(s.brightness || 100)));
     const c = Math.max(60, Math.min(150, Number(s.contrast || 100)));
     const sat = Math.max(0, Math.min(180, Number(s.saturation ?? 100)));
-    const colorFilter = b === 100 && c === 100 && sat === 100 ? '' : `brightness(${b}%) contrast(${c}%) saturate(${sat}%)`;
-    this.canvas.style.filter = colorFilter;
-    this.remoteVideo.style.filter = colorFilter;
+    const parts: string[] = [];
+    if (b !== 100) parts.push(`brightness(${b}%)`);
+    if (c !== 100) parts.push(`contrast(${c}%)`);
+    if (sat !== 100) parts.push(`saturate(${sat}%)`);
+    if (s.videoFilter === 'crt-curve') {
+      parts.push('contrast(1.08) saturate(1.14) brightness(1.03)');
+    } else if (s.videoFilter === 'phosphor') {
+      parts.push('contrast(1.16) saturate(1.28) brightness(1.04) drop-shadow(0 0 5px rgba(120, 220, 255, 0.35))');
+    } else if (s.videoFilter === 'gb-lcd') {
+      parts.push('grayscale(1) sepia(1) hue-rotate(46deg) saturate(2.15) contrast(1.14) brightness(0.92)');
+    }
+    const combinedFilter = parts.join(' ');
+    this.screen.style.setProperty('--screen-filter', combinedFilter || 'none');
+    this.canvas.style.filter = '';
+    this.remoteVideo.style.filter = '';
 
     this.screen.classList.toggle('crt', s.scanlines);
-    this.screen.style.setProperty('--scan', String((s.scanlineStrength / 100) * 0.6));
+    this.screen.style.setProperty('--scan', String(0.14 + (Math.max(0, Math.min(100, Number(s.scanlineStrength || 0))) / 100) * 0.64));
     this.screen.classList.toggle('filter-crt-curve', s.videoFilter === 'crt-curve');
     this.screen.classList.toggle('filter-phosphor', s.videoFilter === 'phosphor');
     this.screen.classList.toggle('filter-gb-lcd', s.videoFilter === 'gb-lcd');
@@ -2926,23 +3149,526 @@ class Mrtcade {
   }
 
   private openSettings(tab?: string): void {
+    if (this.bigPicture?.isActive()) {
+      this.bigPicture.openEmbeddedSettings(tab);
+      return;
+    }
+    this.unmountSettingsFromBigPicture();
     this.populateThemeSelect();
+    this.populateIntroSelect();
     this.populatePadSelect();
     void this.populateAudioOutputSelect(false);
     this.syncSettingInputs();
-    if (tab) this.showTab(tab);
+    if (tab) {
+      this.showTab(tab);
+      if (window.innerWidth <= 820) this.psDlg.classList.add('mobile-detail');
+    } else {
+      this.psDlg.classList.remove('mobile-detail');
+    }
     if (!this.dialog.open) this.dialog.showModal();
+    this.startPsClock();
     this.startPadTest();
+  }
+
+  private mountSettingsIntoBigPicture(host: HTMLElement, tab?: string): void {
+    if (this.dialog.open) this.dialog.close();
+    if (this.psDlg.parentElement !== host) {
+      host.innerHTML = '';
+      host.appendChild(this.psDlg);
+    }
+    this.psDlg.classList.add('ps-embedded');
+    this.populateThemeSelect();
+    this.populateIntroSelect();
+    this.populatePadSelect();
+    void this.populateAudioOutputSelect(false);
+    this.syncSettingInputs();
+    if (tab) {
+      this.showTab(tab);
+    } else {
+      const cur = this.psDlg.querySelector<HTMLElement>('[data-tab].active')?.dataset.tab || 'display';
+      this.showTab(cur);
+    }
+    this.startPadTest();
+  }
+
+  private unmountSettingsFromBigPicture(): void {
+    if (this.psDlg.parentElement !== this.dialog) {
+      this.psDlg.classList.remove('ps-embedded', 'mobile-detail');
+      this.dialog.appendChild(this.psDlg);
+      this.stopPadTest();
+    }
+  }
+
+  private startPsClock(): void {
+    const tick = () => {
+      const el = document.getElementById('ps-clock');
+      if (!el) return;
+      const d = new Date();
+      el.textContent = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+    };
+    tick();
+    if (this.psClockTimer !== null) clearInterval(this.psClockTimer);
+    this.psClockTimer = window.setInterval(() => {
+      if (!this.dialog.open) {
+        if (this.psClockTimer !== null) {
+          clearInterval(this.psClockTimer);
+          this.psClockTimer = null;
+        }
+        return;
+      }
+      tick();
+    }, 15_000);
+  }
+
+  private storageFmt(bytes: number): string {
+    if (bytes >= 1073741824) return `${(bytes / 1073741824).toFixed(2)} GB`;
+    if (bytes >= 1048576) return `${(bytes / 1048576).toFixed(1)} MB`;
+    if (bytes >= 1024) return `${(bytes / 1024).toFixed(0)} KB`;
+    return `${bytes} B`;
+  }
+
+  private async renderStoragePanel(): Promise<void> {
+    const list = document.getElementById('stor-list');
+    if (!list) return;
+    const bd = await romCache.getStorageBreakdown();
+    const filter = ($<HTMLSelectElement>('stor-filter').value || 'all');
+    const sort = ($<HTMLSelectElement>('stor-sort').value || 'size');
+    const total = bd.romBytes + bd.stateBytes;
+    $('stor-summary').textContent = `${bd.entries.length} ${tr(this.settings.lang, 'hubGamesWord')} · ${bd.stateCount} ${tr(this.settings.lang, 'storSlotsWord')} · ${this.storageFmt(total)}`;
+    const denom = Math.max(1, total);
+    $('stor-bar-rom').style.width = `${(bd.romBytes / denom) * 100}%`;
+    $('stor-bar-state').style.width = `${(bd.stateBytes / denom) * 100}%`;
+    $('stor-leg-rom').textContent = `${tr(this.settings.lang, 'storGamesLbl')} ${this.storageFmt(bd.romBytes)}`;
+    $('stor-leg-state').textContent = `${tr(this.settings.lang, 'storSavesLbl')} ${this.storageFmt(bd.stateBytes)}`;
+    $('stor-leg-quota').textContent = bd.quota > 0 ? `${tr(this.settings.lang, 'storQuotaLbl')}: ${this.storageFmt(bd.usage)} / ${this.storageFmt(bd.quota)}` : '';
+
+    let items = bd.entries.filter((e) => filter === 'all' || e.consoleType === filter);
+    if (sort === 'size') items.sort((a, b) => b.size + b.stateBytes - (a.size + a.stateBytes));
+    else if (sort === 'recent') items.sort((a, b) => b.lastPlayedAt - a.lastPlayedAt);
+    else items.sort((a, b) => a.name.localeCompare(b.name));
+
+    list.innerHTML = '';
+    if (items.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'stor-empty';
+      empty.textContent = tr(this.settings.lang, 'storEmpty');
+      list.appendChild(empty);
+      return;
+    }
+    for (const e of items) {
+      const row = document.createElement('div');
+      row.className = 'stor-row';
+      const art = document.createElement('div');
+      art.className = 'stor-art';
+      if (e.coverUrl) {
+        const img = document.createElement('img');
+        img.src = e.coverUrl;
+        img.alt = '';
+        img.loading = 'lazy';
+        img.onerror = () => { img.remove(); art.textContent = e.consoleType.toUpperCase(); };
+        art.appendChild(img);
+      } else {
+        art.textContent = e.consoleType.toUpperCase();
+      }
+      const info = document.createElement('div');
+      info.className = 'stor-info';
+      const t = document.createElement('strong');
+      t.textContent = e.name.replace(/\.[^.]+$/, '');
+      const m = document.createElement('small');
+      m.textContent = `${e.consoleType.toUpperCase()} · ${this.storageFmt(e.size)} · ${e.stateCount} slot${e.stateCount ? ' (' + this.storageFmt(e.stateBytes) + ')' : ''} · ${this.formatPlayTime(e.playTimeSec)}`;
+      info.append(t, m);
+      const acts = document.createElement('div');
+      acts.className = 'stor-acts';
+      const mk = (label: string, cls: string, fn: () => void) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = `btn btn-sm ${cls}`;
+        b.textContent = label;
+        b.addEventListener('click', fn);
+        acts.appendChild(b);
+      };
+      mk(tr(this.settings.lang, 'storPlayBtn'), 'btn-accent', async () => {
+        const rom = await romCache.get(e.hash);
+        if (!rom) return;
+        this.dialog.close();
+        await this.selectAndSyncRom(rom);
+      });
+      if (e.stateCount > 0) {
+        mk(tr(this.settings.lang, 'storDelSavesBtn'), '', async () => {
+          if (!confirm(`${t.textContent} — ${tr(this.settings.lang, 'storConfirmDelSaves')}`)) return;
+          await romCache.deleteStatesForRom(e.hash);
+          void this.renderStoragePanel();
+        });
+      }
+      mk(tr(this.settings.lang, 'storDelCacheBtn'), 'btn-ghost', async () => {
+        if (!confirm(`${t.textContent} — ${tr(this.settings.lang, 'storConfirmDelRom')}`)) return;
+        await romCache.remove(e.hash);
+        await romCache.deleteStatesForRom(e.hash);
+        if (this.currentRom?.hash === e.hash) this.currentRom = null;
+        void this.renderStoragePanel();
+        void this.refreshHubLibrary();
+        void this.renderRecentShelf();
+      });
+      row.append(art, info, acts);
+      list.appendChild(row);
+    }
+  }
+
+  private bindStoragePanel(): void {
+    $('tab-storage-btn').addEventListener('click', () => void this.renderStoragePanel());
+    $('stor-filter').addEventListener('change', () => void this.renderStoragePanel());
+    $('stor-sort').addEventListener('change', () => void this.renderStoragePanel());
+    $('btn-stor-clear-states').addEventListener('click', async () => {
+      if (!confirm('Tüm oyunların kayıt slotları silinsin mi?')) return;
+      await romCache.clearAllStates();
+      void this.renderStoragePanel();
+    });
+    $('btn-stor-clear-roms').addEventListener('click', async () => {
+      if (!confirm('İndirilen tüm oyunlar önbellekten silinsin mi? (Kayıtlar korunur)')) return;
+      await romCache.clear();
+      void this.renderStoragePanel();
+      void this.refreshHubLibrary();
+      void this.renderRecentShelf();
+    });
+  }
+
+  private bindStationPanel(): void {
+    const tabBtn = document.getElementById('tab-station-btn');
+    tabBtn?.addEventListener('click', () => this.renderStationPanel());
+
+    const statusEl = document.getElementById('station-status');
+    const setSt = (msg: string) => {
+      if (statusEl) statusEl.textContent = msg;
+    };
+
+    const rootInp = document.getElementById('s-station-root') as HTMLInputElement | null;
+    rootInp?.addEventListener('change', () => {
+      this.station.state.rootFolder = rootInp.value.trim();
+      void this.station.save();
+    });
+
+    document.getElementById('btn-station-pick-root')?.addEventListener('click', async () => {
+      const lang = this.settings.lang;
+      if (!this.station.isDesktopHostAvailable()) {
+        setSt(tr(lang, 'stDesktopOnly'));
+        return;
+      }
+      const picked = await this.station.pickFolder('EmulationStation Root Folder');
+      if (picked && rootInp) {
+        rootInp.value = picked;
+        this.station.state.rootFolder = picked;
+        await this.station.save();
+        const res = await this.station.initRootFolder(picked, true);
+        if (res.ok) {
+          const total = await this.station.scanAll();
+          setSt(
+            `${tr(lang, 'stRootReady')
+              .replace('{mapped}', String(res.mapped))
+              .replace('{emus}', String(res.emus))} · ${tr(lang, 'stScanDone').replace('{count}', String(total))}`
+          );
+          this.renderStationPanel();
+          this.renderHubGrid();
+          if (this.bigPicture?.isActive()) this.bigPicture.renderCurrentTab();
+        } else if (res.error) {
+          setSt(res.error);
+        }
+      }
+    });
+
+    document.getElementById('btn-station-init-root')?.addEventListener('click', async () => {
+      const lang = this.settings.lang;
+      if (!this.station.isDesktopHostAvailable()) {
+        setSt(tr(lang, 'stDesktopOnly'));
+        return;
+      }
+      const rootPath = (rootInp?.value || this.station.state.rootFolder || '').trim();
+      if (!rootPath) {
+        document.getElementById('btn-station-pick-root')?.click();
+        return;
+      }
+      setSt(tr(lang, 'stScanning'));
+      const res = await this.station.initRootFolder(rootPath, true);
+      if (res.ok) {
+        const total = await this.station.scanAll();
+        setSt(
+          `${tr(lang, 'stRootReady')
+            .replace('{mapped}', String(res.mapped))
+            .replace('{emus}', String(res.emus))} · ${tr(lang, 'stScanDone').replace('{count}', String(total))}`
+        );
+        this.renderStationPanel();
+        this.renderHubGrid();
+        if (this.bigPicture?.isActive()) this.bigPicture.renderCurrentTab();
+      } else if (res.error) {
+        setSt(res.error);
+      }
+    });
+
+    const steamChk = document.getElementById('s-station-steam') as HTMLInputElement | null;
+    steamChk?.addEventListener('change', () => {
+      this.station.state.includeSteam = steamChk.checked;
+      void this.station.save();
+    });
+
+    document.getElementById('btn-station-detect')?.addEventListener('click', async () => {
+      const lang = this.settings.lang;
+      if (!this.station.isDesktopHostAvailable()) {
+        setSt(tr(lang, 'stDesktopOnly'));
+        return;
+      }
+      setSt(tr(lang, 'stDetecting'));
+      const res = await this.station.autoDetectEmulators();
+      setSt(
+        res.foundCount > 0
+          ? `${tr(lang, 'stDetectedPrefix')}: ${res.names.join(', ')}`
+          : tr(lang, 'stDetectedNone')
+      );
+      this.renderStationPanel();
+      if (this.bigPicture?.isActive()) this.bigPicture.renderCurrentTab();
+    });
+
+    document.getElementById('btn-station-scan')?.addEventListener('click', async () => {
+      const lang = this.settings.lang;
+      if (!this.station.isDesktopHostAvailable()) {
+        setSt(tr(lang, 'stDesktopOnly'));
+        return;
+      }
+      setSt(tr(lang, 'stScanning'));
+      const total = await this.station.scanAll();
+      setSt(tr(lang, 'stScanDone').replace('{count}', String(total)));
+      this.renderStationPanel();
+      this.renderHubGrid();
+      if (this.bigPicture?.isActive()) this.bigPicture.renderCurrentTab();
+    });
+
+    // Add Custom System / Emulator Core / Library form
+    const cusFolder = document.getElementById('st-cus-folder') as HTMLInputElement | null;
+    const cusExe = document.getElementById('st-cus-exe') as HTMLInputElement | null;
+    const cusCore = document.getElementById('st-cus-core') as HTMLInputElement | null;
+    document.getElementById('btn-st-cus-folder')?.addEventListener('click', async () => {
+      const picked = await this.station.pickFolder('Custom System ROM Folder');
+      if (picked && cusFolder) cusFolder.value = picked;
+    });
+    document.getElementById('btn-st-cus-exe')?.addEventListener('click', async () => {
+      const picked = await this.station.pickFile('Select Emulator Executable', 'exe');
+      if (picked && cusExe) cusExe.value = picked;
+    });
+    document.getElementById('btn-st-cus-core')?.addEventListener('click', async () => {
+      const picked = await this.station.pickFile('Select Emulator Core (.dll)', 'core');
+      if (picked && cusCore) cusCore.value = picked;
+    });
+    document.getElementById('station-custom-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const lang = this.settings.lang;
+      const nameEl = document.getElementById('st-cus-name') as HTMLInputElement | null;
+      const tagEl = document.getElementById('st-cus-tag') as HTMLInputElement | null;
+      const extsEl = document.getElementById('st-cus-exts') as HTMLInputElement | null;
+      const argsEl = document.getElementById('st-cus-args') as HTMLInputElement | null;
+      const name = (nameEl?.value || '').trim();
+      const shortTag = (tagEl?.value || '').trim();
+      if (!name || !shortTag) return;
+      const created = await this.station.addCustomSystem({
+        name,
+        shortTag,
+        folder: (cusFolder?.value || '').trim(),
+        exe: (cusExe?.value || '').trim(),
+        core: (cusCore?.value || '').trim(),
+        args: (argsEl?.value || '').trim(),
+        extensions: (extsEl?.value || '').trim(),
+        accent: '#ff6a2b',
+      });
+      if (nameEl) nameEl.value = '';
+      if (tagEl) tagEl.value = '';
+      if (extsEl) extsEl.value = '';
+      if (cusFolder) cusFolder.value = '';
+      if (cusExe) cusExe.value = '';
+      if (cusCore) cusCore.value = '';
+      if (argsEl) argsEl.value = '';
+      if (created.folder && this.station.isDesktopHostAvailable()) {
+        await this.station.scanAll();
+      }
+      setSt(tr(lang, 'stCustomAdded').replace('{name}', created.name));
+      this.renderStationPanel();
+      this.renderHubGrid();
+      if (this.bigPicture?.isActive()) this.bigPicture.renderCurrentTab();
+    });
+  }
+
+  private renderStationPanel(): void {
+    const host = document.getElementById('station-systems-list');
+    if (!host) return;
+    const lang = this.settings.lang;
+    const countEl = document.getElementById('station-game-count');
+    if (countEl) {
+      countEl.textContent = `${this.station.state.games.length} ${tr(lang, 'hubGamesWord')}`;
+    }
+    const rootInp = document.getElementById('s-station-root') as HTMLInputElement | null;
+    if (rootInp) rootInp.value = this.station.state.rootFolder || '';
+    const steamChk = document.getElementById('s-station-steam') as HTMLInputElement | null;
+    if (steamChk) steamChk.checked = Boolean(this.station.state.includeSteam);
+
+    const isDesk = this.station.isDesktopHostAvailable();
+    const statusEl = document.getElementById('station-status');
+    if (!isDesk && statusEl && !statusEl.textContent) {
+      statusEl.textContent = tr(lang, 'stDesktopOnly');
+    }
+
+    host.innerHTML = '';
+    const allSys = this.station.getAllSystems().filter((s) => s.kind === 'external');
+    for (const sys of allSys) {
+      const cfg = this.station.state.systems[sys.id] || { folder: '', exe: '', core: '', args: sys.defaultArgs };
+      const gameCount = this.station.state.games.filter((g) => g.system === sys.id).length;
+
+      const card = document.createElement('div');
+      card.className = 'st-sys-card';
+
+      const head = document.createElement('div');
+      head.className = 'st-sys-head';
+      const titleWrap = document.createElement('div');
+      titleWrap.className = 'st-sys-title';
+      titleWrap.innerHTML = `<span class="st-sys-badge" style="border-color:${sys.accent};color:${sys.accent}">${sys.shortTag}</span><strong>${sys.name}</strong><small>${sys.defaultEmulator}</small>`;
+      const rightWrap = document.createElement('div');
+      rightWrap.style.cssText = 'display:flex;align-items:center;gap:8px;';
+      const cnt = document.createElement('span');
+      cnt.className = 'hint';
+      cnt.style.margin = '0';
+      cnt.textContent = `${gameCount} ${tr(lang, 'hubGamesWord')}`;
+      rightWrap.appendChild(cnt);
+      if (sys.isCustom) {
+        const delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.className = 'btn btn-sm btn-ghost';
+        delBtn.textContent = tr(lang, 'stBtnDelete');
+        delBtn.addEventListener('click', async () => {
+          await this.station.removeCustomSystem(sys.id);
+          if (statusEl) statusEl.textContent = tr(lang, 'stCustomDeleted');
+          this.renderStationPanel();
+          this.renderHubGrid();
+          if (this.bigPicture?.isActive()) this.bigPicture.renderCurrentTab();
+        });
+        rightWrap.appendChild(delBtn);
+      }
+      head.append(titleWrap, rightWrap);
+
+      const grid = document.createElement('div');
+      grid.className = 'st-sys-fields';
+
+      // Folder picker row
+      const folderRow = document.createElement('div');
+      folderRow.className = 'st-input-row';
+      const folderInp = document.createElement('input');
+      folderInp.type = 'text';
+      folderInp.className = 'text-input';
+      folderInp.value = cfg.folder || '';
+      folderInp.placeholder = `${tr(lang, 'stFolderPh')} (${sys.extensions})`;
+      folderInp.addEventListener('change', () => {
+        this.station.state.systems[sys.id] = { ...(this.station.state.systems[sys.id] || cfg), folder: folderInp.value.trim() };
+        void this.station.save();
+      });
+      const folderBtn = document.createElement('button');
+      folderBtn.type = 'button';
+      folderBtn.className = 'btn btn-sm';
+      folderBtn.textContent = tr(lang, 'stBtnBrowseFolder');
+      folderBtn.disabled = !isDesk;
+      folderBtn.addEventListener('click', async () => {
+        const picked = await this.station.pickFolder(`${sys.name} ROMs`);
+        if (picked) {
+          folderInp.value = picked;
+          this.station.state.systems[sys.id] = { ...(this.station.state.systems[sys.id] || cfg), folder: picked };
+          await this.station.save();
+          const total = await this.station.scanAll();
+          if (statusEl) statusEl.textContent = tr(lang, 'stScanDone').replace('{count}', String(total));
+          this.renderStationPanel();
+          this.renderHubGrid();
+          if (this.bigPicture?.isActive()) this.bigPicture.renderCurrentTab();
+        }
+      });
+      folderRow.append(folderInp, folderBtn);
+      grid.appendChild(folderRow);
+
+      // Emulator EXE + Optional Core (.dll) + CLI Args rows
+      if (sys.id !== 'pc') {
+        const exeRow = document.createElement('div');
+        exeRow.className = 'st-input-row';
+        const exeInp = document.createElement('input');
+        exeInp.type = 'text';
+        exeInp.className = 'text-input';
+        exeInp.value = cfg.exe || '';
+        exeInp.placeholder = `${sys.defaultEmulator} (.exe)`;
+        exeInp.addEventListener('change', () => {
+          this.station.state.systems[sys.id] = { ...(this.station.state.systems[sys.id] || cfg), exe: exeInp.value.trim() };
+          void this.station.save();
+        });
+        const exeBtn = document.createElement('button');
+        exeBtn.type = 'button';
+        exeBtn.className = 'btn btn-sm';
+        exeBtn.textContent = tr(lang, 'stBtnBrowseExe');
+        exeBtn.disabled = !isDesk;
+        exeBtn.addEventListener('click', async () => {
+          const picked = await this.station.pickFile(`${sys.defaultEmulator} (.exe)`, 'exe');
+          if (picked) {
+            exeInp.value = picked;
+            this.station.state.systems[sys.id] = { ...(this.station.state.systems[sys.id] || cfg), exe: picked };
+            await this.station.save();
+          }
+        });
+        exeRow.append(exeInp, exeBtn);
+        grid.appendChild(exeRow);
+
+        const coreRow = document.createElement('div');
+        coreRow.className = 'st-input-row';
+        const coreInp = document.createElement('input');
+        coreInp.type = 'text';
+        coreInp.className = 'text-input';
+        coreInp.value = cfg.core || '';
+        coreInp.placeholder = tr(lang, 'stCustomCorePh');
+        coreInp.addEventListener('change', () => {
+          this.station.state.systems[sys.id] = { ...(this.station.state.systems[sys.id] || cfg), core: coreInp.value.trim() };
+          void this.station.save();
+        });
+        const coreBtn = document.createElement('button');
+        coreBtn.type = 'button';
+        coreBtn.className = 'btn btn-sm';
+        coreBtn.textContent = tr(lang, 'stBtnBrowseCore');
+        coreBtn.disabled = !isDesk;
+        coreBtn.addEventListener('click', async () => {
+          const picked = await this.station.pickFile(`${sys.name} Core (.dll)`, 'core');
+          if (picked) {
+            coreInp.value = picked;
+            const prev = this.station.state.systems[sys.id] || cfg;
+            const nextArgs = prev.args && prev.args.includes('{core}') ? prev.args : '-f -L "{core}" "{rom}"';
+            this.station.state.systems[sys.id] = { ...prev, core: picked, args: nextArgs };
+            await this.station.save();
+            this.renderStationPanel();
+          }
+        });
+        coreRow.append(coreInp, coreBtn);
+        grid.appendChild(coreRow);
+      }
+
+      card.append(head, grid);
+      host.appendChild(card);
+    }
   }
 
   private showTab(name: string): void {
     this.stopListening();
-    this.dialog.querySelectorAll<HTMLElement>('[data-tab]').forEach((t) =>
-      t.classList.toggle('active', t.dataset.tab === name)
-    );
-    this.dialog.querySelectorAll<HTMLElement>('[data-panel]').forEach((p) =>
+    const tabs = Array.from(this.psDlg.querySelectorAll<HTMLElement>('[data-tab]'));
+    let activeLabel = '';
+    tabs.forEach((t) => {
+      const isOn = t.dataset.tab === name;
+      t.classList.toggle('active', isOn);
+      if (isOn) activeLabel = t.textContent?.trim() || name;
+    });
+    this.psDlg.querySelectorAll<HTMLElement>('[data-panel]').forEach((p) =>
       p.classList.toggle('active', p.dataset.panel === name)
     );
+    const sub = document.getElementById('ps-active-cat-label');
+    if (sub && activeLabel) sub.textContent = activeLabel;
+    if (window.innerWidth <= 820) this.psDlg.classList.add('mobile-detail');
+    if (name === 'friends') void this.renderAppFriendsPanel();
+    if (name === 'libraries') this.renderLibraryKeysPanel();
+    if (name === 'storage') void this.renderStoragePanel();
+    if (name === 'station') this.renderStationPanel();
   }
 
   private bindSettingInputs(): void {
@@ -2986,6 +3712,8 @@ class Mrtcade {
       contrast: `${s.contrast ?? 100}%`,
       saturation: `${s.saturation ?? 100}%`,
       bpOverscan: `%${s.bpOverscan ?? 0}`,
+      bpBgVideoVolume: `%${s.bpBgVideoVolume ?? 30}`,
+      bpBgVideoBlur: `${s.bpBgVideoBlur ?? 8}px`,
       touchOpacity: `%${s.touchOpacity ?? 72}`,
       deadzone: `${isEn ? '' : '%'}${s.deadzone}${isEn ? '%' : ''}`,
       frameDelay: `${s.frameDelay} ${isEn ? 'f' : 'kare'} · ${Math.round(s.frameDelay * 16.67)} ms`,
@@ -3014,6 +3742,14 @@ class Mrtcade {
       case 'audioOutputId':
         void this.applyAudioOutputDevice(s.audioOutputId);
         break;
+      case 'bpBootAnim':
+      case 'bpBootStyle':
+      case 'bpBgVideo':
+      case 'bpBgVideoSound':
+      case 'bpBgVideoVolume':
+      case 'bpBgVideoBlur':
+        this.bigPicture?.applyVideoSettings();
+        break;
       case 'scanlines':
       case 'scanlineStrength':
       case 'videoFilter':
@@ -3022,7 +3758,6 @@ class Mrtcade {
       case 'contrast':
       case 'saturation':
       case 'cinemaFocus':
-      case 'bpBootAnim':
       case 'bpUiSfx':
       case 'bpAutoGamepad':
       case 'bpOverscan':
@@ -3137,7 +3872,7 @@ class Mrtcade {
       const star = document.createElement('button');
       star.type = 'button';
       star.className = 'recent-star' + (item.favorite ? ' on' : '');
-      star.textContent = item.favorite ? '★' : '☆';
+      star.innerHTML = svgIcon(item.favorite ? 'star-fill' : 'star-outline', 'i', 14);
       star.addEventListener('click', async () => {
         await romCache.toggleFavorite(item.hash);
         await this.renderRecentShelf();
@@ -3491,10 +4226,10 @@ class Mrtcade {
     const listEl = $('inapp-lobby-list');
     const countEl = $('inapp-lobby-count');
     const base = this.resolveEffectiveServerUrl().replace(/\/+$/, '');
-    const isEn = this.settings.lang === 'en';
+    const lang = this.settings.lang;
     if (!base) {
-      countEl.textContent = isEn ? 'Direct P2P active' : 'Doğrudan P2P açık';
-      listEl.innerHTML = `<div class="hint">${isEn ? 'Disable Direct P2P to browse the Live Lobby.' : 'Canlı lobiyi görmek için Doğrudan P2P seçeneğini kapat.'}</div>`;
+      countEl.textContent = tr(lang, 'pillDirectP2p');
+      listEl.innerHTML = `<div class="hint">${tr(lang, 'lobbyDirectHint')}</div>`;
       return;
     }
 
@@ -3503,13 +4238,11 @@ class Mrtcade {
       if (!res.ok) throw new Error('HTTP ' + res.status);
       const data = await res.json();
       const rooms: LobbyRoomItem[] = Array.isArray(data.rooms) ? data.rooms : [];
-      countEl.textContent = isEn
-        ? `${data.onlinePlayers ?? 0} online · ${rooms.length} room(s)`
-        : `${data.onlinePlayers ?? 0} çevrimiçi · ${rooms.length} oda`;
+      countEl.textContent = `${data.onlinePlayers ?? 0} ${tr(lang, 'hubOnlineWord')} · ${rooms.length} ${tr(lang, 'hubRoomsWord')}`;
 
       listEl.innerHTML = '';
       if (rooms.length === 0) {
-        listEl.innerHTML = `<div class="hint">${isEn ? 'No open rooms right now.' : 'Şu an açık oda yok.'}</div>`;
+        listEl.innerHTML = `<div class="hint">${tr(lang, 'hubNoRooms')}</div>`;
         return;
       }
 
@@ -3521,7 +4254,13 @@ class Mrtcade {
         top.className = 'ilob-top';
         const title = document.createElement('div');
         title.className = 'ilob-title';
-        title.textContent = `${r.hasPassword ? '🔒 ' : ''}${r.romName}`;
+        if (r.hasPassword) {
+          title.innerHTML = `${svgIcon('lock', 'i', 13)} <span></span>`;
+          const sp = title.querySelector('span');
+          if (sp) sp.textContent = r.romName;
+        } else {
+          title.textContent = r.romName;
+        }
         const badge = document.createElement('span');
         badge.className = 'recent-tag';
         badge.textContent = String(r.consoleType || 'nes').toUpperCase();
@@ -3530,8 +4269,8 @@ class Mrtcade {
         const meta = document.createElement('div');
         meta.className = 'ilob-meta';
         meta.textContent = r.guestNick
-          ? `👤 ${r.hostNick} vs 👤 ${r.guestNick}${r.spectators ? ` · 👁 ${r.spectators}` : ''}`
-          : `👤 ${r.hostNick} · ${r.state === 'waiting' ? (isEn ? 'Waiting' : 'Bekliyor') : (isEn ? 'Playing' : 'Oyunda')}`;
+          ? `${r.hostNick} vs ${r.guestNick}${r.spectators ? ` · ${r.spectators}` : ''}`
+          : `${r.hostNick} · ${r.state === 'waiting' ? tr(this.settings.lang, 'lobbyStateWaiting') : tr(this.settings.lang, 'lobbyStatePlaying')}`;
 
         const actions = document.createElement('div');
         actions.className = 'ilob-actions';
@@ -3540,11 +4279,11 @@ class Mrtcade {
           const joinBtn = document.createElement('button');
           joinBtn.type = 'button';
           joinBtn.className = 'btn btn-sm btn-accent';
-          joinBtn.textContent = isEn ? 'Join' : 'Katıl';
+          joinBtn.textContent = tr(this.settings.lang, 'lobbyJoinBtn');
           joinBtn.addEventListener('click', () => {
             let pw = '';
             if (r.hasPassword) {
-              pw = window.prompt(isEn ? 'Enter room password:' : 'Oda şifresini gir:') ?? '';
+              pw = window.prompt(tr(this.settings.lang, 'lobbyPwPrompt')) ?? '';
               if (!pw) return;
             }
             this.setPanelMode('guest');
@@ -3559,11 +4298,13 @@ class Mrtcade {
           const watchBtn = document.createElement('button');
           watchBtn.type = 'button';
           watchBtn.className = 'btn btn-sm';
-          watchBtn.textContent = isEn ? '👁 Watch' : '👁 İzle';
+          watchBtn.innerHTML = `${svgIcon('eye', 'i', 13)} <span></span>`;
+          const wsp = watchBtn.querySelector('span');
+          if (wsp) wsp.textContent = tr(this.settings.lang, 'lobbyWatchBtn');
           watchBtn.addEventListener('click', () => {
             let pw = '';
             if (r.hasPassword) {
-              pw = window.prompt(isEn ? 'Enter room password:' : 'Oda şifresini gir:') ?? '';
+              pw = window.prompt(tr(this.settings.lang, 'lobbyPwPrompt')) ?? '';
               if (!pw) return;
             }
             this.startSpectating(r.roomCode, pw);
@@ -3575,7 +4316,7 @@ class Mrtcade {
         listEl.appendChild(card);
       }
     } catch {
-      listEl.innerHTML = `<div class="hint">${isEn ? 'Could not load lobby.' : 'Lobi yüklenemedi.'}</div>`;
+      listEl.innerHTML = `<div class="hint">${tr(lang, 'lobbyLoadErr')}</div>`;
     }
   }
 
@@ -3619,7 +4360,7 @@ class Mrtcade {
         });
         if (pc.localDescription?.sdp) {
           this.roomSignaler.sendSpectateOffer(spectatorId, pc.localDescription.sdp);
-          this.setStatus(`👁 ${nick} maçını izlemeye başladı.`, 'info');
+          this.setStatus(`${nick} · ${tr(this.settings.lang, 'spectatorJoined')}`, 'info');
         }
       } catch {}
     };
@@ -3671,9 +4412,9 @@ class Mrtcade {
           this.remoteVideo.muted = this.settings.muted;
           this.remoteVideo.play().catch(() => {});
           $('btn-stop-spectate').classList.remove('hidden');
-          $('rom-name-label').textContent = `👁 ${romName.replace(/\.[^.]+$/, '')}`;
-          $('console-plate').textContent = `${String(consoleType).toUpperCase()} · SEYİRCİ`;
-          this.setStatus(`👁 "${romName}" canlı izleniyor (salt-okunur seyirci modu).`, 'ok');
+          $('rom-name-label').textContent = romName.replace(/\.[^.]+$/, '');
+          $('console-plate').textContent = `${String(consoleType).toUpperCase()} · ${tr(this.settings.lang, 'spectatorTag')}`;
+          this.setStatus(`${romName} · ${tr(this.settings.lang, 'spectatorLive')}`, 'ok');
         };
         await pc.setRemoteDescription({ type: 'offer', sdp: offerSdp });
         const ans = await pc.createAnswer();
@@ -4059,11 +4800,37 @@ class Mrtcade {
     }
 
     this.refreshOutputs();
+    this.populateIntroSelect();
     this.updateWebMouseToolbar();
     this.renderBindings();
     this.renderRemaps();
     this.renderHotkeys();
     this.renderKeyLegend();
+    this.renderAccountUi();
+    const fakePill = document.getElementById('fakeip-pill');
+    if (fakePill && !fakePill.classList.contains('hidden')) {
+      fakePill.textContent = this.settings.bypassServerDirectP2P
+        ? tr(lang, 'pillDirectP2p')
+        : this.localFakeIp
+          ? `${tr(lang, 'pillVirtualIp')}: ${this.localFakeIp}`
+          : fakePill.textContent;
+    }
+    const swTxt = document.getElementById('runtime-switch-text');
+    if (swTxt) {
+      const isExeMode = new URLSearchParams(window.location.search).get('mode') === 'exe';
+      swTxt.textContent = isExeMode ? tr(lang, 'btnOpenBrowser') : tr(lang, 'btnOpenAppWin');
+    }
+    void this.renderHubHero();
+    this.renderHubGrid();
+    void this.refreshHubLobby();
+    void this.fetchInAppLobby();
+    const countEl = document.getElementById('hub-custom-count');
+    if (countEl) {
+      countEl.textContent =
+        this.customServerGames.length > 0
+          ? `${this.customServerGames.length} · ${tr(lang, 'hubArchCustomSub')}`
+          : tr(lang, 'hubArchCustomSub');
+    }
     if (this.dialog.open) this.populatePadSelect();
   }
 
@@ -4084,7 +4851,7 @@ class Mrtcade {
         el.style.background = 'transparent';
         el.appendChild(img);
       } else {
-        el.textContent = av.glyph;
+        el.innerHTML = svgIcon(avatarIconName(av.id));
         el.style.background = av.bg;
       }
     };
@@ -4097,9 +4864,9 @@ class Mrtcade {
     if (sizeHint) {
       if (pp) {
         const kb = Math.max(1, Math.round((pp.length * 0.75) / 1024));
-        sizeHint.textContent = `Sıkıştırılmış PP aktif (${kb} KB · 128×128 Discord formatı).`;
+        sizeHint.textContent = `${tr(this.settings.lang, 'ppHintActive')} (${kb} KB · 128×128)`;
       } else {
-        sizeHint.textContent = 'Otomatik sıkıştırılır (Discord PP formatı · 128×128 WebP/JPG).';
+        sizeHint.textContent = tr(this.settings.lang, 'ppHintDefault');
       }
     }
   }
@@ -4111,8 +4878,10 @@ class Mrtcade {
     const errEl = $('ob-err');
 
     const updatePreview = () => {
-      const val = nickInput.value.trim() || (this.settings.lang === 'en' ? 'Player' : 'Oyuncu');
-      previewChip.textContent = `👤 ${val} · ${this.localFakeIp || '10.64.x.y'}`;
+      const val = nickInput.value.trim() || tr(this.settings.lang, 'defaultPlayerNick');
+      previewChip.innerHTML = `${svgIcon('user', 'i', 14)} <span></span>`;
+      const sp = previewChip.querySelector('span');
+      if (sp) sp.textContent = `${val} · ${this.localFakeIp || '10.64.x.y'}`;
     };
 
     nickInput.addEventListener('input', () => {
@@ -4177,7 +4946,9 @@ class Mrtcade {
     const previewChip = $('ob-preview-chip');
     const defNick = this.settings.nick && this.settings.nick !== 'Oyuncu' ? this.settings.nick : '';
     nickInput.value = defNick;
-    previewChip.textContent = `👤 ${defNick || (this.settings.lang === 'en' ? 'Player' : 'Oyuncu')} · ${this.localFakeIp || '10.64.x.y'}`;
+    previewChip.innerHTML = `${svgIcon('user', 'i', 14)} <span></span>`;
+    const prevSp = previewChip.querySelector('span');
+    if (prevSp) prevSp.textContent = `${defNick || tr(this.settings.lang, 'defaultPlayerNick')} · ${this.localFakeIp || '10.64.x.y'}`;
 
     const obLangSel = document.getElementById('ob-lang') as HTMLSelectElement | null;
     if (obLangSel) obLangSel.value = this.settings.lang;
@@ -4602,6 +5373,25 @@ class Mrtcade {
     update();
   }
 
+  private syncDiscordPresence(details: string, state: string, resetTimer = false): void {
+    const startEpoch = resetTimer ? Math.floor(Date.now() / 1000) : 0;
+    try {
+      const tauriInv = (window as any).__TAURI_INTERNALS__?.invoke;
+      if (typeof tauriInv === 'function') {
+        void tauriInv('set_discord_presence', { details, state, startEpoch }).catch(() => {});
+        return;
+      }
+      const mode = new URLSearchParams(window.location.search).get('mode');
+      if (mode === 'exe') {
+        void fetch('/api/discord-rpc', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ details, state, startEpoch }),
+        }).catch(() => {});
+      }
+    } catch {}
+  }
+
   private setStatus(text: string, tone: Tone = 'info'): void {
     const el = $('signal-status');
     el.textContent = text;
@@ -4621,7 +5411,7 @@ class Mrtcade {
     const hasVisual =
       Boolean(this.currentRom && this.core) ||
       (this.remotePlayMode === 'guest' && Boolean(this.remoteVideo.srcObject));
-    const show = this.activeView === 'play' && (forceShow || !hasVisual);
+    const show = this.activeView === 'play' && (forceShow || Boolean(this.manualRomRequiredName) || !hasVisual);
     ov.classList.toggle('hidden', !show);
   }
 
@@ -4756,6 +5546,7 @@ class Mrtcade {
     this.pendingSeed = null;
     this.currentRom = null;
     this.input.webGameMode = false;
+    this.syncDiscordPresence('Browsing Library', this.bigPicture?.isActive() ? 'mrtcade Big Picture' : 'mrtcade Desktop', false);
 
     // Close game-scoped modals & overlays and reset stage UI
     if (this.saveSlotsDialog.open) this.saveSlotsDialog.close();
@@ -4838,6 +5629,7 @@ class Mrtcade {
     });
 
     $('btn-hub-upload').addEventListener('click', () => $<HTMLInputElement>('rom-file-input').click());
+    document.getElementById('btn-hub-station')?.addEventListener('click', () => this.openSettings('station'));
 
     document.querySelectorAll<HTMLButtonElement>('[data-open-arch]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -4997,6 +5789,9 @@ class Mrtcade {
           this.settings.profilePhoto = best;
           saveSettings(this.settings);
           this.updateProfileBadge();
+          if (this.accountUser) {
+            void this.account.updateProfile({ avatarDataUrl: best }).catch(() => {});
+          }
           const kb = Math.max(1, Math.round((best.length * 0.75) / 1024));
           this.setStatus(`Profil fotoğrafı otomatik sıkıştırıldı (${kb} KB)!`, 'ok');
         };
@@ -5061,7 +5856,7 @@ class Mrtcade {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'avatar-opt' + (this.settings.avatarId === av.id ? ' active' : '');
-      btn.textContent = av.glyph;
+      btn.innerHTML = svgIcon(avatarIconName(av.id), 'i', 18);
       btn.style.boxShadow = this.settings.avatarId === av.id ? `0 0 0 2px ${av.bg}` : '';
       btn.addEventListener('click', () => {
         this.settings.avatarId = av.id;
@@ -5083,8 +5878,8 @@ class Mrtcade {
       if (countEl) {
         countEl.textContent =
           this.customServerGames.length > 0
-            ? `${this.customServerGames.length} özel oyun hazır · Tüm konsollar`
-            : 'Tüm konsollar · Sunucu kataloğu';
+            ? `${this.customServerGames.length} · ${tr(this.settings.lang, 'hubArchCustomSub')}`
+            : tr(this.settings.lang, 'hubArchCustomSub');
       }
     } catch {}
     await this.renderHubHero();
@@ -5092,10 +5887,10 @@ class Mrtcade {
   }
 
   private formatPlayTime(sec: number): string {
-    if (!sec || sec < 60) return 'Yeni';
+    if (!sec || sec < 60) return tr(this.settings.lang, 'hubTimeNew');
     const mins = Math.floor(sec / 60);
-    if (mins < 60) return `${mins} dk oynandı`;
-    return `${(mins / 60).toFixed(1)} sa oynandı`;
+    if (mins < 60) return `${mins}m`;
+    return `${(mins / 60).toFixed(1)}h`;
   }
 
   private async renderHubHero(): Promise<void> {
@@ -5129,9 +5924,9 @@ class Mrtcade {
       const cover = this.currentRom?.archiveSource?.coverUrl || activeMeta?.coverUrl || matchedServer?.coverUrl || '';
 
       titleEl.textContent = name;
-      conEl.textContent = `${con} · ${this.currentRom ? 'ŞU AN YÜKLÜ' : 'SON OYNANAN'}`;
+      conEl.textContent = `${con} · ${this.currentRom ? tr(this.settings.lang, 'hubHeroLoaded') : tr(this.settings.lang, 'hubHeroRecent')}`;
       timeEl.textContent = this.formatPlayTime(activeMeta?.playTimeSec || 0);
-      subEl.textContent = 'Kaldığın yerden devam et veya tek tıkla arkadaşın için şifreli Netplay odası kur.';
+      subEl.textContent = tr(this.settings.lang, 'hubHeroActiveSub');
       applyHeroCoverBackdrop(cover);
       artEl.innerHTML = cover
         ? `<img src="${cover}" alt="" />`
@@ -5172,9 +5967,9 @@ class Mrtcade {
     } else if (this.customServerGames.length > 0) {
       const feat = this.customServerGames.find((g) => g.featured) || this.customServerGames[0];
       titleEl.textContent = feat.title;
-      conEl.textContent = `${feat.consoleType.toUpperCase()} · ÖNE ÇIKAN`;
-      timeEl.textContent = 'mrtcade Özel Kütüphane';
-      subEl.textContent = feat.description || 'Tek tıkla indirip tek başına veya arkadaşınla oyna.';
+      conEl.textContent = `${feat.consoleType.toUpperCase()} · ${tr(this.settings.lang, 'hubHeroFeatured')}`;
+      timeEl.textContent = tr(this.settings.lang, 'hubArchCustom');
+      subEl.textContent = feat.description || tr(this.settings.lang, 'hubHeroFeatSub');
       applyHeroCoverBackdrop(feat.coverUrl || '');
       artEl.innerHTML = feat.coverUrl
         ? `<img src="${feat.coverUrl}" alt="" />`
@@ -5183,8 +5978,8 @@ class Mrtcade {
     } else {
       titleEl.textContent = 'mrtcade v2.4';
       conEl.textContent = 'NES · SNES · GBA · SEGA · PS1 · FLASH';
-      timeEl.textContent = 'Hazır';
-      subEl.textContent = 'Kütüphanenden bir oyun seç, pencereye ROM sürükle-bırak veya aşağıdaki açık arşivlerden tek tıkla başlat.';
+      timeEl.textContent = tr(this.settings.lang, 'hubHeroReady');
+      subEl.textContent = tr(this.settings.lang, 'hubHeroDefaultSub');
       applyHeroCoverBackdrop('');
       artEl.innerHTML = '<div class="hub-hero-disc"><span>MRTCADE</span></div>';
       savesEl.classList.add('hidden');
@@ -5199,24 +5994,62 @@ class Mrtcade {
 
     type HubEntry =
       | { kind: 'local'; meta: CachedRomMeta }
-      | { kind: 'server'; item: CustomServerGameItem };
+      | { kind: 'server'; item: CustomServerGameItem }
+      | { kind: 'station'; game: StationScannedGame };
 
     const entries: HubEntry[] = [];
-    for (const meta of this.cachedHubGames) {
-      const conMatch = filter === 'all' || meta.consoleType === filter || (filter === 'flash' && meta.consoleType === 'web');
-      const qMatch = !q || meta.name.toLowerCase().includes(q) || meta.consoleType.includes(q);
-      if (conMatch && qMatch) entries.push({ kind: 'local', meta });
+    if (filter !== 'station') {
+      for (const meta of this.cachedHubGames) {
+        const conMatch = filter === 'all' || meta.consoleType === filter || (filter === 'flash' && meta.consoleType === 'web');
+        const qMatch = !q || meta.name.toLowerCase().includes(q) || meta.consoleType.includes(q);
+        if (conMatch && qMatch) entries.push({ kind: 'local', meta });
+      }
+      for (const item of this.customServerGames) {
+        const conMatch = filter === 'all' || item.consoleType === filter;
+        const qMatch = !q || `${item.title} ${item.consoleType} ${item.description}`.toLowerCase().includes(q);
+        if (conMatch && qMatch) entries.push({ kind: 'server', item });
+      }
+      const seenServerIds = new Set(this.customServerGames.map((g) => g.id));
+      for (const col of this.mountedLibraries) {
+        for (const g of col.games) {
+          if (seenServerIds.has(g.id)) continue;
+          const conMatch = filter === 'all' || g.consoleType === filter;
+          const qMatch = !q || `${g.title} ${g.consoleType} ${g.description} ${col.name}`.toLowerCase().includes(q);
+          if (!conMatch || !qMatch) continue;
+          seenServerIds.add(g.id);
+          entries.push({
+            kind: 'server',
+            item: {
+              id: g.id,
+              title: g.title,
+              consoleType: g.consoleType as any,
+              fileName: g.fileName,
+              downloadUrl: g.downloadUrl,
+              coverUrl: g.coverUrl,
+              videoId: g.videoId,
+              videoStartSec: g.videoStartSec,
+              description: g.description || col.name,
+              tags: [col.name],
+              size: g.size,
+              featured: false,
+              createdAt: 0,
+            },
+          });
+        }
+      }
     }
-    for (const item of this.customServerGames) {
-      const conMatch = filter === 'all' || item.consoleType === filter;
-      const qMatch = !q || `${item.title} ${item.consoleType} ${item.description}`.toLowerCase().includes(q);
-      if (conMatch && qMatch) entries.push({ kind: 'server', item });
+    if (filter === 'all' || filter === 'station') {
+      for (const game of this.station.state.games) {
+        const sysDef = getStationSystem(game.system, this.station.state.customSystems);
+        const qMatch = !q || `${game.title} ${game.system} ${sysDef?.name || ''} ${sysDef?.defaultEmulator || ''}`.toLowerCase().includes(q);
+        if (qMatch) entries.push({ kind: 'station', game });
+      }
     }
 
-    $('hub-grid-count').textContent = `${entries.length} oyun`;
+    $('hub-grid-count').textContent = `${entries.length} ${tr(this.settings.lang, 'hubGamesWord')}`;
 
     if (entries.length === 0) {
-      grid.innerHTML = '<div class="flib-empty" style="grid-column:1/-1;">Henüz bu filtrede oyun yok. Yukarıdan <strong>+ ROM Seç</strong> butonuna bas veya açık arşivlerden bir oyun başlat.</div>';
+      grid.innerHTML = `<div class="flib-empty" style="grid-column:1/-1;">${tr(this.settings.lang, 'hubGridEmpty')}</div>`;
       return;
     }
 
@@ -5226,19 +6059,25 @@ class Mrtcade {
       card.tabIndex = 0;
 
       const isLocal = entry.kind === 'local';
-      const con = isLocal ? entry.meta.consoleType : entry.item.consoleType;
+      const isStation = entry.kind === 'station';
+      const stSys = isStation ? getStationSystem(entry.game.system, this.station.state.customSystems) : undefined;
+      const con = isLocal ? entry.meta.consoleType : isStation ? (stSys?.shortTag || entry.game.system) : entry.item.consoleType;
       const title = isLocal
         ? entry.meta.name.replace(/\.(nes|sfc|smc|gba|gb|gbc|md|gen|smd|chd|pbp|iso|bin|swf|html)$/i, '')
-        : entry.item.title;
+        : isStation
+          ? entry.game.title
+          : entry.item.title;
       const serverCoverFallback = isLocal
         ? this.customServerGames.find((g) => g.title.toLowerCase() === title.toLowerCase())?.coverUrl
         : '';
-      const cover = (isLocal ? entry.meta.coverUrl : entry.item.coverUrl) || serverCoverFallback;
+      const cover = isStation
+        ? buildStationCoverUrl(entry.game, this.station.state.customSystems)
+        : (isLocal ? entry.meta.coverUrl : entry.item.coverUrl) || serverCoverFallback;
 
       const coverDiv = document.createElement('div');
       coverDiv.className = 'gcard-cover';
       const spine = document.createElement('span');
-      spine.className = `gcard-spine con-${con}`;
+      spine.className = `gcard-spine con-${con.toLowerCase()}`;
       coverDiv.appendChild(spine);
 
       const playBadge = document.createElement('span');
@@ -5266,16 +6105,21 @@ class Mrtcade {
         coverDiv.appendChild(m);
       }
 
-      if (!isLocal) {
+      if (isStation) {
         const srcTag = document.createElement('span');
         srcTag.className = 'gcard-src';
-        srcTag.textContent = 'SUNUCU';
+        srcTag.textContent = stSys?.defaultEmulator || 'STATION';
+        coverDiv.appendChild(srcTag);
+      } else if (!isLocal) {
+        const srcTag = document.createElement('span');
+        srcTag.className = 'gcard-src';
+        srcTag.textContent = tr(this.settings.lang, 'hubServerTag');
         coverDiv.appendChild(srcTag);
       } else {
         const favBtn = document.createElement('button');
         favBtn.type = 'button';
         favBtn.className = 'gcard-fav' + (entry.meta.favorite ? ' on' : '');
-        favBtn.textContent = entry.meta.favorite ? '★' : '☆';
+        favBtn.innerHTML = svgIcon(entry.meta.favorite ? 'star-fill' : 'star-outline', 'i', 15);
         favBtn.addEventListener('click', async (ev) => {
           ev.stopPropagation();
           await romCache.toggleFavorite(entry.meta.hash);
@@ -5297,14 +6141,22 @@ class Mrtcade {
       tEl.textContent = title;
       const mEl = document.createElement('div');
       mEl.className = 'gcard-meta';
-      mEl.textContent = isLocal
-        ? `${(entry.meta.size / 1024).toFixed(0)} KB · ${this.formatPlayTime(entry.meta.playTimeSec)}`
-        : entry.item.description || (entry.item.size > 0 ? `${(entry.item.size / 1024).toFixed(0)} KB` : 'mrtcade Özel');
+      if (isStation) {
+        const pt = this.station.state.playtimeSec[entry.game.id] || 0;
+        mEl.textContent = `${stSys?.defaultEmulator || 'Station'}${pt > 0 ? ` · ${formatPlaytime(pt)}` : ''}`;
+      } else {
+        mEl.textContent = isLocal
+          ? `${(entry.meta.size / 1024).toFixed(0)} KB · ${this.formatPlayTime(entry.meta.playTimeSec)}`
+          : entry.item.description || (entry.item.size > 0 ? `${(entry.item.size / 1024).toFixed(0)} KB` : 'mrtcade');
+      }
       body.append(tEl, mEl);
 
       card.append(coverDiv, body);
       card.addEventListener('click', async () => {
-        if (isLocal) {
+        if (isStation) {
+          const res = await this.station.launchGame(entry.game);
+          if (!res.ok && res.error) this.setStatus(res.error, 'err');
+        } else if (isLocal) {
           const tok = this.beginExclusiveLaunch(`local:${entry.meta.hash}`);
           if (tok === null) return;
           const rom = await romCache.get(entry.meta.hash);
@@ -5328,16 +6180,16 @@ class Mrtcade {
       const data = await res.json();
       this.latestLobbyRooms = Array.isArray(data.rooms) ? data.rooms : [];
       this.latestLobbyOnline = Number(data.onlinePlayers ?? 0);
-      metaEl.textContent = `${this.latestLobbyOnline} çevrimiçi · ${this.latestLobbyRooms.length} oda`;
+      metaEl.textContent = `${this.latestLobbyOnline} ${tr(this.settings.lang, 'hubOnlineWord')} · ${this.latestLobbyRooms.length} ${tr(this.settings.lang, 'hubRoomsWord')}`;
       const mobLobbyLbl = document.getElementById('mb-lobby-lbl');
       if (mobLobbyLbl) {
         mobLobbyLbl.textContent =
-          this.latestLobbyRooms.length > 0 ? `Lobi (${this.latestLobbyRooms.length})` : 'Lobi';
+          this.latestLobbyRooms.length > 0 ? `${tr(this.settings.lang, 'hubLobbyShort')} (${this.latestLobbyRooms.length})` : tr(this.settings.lang, 'hubLobbyShort');
       }
 
       listEl.innerHTML = '';
       if (this.latestLobbyRooms.length === 0) {
-        listEl.innerHTML = '<div class="hint">Şu an açık oda yok. İlk odayı sen kur!</div>';
+        listEl.innerHTML = `<div class="hint">${tr(this.settings.lang, 'hubNoRooms')}</div>`;
         return;
       }
 
@@ -5348,7 +6200,13 @@ class Mrtcade {
         top.className = 'hub-room-top';
         const game = document.createElement('div');
         game.className = 'hub-room-game';
-        game.textContent = `${r.hasPassword ? '🔒 ' : ''}${r.romName}`;
+        if (r.hasPassword) {
+          game.innerHTML = `${svgIcon('lock', 'i', 13)} <span></span>`;
+          const sp = game.querySelector('span');
+          if (sp) sp.textContent = r.romName;
+        } else {
+          game.textContent = r.romName;
+        }
         const plat = document.createElement('span');
         plat.className = 'hub-badge';
         plat.textContent = String(r.consoleType || 'NES').toUpperCase();
@@ -5358,7 +6216,7 @@ class Mrtcade {
         pl.className = 'hub-room-players';
         pl.textContent = r.guestNick
           ? `${r.hostNick} vs ${r.guestNick} · 2/2`
-          : `${r.hostNick} · 1/2 bekliyor`;
+          : `${r.hostNick} · 1/2 ${tr(this.settings.lang, 'lobbyStateWaiting')}`;
 
         const btns = document.createElement('div');
         btns.className = 'hub-room-btns';
@@ -5366,7 +6224,7 @@ class Mrtcade {
           const joinBtn = document.createElement('button');
           joinBtn.type = 'button';
           joinBtn.className = 'btn btn-accent btn-sm';
-          joinBtn.textContent = 'Katıl';
+          joinBtn.textContent = tr(this.settings.lang, 'lobbyJoinBtn');
           joinBtn.addEventListener('click', () => {
             this.setView('play');
             this.setPanelMode('guest');
@@ -5443,7 +6301,7 @@ class Mrtcade {
 
       const veil = document.createElement('div');
       veil.className = 'fcard-play-veil';
-      veil.innerHTML = '<span class="fcard-play-pill">▶ OYNAT</span>';
+      veil.innerHTML = `<span class="fcard-play-pill">${tr(this.settings.lang, 'storPlayBtn').toUpperCase()}</span>`;
       thumb.appendChild(veil);
 
       const info = document.createElement('div');
@@ -5561,7 +6419,7 @@ class Mrtcade {
       }
       const badge = document.createElement('span');
       badge.className = 'fcard-badge' + (item.cachedHash ? ' cached' : '');
-      badge.textContent = item.cachedHash ? 'ÖNBELLEK' : 'PS1';
+      badge.textContent = item.cachedHash ? tr(this.settings.lang, 'cmdCatCache').toUpperCase() : 'PS1';
       thumb.appendChild(badge);
       if (!item.cachedHash && item.downloads > 0) {
         const dl = document.createElement('span');
@@ -5571,7 +6429,7 @@ class Mrtcade {
       }
       const veil = document.createElement('div');
       veil.className = 'fcard-play-veil';
-      veil.innerHTML = '<span class="fcard-play-pill">▶ OYNAT</span>';
+      veil.innerHTML = `<span class="fcard-play-pill">${tr(this.settings.lang, 'storPlayBtn').toUpperCase()}</span>`;
       thumb.appendChild(veil);
 
       const info = document.createElement('div');
@@ -5682,23 +6540,25 @@ class Mrtcade {
     const list = $('cmd-results');
     list.innerHTML = '';
 
+    const lang = this.settings.lang;
     const actions: Array<{ label: string; meta: string; run: () => void }> = [
-      { label: 'Kütüphane & Canlı Lobi (Hub)', meta: 'Görünüm', run: () => this.setView('hub') },
-      { label: 'Oyun Ekranı (Cinema Deck)', meta: 'Görünüm', run: () => this.setView('play') },
-      { label: 'Sinema Odak Modunu Aç / Kapat', meta: 'Arayüz', run: () => { this.setView('play'); this.settings.cinemaFocus = !this.settings.cinemaFocus; saveSettings(this.settings); this.applyDisplay(); } },
-      { label: 'mrtcade Özel Oyun Kütüphanesi', meta: 'Arşiv', run: () => this.openArchiveLibrary('custom') },
-      { label: 'NES Homebrew Arşivi', meta: 'Arşiv', run: () => this.openArchiveLibrary('nes') },
-      { label: 'GBA Homebrew Arşivi', meta: 'Arşiv', run: () => this.openArchiveLibrary('gba') },
-      { label: 'PS1 Açık Arşivi (Internet Archive)', meta: 'Arşiv', run: () => this.openArchiveLibrary('ps1') },
-      { label: 'Flash 100K+ Arşivi', meta: 'Arşiv', run: () => this.openArchiveLibrary('flash') },
-      { label: 'Ayarlar · Ses Çıkış Cihazı', meta: 'Ayar', run: () => this.openSettings('audio') },
-      { label: 'Ayarlar · Tema & Bezel', meta: 'Ayar', run: () => this.openSettings('display') },
+      { label: `${tr(lang, 'navHub')} & ${tr(lang, 'hubLiveRooms')}`, meta: tr(lang, 'cmdCatView'), run: () => this.setView('hub') },
+      { label: tr(lang, 'navPlay'), meta: tr(lang, 'cmdCatView'), run: () => this.setView('play') },
+      { label: tr(lang, 'cinemaFocusTitle'), meta: tr(lang, 'cmdCatUi'), run: () => { this.setView('play'); this.settings.cinemaFocus = !this.settings.cinemaFocus; saveSettings(this.settings); this.applyDisplay(); } },
+      { label: tr(lang, 'hubArchCustom'), meta: tr(lang, 'navArchives'), run: () => this.openArchiveLibrary('custom') },
+      { label: tr(lang, 'archNesTitle'), meta: tr(lang, 'navArchives'), run: () => this.openArchiveLibrary('nes') },
+      { label: tr(lang, 'archGbaTitle'), meta: tr(lang, 'navArchives'), run: () => this.openArchiveLibrary('gba') },
+      { label: tr(lang, 'archPs1Title'), meta: tr(lang, 'navArchives'), run: () => this.openArchiveLibrary('ps1') },
+      { label: tr(lang, 'archFlashTitle'), meta: tr(lang, 'navArchives'), run: () => this.openArchiveLibrary('flash') },
+      { label: `${tr(lang, 'settingsTitle')} · ${tr(lang, 'tabLibraries')}`, meta: tr(lang, 'settingsBtn'), run: () => this.openSettings('libraries') },
+      { label: `${tr(lang, 'settingsTitle')} · ${tr(lang, 'tabAudio')}`, meta: tr(lang, 'settingsBtn'), run: () => this.openSettings('audio') },
+      { label: `${tr(lang, 'settingsTitle')} · ${tr(lang, 'tabDisplay')}`, meta: tr(lang, 'settingsBtn'), run: () => this.openSettings('display') },
     ];
 
     for (const g of this.cachedHubGames.slice(0, 12)) {
       actions.push({
         label: g.name,
-        meta: `Önbellek · ${g.consoleType.toUpperCase()}`,
+        meta: `${tr(lang, 'cmdCatCache')} · ${g.consoleType.toUpperCase()}`,
         run: async () => {
           const rom = await romCache.get(g.hash);
           if (rom) await this.selectAndSyncRom(rom);
@@ -5708,7 +6568,7 @@ class Mrtcade {
     for (const g of this.customServerGames.slice(0, 12)) {
       actions.push({
         label: g.title,
-        meta: `Sunucu · ${g.consoleType.toUpperCase()}`,
+        meta: `${tr(lang, 'hubServerTag')} · ${g.consoleType.toUpperCase()}`,
         run: () => void this.launchCustomServerGame(g),
       });
     }
@@ -5746,7 +6606,7 @@ class Mrtcade {
         document.body.classList.add('mob-tab-hub');
       }
       if (mob) {
-        $('runtime-badge').textContent = (window as any).Capacitor?.isNativePlatform?.() ? 'APK' : 'MOBİL';
+        $('runtime-badge').textContent = (window as any).Capacitor?.isNativePlatform?.() ? 'APK' : 'MOBILE';
       }
       this.syncTouchGamepadVisibility();
     };
@@ -5859,6 +6719,9 @@ class Mrtcade {
     $('mob-hud-drawer').addEventListener('click', () => {
       this.settings.cinemaFocus = !this.settings.cinemaFocus;
       this.applyDisplay();
+    });
+    document.getElementById('sso-btn-pick-rom')?.addEventListener('click', () => {
+      $<HTMLInputElement>('rom-file-input').click();
     });
     document.getElementById('sso-btn-drawer')?.addEventListener('click', () => {
       this.settings.cinemaFocus = false;
@@ -5994,17 +6857,71 @@ class Mrtcade {
       getProfile: () => {
         const av = AVATARS.find((a) => a.id === this.settings.avatarId) ?? AVATARS[0];
         return {
-          nick: this.settings.nick || 'Oyuncu',
-          avatarGlyph: av.glyph,
+          nick: this.settings.nick || tr(this.settings.lang, 'defaultPlayerNick'),
+          avatarId: av.id,
           profilePhoto: this.settings.profilePhoto || '',
           online: this.connected,
         };
       },
       getCachedGames: () => this.cachedHubGames,
       getCustomGames: () => this.customServerGames,
+      getMountedLibraries: () => this.mountedLibraries,
       getLobbyRooms: () => this.latestLobbyRooms,
+      getOnlineCount: () => this.latestLobbyOnline,
       getCurrentGameTitle: () => (this.currentRom?.name || 'Oyun').replace(/\.[^.]+$/, ''),
       isPlayingView: () => this.activeView === 'play',
+      setInputBlocked: (blocked) => this.input.setInputBlocked(blocked),
+      focusGame: () => {
+        if (this.core instanceof WebGameCore) this.core.focusGame();
+        else this.canvas.focus?.();
+      },
+      quickSave: async () => {
+        if (!this.currentRom || this.input.webGameMode) return false;
+        await this.saveToSlot(1);
+        return true;
+      },
+      quickLoad: async () => {
+        if (!this.currentRom || this.input.webGameMode) return false;
+        await this.loadFromSlot(1);
+        return true;
+      },
+      toggleFavorite: async (hash) => {
+        const next = await romCache.toggleFavorite(hash);
+        void this.refreshHubLibrary();
+        void this.renderRecentShelf();
+        return next;
+      },
+      listSaveSlotsForHash: (hash) => romCache.listStateSlots(hash),
+      launchLocalHashSlot: async (hash, slot) => {
+        const tok = this.beginExclusiveLaunch(`local-slot:${hash}:${slot}`);
+        if (tok === null) return;
+        const rom = await romCache.get(hash);
+        if (tok !== this.launchSeq || !rom) return;
+        await this.selectAndSyncRom(rom);
+        if (tok !== this.launchSeq || !this.core) return;
+        await this.loadFromSlot(slot);
+      },
+      openStorageSettings: () => {
+        this.bigPicture.openEmbeddedSettings('storage');
+      },
+      openStationSettings: () => {
+        this.bigPicture.openEmbeddedSettings('station');
+        this.renderStationPanel();
+      },
+      getStationAllSystems: () => this.station.getAllSystems(),
+      getStationCustomSystems: () => this.station.state.customSystems,
+      getStationGames: () => this.station.state.games,
+      getStationPlaytime: (gameId) => this.station.state.playtimeSec[gameId] || 0,
+      getStationConfiguredSystems: () => {
+        const set = new Set<string>();
+        for (const [k, v] of Object.entries(this.station.state.systems)) {
+          if (v && (v.folder || v.exe)) set.add(k);
+        }
+        if (this.station.state.includeSteam) set.add('pc');
+        return set;
+      },
+      launchStationGame: (game, onLifecycle) => this.station.launchGame(game, onLifecycle),
+      killActiveStationGame: () => this.station.killActive(),
       refreshData: async () => {
         await Promise.all([this.refreshHubLibrary(), this.refreshHubLobby()]);
       },
@@ -6036,7 +6953,7 @@ class Mrtcade {
         this.setPanelMode('guest');
         $<HTMLInputElement>('txt-guest-offer-input').value = room.roomCode;
         if (room.hasPassword) {
-          const pw = window.prompt('Oda şifresi:') ?? '';
+          const pw = window.prompt(tr(this.settings.lang, 'promptRoomPass')) ?? '';
           $<HTMLInputElement>('txt-guest-password').value = pw;
         }
         void this.joinWithCode();
@@ -6044,6 +6961,9 @@ class Mrtcade {
       openArchive: (src) => {
         this.bigPicture.exit();
         this.openArchiveLibrary(src);
+      },
+      openLibraryKeysSettings: () => {
+        this.bigPicture.openEmbeddedSettings('libraries');
       },
       openRomPicker: () => {
         $<HTMLInputElement>('rom-file-input').click();
@@ -6053,13 +6973,717 @@ class Mrtcade {
       resetGame: () => $('btn-reset').click(),
       returnToHub: () => this.setView('hub'),
       openDesktopSettings: () => {
-        this.bigPicture.exit();
-        this.openSettings();
+        this.bigPicture.openEmbeddedSettings('display');
+      },
+      mountSettingsInto: (host, tab) => {
+        this.mountSettingsIntoBigPicture(host, tab);
+      },
+      unmountSettings: () => {
+        this.unmountSettingsFromBigPicture();
       },
     });
 
     if (this.settings.bpAutoGamepad && this.input.getConnectedPads().length > 0) {
       window.setTimeout(() => void this.bigPicture.enter(), 350);
+    }
+  }
+
+  // =========================================================================
+  // Unified mrtcade.online Account, Email 2FA, Friends & PlayStation Settings
+  // =========================================================================
+  private bindAccountAndFriends(): void {
+    document.getElementById('btn-friends-top')?.addEventListener('click', () => this.openSettings('friends'));
+    document.getElementById('btn-fr-go-login')?.addEventListener('click', () => this.showTab('profile'));
+    document.getElementById('btn-app-open-friends')?.addEventListener('click', () => this.showTab('friends'));
+    document.getElementById('btn-app-fr-refresh')?.addEventListener('click', () => void this.renderAppFriendsPanel());
+
+    // Console-style ArrowUp / ArrowDown navigation on Settings Rail (works in both Desktop & Embedded Big Picture)
+    this.psDlg.addEventListener('keydown', (e) => {
+      if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
+      const tabs = Array.from(this.psDlg.querySelectorAll<HTMLButtonElement>('.ps-rail [data-tab]'));
+      if (!tabs.length) return;
+      const idx = tabs.findIndex((t) => t.classList.contains('active'));
+      if (idx < 0) return;
+      e.preventDefault();
+      const next = (idx + (e.key === 'ArrowDown' ? 1 : -1) + tabs.length) % tabs.length;
+      const targetTab = tabs[next]?.dataset.tab;
+      if (targetTab) {
+        this.showTab(targetTab);
+        tabs[next].focus();
+      }
+    });
+
+    const setMode = (m: 'login' | 'register') => {
+      this.appAuthMode = m;
+      document.getElementById('app-auth-mode-login')?.classList.toggle('btn-accent', m === 'login');
+      document.getElementById('app-auth-mode-login')?.classList.toggle('btn-ghost', m !== 'login');
+      document.getElementById('app-auth-mode-reg')?.classList.toggle('btn-accent', m === 'register');
+      document.getElementById('app-auth-mode-reg')?.classList.toggle('btn-ghost', m !== 'register');
+      document.getElementById('app-auth-user')?.classList.toggle('hidden', m !== 'register');
+      const sub = document.getElementById('app-auth-submit');
+      if (sub) sub.textContent = m === 'register' ? tr(this.settings.lang, 'accRegister') : tr(this.settings.lang, 'accSignIn');
+      const msg = document.getElementById('app-auth-msg');
+      if (msg) msg.textContent = '';
+    };
+    document.getElementById('app-auth-mode-login')?.addEventListener('click', () => setMode('login'));
+    document.getElementById('app-auth-mode-reg')?.addEventListener('click', () => setMode('register'));
+
+    document.getElementById('app-auth-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const lang = this.settings.lang;
+      const msg = document.getElementById('app-auth-msg');
+      if (msg) msg.textContent = tr(lang, 'hubConnecting');
+      this.account.setBaseUrl(this.resolveSignalingServerUrl());
+      const email = ($<HTMLInputElement>('app-auth-email').value || '').trim();
+      const pass = $<HTMLInputElement>('app-auth-pass').value || '';
+      const user = ($<HTMLInputElement>('app-auth-user').value || '').trim();
+      try {
+        const res = this.appAuthMode === 'register'
+          ? await this.account.register(email, user, pass)
+          : await this.account.login(email, pass);
+        if ((res.requires2FA || res.requiresVerification) && res.challengeId) {
+          this.appOtpChallengeId = res.challengeId;
+          document.getElementById('app-auth-form')?.classList.add('hidden');
+          document.getElementById('app-otp-form')?.classList.remove('hidden');
+          const hint = document.getElementById('app-otp-hint');
+          if (hint) hint.textContent = tr(lang, 'accOtpSentHint').replace('{email}', res.email || email);
+          if (msg) msg.textContent = '';
+          return;
+        }
+        $<HTMLInputElement>('app-auth-pass').value = '';
+        await this.refreshAccountState(true);
+        if (msg) msg.textContent = '';
+      } catch (err: any) {
+        if (msg) msg.textContent = String(err?.message || tr(lang, 'accLoginFailed'));
+      }
+    });
+
+    document.getElementById('app-otp-back')?.addEventListener('click', () => {
+      this.appOtpChallengeId = '';
+      document.getElementById('app-otp-form')?.classList.add('hidden');
+      document.getElementById('app-auth-form')?.classList.remove('hidden');
+    });
+
+    document.getElementById('app-otp-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const lang = this.settings.lang;
+      const msg = document.getElementById('app-auth-msg');
+      const code = ($<HTMLInputElement>('app-otp-code').value || '').trim();
+      try {
+        await this.account.verifyOtp(this.appOtpChallengeId, code);
+        this.appOtpChallengeId = '';
+        $<HTMLInputElement>('app-otp-code').value = '';
+        document.getElementById('app-otp-form')?.classList.add('hidden');
+        document.getElementById('app-auth-form')?.classList.remove('hidden');
+        await this.refreshAccountState(true);
+        if (msg) msg.textContent = '';
+      } catch (err: any) {
+        if (msg) msg.textContent = String(err?.message || tr(lang, 'accInvalidCode'));
+      }
+    });
+
+    document.getElementById('btn-app-logout')?.addEventListener('click', async () => {
+      await this.account.logout();
+      this.accountUser = null;
+      this.accountTrophies = [];
+      this.roomSignaler.setAuthToken('');
+      this.renderAccountUi();
+      this.setStatus(tr(this.settings.lang, 'accLoggedOut'));
+    });
+
+    document.getElementById('app-fr-add-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const lang = this.settings.lang;
+      const inp = $<HTMLInputElement>('app-fr-target');
+      const st = document.getElementById('app-fr-status');
+      const target = inp.value.trim();
+      if (!target) return;
+      try {
+        const res = await this.account.sendFriendRequest(target);
+        inp.value = '';
+        if (st) st.textContent = res.status === 'accepted' ? tr(lang, 'frAdded') : tr(lang, 'frReqSent');
+        await this.renderAppFriendsPanel();
+      } catch (err: any) {
+        if (st) st.textContent = String(err?.message || tr(lang, 'frSendFailed'));
+      }
+    });
+
+    window.setInterval(() => {
+      if (this.accountUser) void this.refreshAccountState(false);
+    }, 30_000);
+  }
+
+  private async refreshAccountState(syncProfileToLocal = false): Promise<void> {
+    this.account.setBaseUrl(this.resolveSignalingServerUrl());
+    const tok = this.account.getToken();
+    this.roomSignaler.setAuthToken(tok);
+    const me = await this.account.fetchMe();
+    this.accountUser = me.authenticated ? me.user : null;
+    this.accountTrophies = me.trophies || [];
+
+    if (this.accountUser) {
+      if (syncProfileToLocal || this.settings.nick === 'Oyuncu') {
+        this.settings.nick = this.accountUser.username;
+        if (this.accountUser.avatarDataUrl) this.settings.profilePhoto = this.accountUser.avatarDataUrl;
+        saveSettings(this.settings);
+        this.updateProfileBadge();
+        this.syncSettingInputs();
+      }
+      const sum = me.friendsSummary;
+      const topBadge = document.getElementById('top-friends-badge');
+      const railBadge = document.getElementById('ps-friends-pill');
+      const count = sum ? (sum.incoming > 0 ? sum.incoming : sum.online) : 0;
+      if (topBadge) {
+        topBadge.textContent = String(count);
+        topBadge.classList.toggle('hidden', count <= 0);
+      }
+      if (railBadge) {
+        railBadge.textContent = String(count);
+        railBadge.classList.toggle('hidden', count <= 0);
+      }
+    } else {
+      document.getElementById('top-friends-badge')?.classList.add('hidden');
+      document.getElementById('ps-friends-pill')?.classList.add('hidden');
+    }
+    this.renderAccountUi();
+  }
+
+  private renderAccountUi(): void {
+    const guestEl = document.getElementById('app-acc-guest');
+    const signedEl = document.getElementById('app-acc-signed');
+    const pill = document.getElementById('app-acc-pill');
+    const frOut = document.getElementById('app-fr-logged-out');
+    const frIn = document.getElementById('app-fr-logged-in');
+    if (!guestEl || !signedEl) return;
+
+    if (this.accountUser) {
+      guestEl.classList.add('hidden');
+      signedEl.classList.remove('hidden');
+      frOut?.classList.add('hidden');
+      frIn?.classList.remove('hidden');
+      if (pill) { pill.textContent = tr(this.settings.lang, 'connConnected'); pill.classList.add('online'); }
+      const nm = document.getElementById('app-acc-name');
+      const em = document.getElementById('app-acc-email');
+      if (nm) nm.textContent = this.accountUser.username;
+      if (em) em.textContent = `${this.accountUser.email}${this.accountUser.twoFactorEnabled ? ' · 2FA' : ''}`;
+      const bd = document.getElementById('app-acc-badges');
+      if (bd) {
+        bd.innerHTML = '';
+        const list = this.accountUser.customBadges || [];
+        for (const b of list) {
+          const sp = document.createElement('span');
+          sp.className = 'ps-status-tag';
+          sp.textContent = b.label;
+          bd.appendChild(sp);
+        }
+      }
+      const trEl = document.getElementById('app-acc-trophies');
+      if (trEl) {
+        const unlocked = this.accountTrophies.filter((t) => t.unlocked);
+        trEl.innerHTML = '';
+        if (!unlocked.length) {
+          trEl.innerHTML = `<span class="hint">${tr(this.settings.lang, 'accNoTrophies')}</span>`;
+        } else {
+          for (const t of unlocked) {
+            const chip = document.createElement('span');
+            chip.className = 'ps-trophy-chip';
+            chip.title = t.desc;
+            chip.textContent = t.name;
+            trEl.appendChild(chip);
+          }
+        }
+      }
+    } else {
+      guestEl.classList.remove('hidden');
+      signedEl.classList.add('hidden');
+      frOut?.classList.remove('hidden');
+      frIn?.classList.add('hidden');
+      if (pill) { pill.textContent = tr(this.settings.lang, 'accGuest'); pill.classList.remove('online'); }
+    }
+  }
+
+  private async renderAppFriendsPanel(): Promise<void> {
+    this.renderAccountUi();
+    if (!this.accountUser) return;
+    const incWrap = document.getElementById('app-fr-incoming-wrap');
+    const incEl = document.getElementById('app-fr-incoming');
+    const listEl = document.getElementById('app-fr-list');
+    const histEl = document.getElementById('app-room-history');
+    if (!incEl || !listEl || !histEl) return;
+
+    const makeAv = (avUrl: string, name: string): HTMLElement => {
+      const box = document.createElement('span');
+      box.className = 'ps-fr-av';
+      if (avUrl) {
+        const im = document.createElement('img');
+        im.src = avUrl;
+        im.alt = name;
+        box.appendChild(im);
+      } else {
+        box.textContent = (name || '?').slice(0, 2).toUpperCase();
+      }
+      return box;
+    };
+
+    try {
+      const snap = await this.account.fetchFriends();
+      incEl.innerHTML = '';
+      if (incWrap) incWrap.classList.toggle('hidden', snap.incoming.length === 0);
+      for (const p of snap.incoming) {
+        const row = document.createElement('div');
+        row.className = 'ps-fr-row';
+        const peer = document.createElement('div');
+        peer.className = 'ps-fr-peer';
+        peer.append(makeAv(p.avatarDataUrl, p.username));
+        const nm = document.createElement('span');
+        nm.className = 'ps-fr-name';
+        nm.textContent = p.username;
+        peer.appendChild(nm);
+
+        const acts = document.createElement('div');
+        acts.style.display = 'flex';
+        acts.style.gap = '6px';
+        const accBtn = document.createElement('button');
+        accBtn.type = 'button';
+        accBtn.className = 'btn btn-sm btn-accent';
+        accBtn.textContent = tr(this.settings.lang, 'frAcceptBtn');
+        accBtn.addEventListener('click', async () => {
+          await this.account.acceptFriend(p.id);
+          await this.renderAppFriendsPanel();
+          await this.refreshAccountState(false);
+        });
+        const decBtn = document.createElement('button');
+        decBtn.type = 'button';
+        decBtn.className = 'btn btn-sm btn-ghost';
+        decBtn.textContent = tr(this.settings.lang, 'frDeclineBtn');
+        decBtn.addEventListener('click', async () => {
+          await this.account.removeFriend(p.id);
+          await this.renderAppFriendsPanel();
+          await this.refreshAccountState(false);
+        });
+        acts.append(accBtn, decBtn);
+        row.append(peer, acts);
+        incEl.appendChild(row);
+      }
+
+      listEl.innerHTML = '';
+      if (!snap.friends.length) {
+        listEl.innerHTML = `<div class="hint">${tr(this.settings.lang, 'frEmptyList')}</div>`;
+      } else {
+        for (const p of snap.friends) {
+          const row = document.createElement('div');
+          row.className = 'ps-fr-row';
+          const peer = document.createElement('div');
+          peer.className = 'ps-fr-peer';
+          peer.append(makeAv(p.avatarDataUrl, p.username));
+          const info = document.createElement('div');
+          const nm = document.createElement('span');
+          nm.className = 'ps-fr-name';
+          nm.textContent = p.username;
+          const sub = document.createElement('span');
+          sub.className = 'ps-fr-sub' + (p.online ? ' on' : '');
+          sub.textContent = p.roomCode
+            ? `${tr(this.settings.lang, 'frInRoom')}: ${p.roomCode} (${p.roomGame || 'Game'})`
+            : p.online
+              ? tr(this.settings.lang, 'hubOnlineWord')
+              : tr(this.settings.lang, 'connOffline');
+          info.append(nm, sub);
+          peer.appendChild(info);
+
+          const acts = document.createElement('div');
+          acts.style.display = 'flex';
+          acts.style.gap = '6px';
+          if (p.roomCode) {
+            const joinBtn = document.createElement('button');
+            joinBtn.type = 'button';
+            joinBtn.className = 'btn btn-sm btn-accent';
+            joinBtn.textContent = tr(this.settings.lang, 'joinBtn');
+            joinBtn.addEventListener('click', () => {
+              this.dialog.close();
+              this.setView('play');
+              if (document.body.classList.contains('is-mobile')) {
+                this.settings.cinemaFocus = true;
+                this.applyDisplay();
+              }
+              this.setPanelMode('guest');
+              $<HTMLInputElement>('txt-guest-offer-input').value = p.roomCode!;
+              void this.joinWithCode();
+            });
+            acts.appendChild(joinBtn);
+          }
+          const remBtn = document.createElement('button');
+          remBtn.type = 'button';
+          remBtn.className = 'btn btn-sm btn-ghost';
+          remBtn.textContent = tr(this.settings.lang, 'libKeyRemoveBtn');
+          remBtn.addEventListener('click', async () => {
+            await this.account.removeFriend(p.id);
+            await this.renderAppFriendsPanel();
+          });
+          acts.appendChild(remBtn);
+          row.append(peer, acts);
+          listEl.appendChild(row);
+        }
+      }
+
+      const hist = await this.account.fetchRoomHistory();
+      histEl.innerHTML = '';
+      if (!hist.length) {
+        histEl.innerHTML = `<div class="hint">${tr(this.settings.lang, 'frEmptyHistory')}</div>`;
+      } else {
+        for (const h of hist.slice(0, 12)) {
+          const row = document.createElement('div');
+          row.className = 'ps-fr-row';
+          const mins = Math.floor((h.durationSec || 0) / 60);
+          row.innerHTML = `<div><span class="ps-fr-name">${h.romName}</span><span class="ps-fr-sub">${h.consoleType} · ${h.roomCode} · ${mins}m</span></div><span class="ps-status-tag">${new Date(h.closedAt).toLocaleDateString()}</span>`;
+          histEl.appendChild(row);
+        }
+      }
+    } catch {
+      listEl.innerHTML = `<div class="hint">${tr(this.settings.lang, 'frLoadErr')}</div>`;
+    }
+  }
+
+  // =========================================================================
+  // Big Picture Opening Effects & Open-Source Community Intro SDK (.json)
+  // =========================================================================
+  private populateIntroSelect(): void {
+    const sel = document.getElementById('s-bp-bootstyle') as HTMLSelectElement | null;
+    if (!sel) return;
+    const ex = bpExtra(this.settings.lang);
+    const opts = getAllIntroOptions({
+      'neon-core': ex.bootNeonCore,
+      'sakura-8bit': ex.bootSakura8Bit,
+      'title-smash': ex.bootTitleSmash,
+      'matrix-rain': ex.bootMatrixRain,
+      'starfield-warp': ex.bootStarfieldWarp,
+      monolith: ex.bootMonolith,
+      'arcade-coin': ex.bootArcadeCoin,
+      'cyber-grid': ex.bootCyberGrid,
+      'crt-retro': ex.bootCrt,
+      fast: ex.bootFast,
+    });
+    const current = this.settings.bpBootStyle === 'steam-pulse' ? 'neon-core' : (this.settings.bpBootStyle || 'neon-core');
+    sel.innerHTML = '';
+    for (const o of opts) {
+      const opt = document.createElement('option');
+      opt.value = o.id;
+      opt.textContent = o.isCustom ? `${o.name}` : o.name;
+      sel.appendChild(opt);
+    }
+    if (opts.some((o) => o.id === current)) {
+      sel.value = current;
+    } else {
+      sel.value = 'neon-core';
+      this.settings.bpBootStyle = 'neon-core';
+    }
+    const delBtn = document.getElementById('btn-delete-intro');
+    if (delBtn) delBtn.classList.toggle('hidden', !sel.value.startsWith('custom:'));
+  }
+
+  private bindIntroControls(): void {
+    const sel = document.getElementById('s-bp-bootstyle') as HTMLSelectElement | null;
+    const fileInput = document.getElementById('intro-file-input') as HTMLInputElement | null;
+    const statusEl = document.getElementById('intro-status');
+    const delBtn = document.getElementById('btn-delete-intro');
+
+    // Mobile drill-down back button & contextual help bar (works in Desktop + Big Picture)
+    document.getElementById('btn-ps-back')?.addEventListener('click', () => {
+      this.psDlg.classList.remove('mobile-detail');
+    });
+    this.psDlg.addEventListener('mouseover', (ev) => {
+      const field = (ev.target as HTMLElement | null)?.closest?.('.field');
+      const helpEl = document.getElementById('ps-help-text');
+      if (!helpEl) return;
+      const hint = field?.querySelector('.hint')?.textContent?.trim();
+      if (hint) helpEl.textContent = hint;
+    });
+    this.psDlg.addEventListener('focusin', (ev) => {
+      const field = (ev.target as HTMLElement | null)?.closest?.('.field');
+      const helpEl = document.getElementById('ps-help-text');
+      if (!helpEl) return;
+      const hint = field?.querySelector('.hint')?.textContent?.trim();
+      if (hint) helpEl.textContent = hint;
+    });
+
+    sel?.addEventListener('change', () => {
+      if (delBtn) delBtn.classList.toggle('hidden', !sel.value.startsWith('custom:'));
+    });
+
+    document.getElementById('btn-preview-intro')?.addEventListener('click', () => {
+      const styleId = sel?.value || this.settings.bpBootStyle || 'neon-core';
+      const reopenDialog = this.dialog.open;
+      if (reopenDialog) this.dialog.close();
+      this.bigPicture?.previewIntro(styleId);
+      if (reopenDialog) {
+        const checkDone = window.setInterval(() => {
+          const bootEl = document.getElementById('bp-boot');
+          if (!bootEl || bootEl.classList.contains('hidden')) {
+            window.clearInterval(checkDone);
+            if (!this.dialog.open && !this.bigPicture?.isActive()) {
+              this.dialog.showModal();
+            }
+          }
+        }, 180);
+      }
+    });
+
+    document.getElementById('btn-import-intro')?.addEventListener('click', () => {
+      fileInput?.click();
+    });
+
+    fileInput?.addEventListener('change', async () => {
+      const f = fileInput.files?.[0];
+      fileInput.value = '';
+      if (!f) return;
+      if (f.size > 128 * 1024) {
+        if (statusEl) statusEl.textContent = tr(this.settings.lang, 'introTooLarge');
+        return;
+      }
+      try {
+        const rawTxt = await f.text();
+        // Strip optional UTF-8 BOM and trailing commas before } or ] for friendlier hand-edited JSON
+        const cleaned = rawTxt.replace(/^\uFEFF/, '').replace(/,\s*([}\]])/g, '$1');
+        const parsed = JSON.parse(cleaned);
+        const pack = validateIntroPack(parsed);
+        saveCustomIntro(pack);
+        this.settings.bpBootStyle = `custom:${pack.id}`;
+        saveSettings(this.settings);
+        this.populateIntroSelect();
+        if (statusEl) statusEl.textContent = `${tr(this.settings.lang, 'introImported')}: ${pack.name}`;
+        const reopenDialog = this.dialog.open;
+        if (reopenDialog) this.dialog.close();
+        this.bigPicture?.previewIntro(this.settings.bpBootStyle);
+        if (reopenDialog) {
+          const checkDone = window.setInterval(() => {
+            const bootEl = document.getElementById('bp-boot');
+            if (!bootEl || bootEl.classList.contains('hidden')) {
+              window.clearInterval(checkDone);
+              if (!this.dialog.open && !this.bigPicture?.isActive()) {
+                this.dialog.showModal();
+              }
+            }
+          }, 180);
+        }
+      } catch (err: any) {
+        if (statusEl) statusEl.textContent = `${tr(this.settings.lang, 'introInvalid')}: ${err?.message || err}`;
+      }
+    });
+
+    document.getElementById('btn-export-intro-tpl')?.addEventListener('click', () => {
+      const tpl = createStarterIntroTemplate();
+      const blob = new Blob([JSON.stringify(tpl, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'my-custom-intro.mrtcade-intro.json';
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1500);
+    });
+
+    delBtn?.addEventListener('click', () => {
+      const cur = sel?.value || '';
+      if (!cur.startsWith('custom:')) return;
+      deleteCustomIntro(cur);
+      this.settings.bpBootStyle = 'neon-core';
+      saveSettings(this.settings);
+      this.populateIntroSelect();
+      if (statusEl) statusEl.textContent = tr(this.settings.lang, 'introDeleted');
+    });
+  }
+
+  // =========================================================================
+  // Custom Library Keys & Open-Source Community Relay Libraries
+  // =========================================================================
+  private findMountedLibraryByMode(mode: string): ResolvedLibraryCollection | null {
+    if (!mode.startsWith('key:')) return null;
+    const raw = mode.slice(4);
+    const at = raw.indexOf('@');
+    const key = (at >= 0 ? raw.slice(0, at) : raw).toLowerCase();
+    const srv = at >= 0 ? raw.slice(at + 1) : '';
+    return (
+      this.mountedLibraries.find(
+        (c) => c.key.toLowerCase() === key && (c.serverUrl || '') === srv,
+      ) || null
+    );
+  }
+
+  private bindLibraryKeys(): void {
+    document.getElementById('btn-flib-add-key')?.addEventListener('click', () => {
+      if (this.flashLibDialog.open) this.flashLibDialog.close();
+      this.openSettings('libraries');
+      setTimeout(() => document.getElementById('app-libkey-input')?.focus(), 80);
+    });
+
+    document.getElementById('btn-libkeys-refresh')?.addEventListener('click', () => {
+      void this.hydrateLibraryKeys();
+    });
+
+    document.getElementById('app-libkey-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const inp = $<HTMLInputElement>('app-libkey-input');
+      const statusEl = document.getElementById('app-libkey-status');
+      const btn = document.getElementById('btn-libkey-submit') as HTMLButtonElement | null;
+      const parsed = parseLibraryKeyInput(inp.value);
+      if (!parsed) return;
+      if (btn) btn.disabled = true;
+      if (statusEl) statusEl.textContent = tr(this.settings.lang, 'libKeyResolving');
+      try {
+        const col = await resolveLibraryKey(parsed.key, parsed.serverUrl);
+        const existingIdx = this.settings.libraryKeys.findIndex(
+          (k) => k.key.toLowerCase() === col.key.toLowerCase() && (k.serverUrl || '') === (col.serverUrl || ''),
+        );
+        const entry = {
+          key: col.key,
+          serverUrl: col.serverUrl,
+          name: col.name,
+          author: col.author,
+          description: col.description,
+          accent: col.accent,
+          addedAt: Date.now(),
+        };
+        if (existingIdx >= 0) this.settings.libraryKeys[existingIdx] = entry;
+        else this.settings.libraryKeys.unshift(entry);
+        saveSettings(this.settings);
+
+        this.mountedLibraries = [
+          col,
+          ...this.mountedLibraries.filter(
+            (m) => !(m.key.toLowerCase() === col.key.toLowerCase() && (m.serverUrl || '') === (col.serverUrl || '')),
+          ),
+        ];
+        inp.value = '';
+        if (statusEl) statusEl.textContent = `${tr(this.settings.lang, 'libKeyAdded')}: ${col.name} (${col.games.length})`;
+        this.renderLibraryKeysPanel();
+        this.renderArchiveKeyTabs();
+        this.renderHubGrid();
+        this.bigPicture?.renderCurrentTab();
+      } catch (err: any) {
+        if (statusEl) statusEl.textContent = String(err?.message || tr(this.settings.lang, 'libKeyNotFound'));
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    });
+  }
+
+  private async hydrateLibraryKeys(): Promise<void> {
+    const keys = Array.isArray(this.settings.libraryKeys) ? this.settings.libraryKeys : [];
+    const pill = document.getElementById('ps-keys-pill');
+    if (pill) {
+      pill.textContent = String(keys.length);
+      pill.classList.toggle('hidden', keys.length === 0);
+    }
+    if (keys.length === 0) {
+      this.mountedLibraries = [];
+      this.renderLibraryKeysPanel();
+      this.renderArchiveKeyTabs();
+      return;
+    }
+    const results: ResolvedLibraryCollection[] = [];
+    await Promise.all(
+      keys.map(async (k) => {
+        try {
+          const col = await resolveLibraryKey(k.key, k.serverUrl);
+          k.name = col.name;
+          k.description = col.description;
+          k.author = col.author;
+          results.push(col);
+        } catch {}
+      }),
+    );
+    this.mountedLibraries = results;
+    this.renderLibraryKeysPanel();
+    this.renderArchiveKeyTabs();
+    this.renderHubGrid();
+    this.bigPicture?.renderCurrentTab();
+  }
+
+  private renderLibraryKeysPanel(): void {
+    const list = document.getElementById('app-libkeys-list');
+    const pill = document.getElementById('ps-keys-pill');
+    const saved = this.settings.libraryKeys || [];
+    if (pill) {
+      pill.textContent = String(saved.length);
+      pill.classList.toggle('hidden', saved.length === 0);
+    }
+    if (!list) return;
+    list.innerHTML = '';
+    if (saved.length === 0) {
+      list.innerHTML = `<div class="hint">${tr(this.settings.lang, 'libKeyNone')}</div>`;
+      return;
+    }
+    for (const k of saved) {
+      const mounted = this.mountedLibraries.find(
+        (m) => m.key.toLowerCase() === k.key.toLowerCase() && (m.serverUrl || '') === (k.serverUrl || ''),
+      );
+      const row = document.createElement('div');
+      row.className = 'ps-fr-row';
+
+      const info = document.createElement('div');
+      const nm = document.createElement('span');
+      nm.className = 'ps-fr-name';
+      nm.textContent = mounted?.name || k.name || k.key;
+      const sub = document.createElement('span');
+      sub.className = 'ps-fr-sub' + (mounted ? ' on' : '');
+      const handle = formatLibraryKeyHandle(k);
+      sub.textContent = mounted
+        ? `${handle} · ${mounted.games.length} · ${mounted.serverName}`
+        : `${handle} · ${tr(this.settings.lang, 'connOffline')}`;
+      info.append(nm, sub);
+
+      const acts = document.createElement('div');
+      acts.style.display = 'flex';
+      acts.style.gap = '6px';
+      if (mounted) {
+        const openBtn = document.createElement('button');
+        openBtn.type = 'button';
+        openBtn.className = 'btn btn-sm btn-accent';
+        openBtn.textContent = tr(this.settings.lang, 'libKeyOpenBtn');
+        openBtn.addEventListener('click', () => {
+          this.dialog.close();
+          this.openArchiveLibrary(`key:${mounted.key}@${mounted.serverUrl}`);
+        });
+        acts.appendChild(openBtn);
+      }
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'btn btn-sm btn-ghost';
+      delBtn.textContent = tr(this.settings.lang, 'libKeyRemoveBtn');
+      delBtn.addEventListener('click', () => {
+        this.settings.libraryKeys = this.settings.libraryKeys.filter(
+          (x) => !(x.key.toLowerCase() === k.key.toLowerCase() && (x.serverUrl || '') === (k.serverUrl || '')),
+        );
+        saveSettings(this.settings);
+        this.mountedLibraries = this.mountedLibraries.filter(
+          (m) => !(m.key.toLowerCase() === k.key.toLowerCase() && (m.serverUrl || '') === (k.serverUrl || '')),
+        );
+        this.renderLibraryKeysPanel();
+        this.renderArchiveKeyTabs();
+        this.renderHubGrid();
+        this.bigPicture?.renderCurrentTab();
+      });
+      acts.appendChild(delBtn);
+      row.append(info, acts);
+      list.appendChild(row);
+    }
+  }
+
+  private renderArchiveKeyTabs(): void {
+    const host = document.getElementById('flib-key-tabs');
+    if (!host) return;
+    host.innerHTML = '';
+    for (const col of this.mountedLibraries) {
+      const modeId = `key:${col.key}@${col.serverUrl}`;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'flib-src-btn' + (this.flibMode === modeId ? ' active' : '');
+      btn.dataset.archSrc = modeId;
+      btn.innerHTML = `${svgIcon('key', 'i', 12)} <span></span>`;
+      const sp = btn.querySelector('span');
+      if (sp) sp.textContent = col.name;
+      btn.addEventListener('click', () => this.openArchiveLibrary(modeId));
+      host.appendChild(btn);
     }
   }
 }
