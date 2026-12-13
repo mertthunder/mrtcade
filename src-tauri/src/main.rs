@@ -144,6 +144,15 @@ fn station_config_path() -> PathBuf {
     dir.join("station.json")
 }
 
+fn media_cache_path() -> PathBuf {
+    let base = std::env::var("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| std::env::temp_dir());
+    let dir = base.join("mrtcade");
+    let _ = fs::create_dir_all(&dir);
+    dir.join("media-cache.json")
+}
+
 fn find_exe_in_tree(dir: &Path, names: &[&str], depth: usize) -> Option<String> {
     if depth > 3 || !dir.is_dir() {
         return None;
@@ -598,6 +607,21 @@ fn station_save_config(json: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn load_media_cache() -> Result<String, String> {
+    let p = media_cache_path();
+    if !p.exists() {
+        return Ok("{}".to_string());
+    }
+    fs::read_to_string(p).map_err(|e| format!("media cache read error: {e}"))
+}
+
+#[tauri::command]
+fn save_media_cache(json: String) -> Result<(), String> {
+    let p = media_cache_path();
+    fs::write(p, json).map_err(|e| format!("media cache save error: {e}"))
+}
+
+#[tauri::command]
 fn station_pick_folder(title: Option<String>) -> String {
     let safe_title = title
         .unwrap_or_else(|| "Select Folder".to_string())
@@ -896,6 +920,8 @@ fn main() {
             set_discord_presence,
             station_load_config,
             station_save_config,
+            load_media_cache,
+            save_media_cache,
             station_pick_folder,
             station_pick_file,
             station_init_root,

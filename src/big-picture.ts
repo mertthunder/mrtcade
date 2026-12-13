@@ -7,6 +7,7 @@ import { bpExtra } from './bp-i18n-extra';
 import type { LobbyRoomItem } from './network/room-signaling';
 import type { ResolvedLibraryCollection } from './network/library-keys';
 import type { CachedRomMeta, SaveStateSlotMeta } from './storage/rom-cache';
+import { mediaBackup } from './storage/media-backup';
 import type { AppSettings, BezelMode, VideoFilterMode } from './settings';
 import { svgIcon, avatarIconName } from './ui/icons';
 import {
@@ -905,31 +906,76 @@ export class BigPictureController {
       const list: BpEntry[] = [];
       const seen = new Set<string>();
       const customByTitle = new Map<string, CustomServerGameItem>();
+      const normName = (s: string) => s.replace(/\.[^.]+$/, '').trim().toLowerCase();
       for (const item of custom) {
-        customByTitle.set(item.title.trim().toLowerCase(), item);
+        if (item.title) customByTitle.set(normName(item.title), item);
+        if (item.fileName) customByTitle.set(normName(item.fileName), item);
+      }
+      for (const col of this.bridge.getMountedLibraries()) {
+        for (const item of col.games) {
+          const asCustom: CustomServerGameItem = {
+            id: item.id,
+            title: item.title,
+            consoleType: item.consoleType as any,
+            fileName: item.fileName,
+            downloadUrl: item.downloadUrl,
+            coverUrl: item.coverUrl,
+            videoId: item.videoId,
+            videoStartSec: item.videoStartSec,
+            description: item.description,
+            tags: [col.name],
+            size: item.size,
+            featured: false,
+            createdAt: 0,
+          };
+          if (item.title) customByTitle.set(normName(item.title), asCustom);
+          if (item.fileName) customByTitle.set(normName(item.fileName), asCustom);
+        }
       }
 
       for (const g of cached) {
         if (this.activeTab === 'library' && this.consoleFilter !== 'all' && g.consoleType !== this.consoleFilter) continue;
         const cleanTitle = g.name.replace(/\.[^.]+$/, '');
-        if (this.searchQuery && !cleanTitle.toLowerCase().includes(this.searchQuery)) continue;
+        const backup = mediaBackup.lookup(g.hash, g.displayTitle || g.name);
+        const matched =
+          customByTitle.get(normName(g.displayTitle || '')) ||
+          customByTitle.get(normName(cleanTitle)) ||
+          (backup?.title ? customByTitle.get(normName(backup.title)) : undefined);
+        const resolvedTitle = g.displayTitle || backup?.title || matched?.title || cleanTitle;
+        if (this.searchQuery && !resolvedTitle.toLowerCase().includes(this.searchQuery) && !cleanTitle.toLowerCase().includes(this.searchQuery)) continue;
         seen.add(g.name.toLowerCase());
         seen.add(cleanTitle.toLowerCase());
-        const matched = customByTitle.get(cleanTitle.trim().toLowerCase());
+        seen.add(resolvedTitle.toLowerCase());
+        if (backup?.title) seen.add(backup.title.toLowerCase());
+        if (matched?.title) seen.add(matched.title.toLowerCase());
+        const resolvedVideoId = g.videoId || backup?.videoId || matched?.videoId || '';
+        const resolvedVideoStart = g.videoStartSec || backup?.videoStartSec || matched?.videoStartSec || 0;
+        const resolvedCover = g.coverUrl || backup?.coverUrl || matched?.coverUrl;
+        const resolvedDesc = g.description || backup?.description || matched?.description;
+        if (resolvedVideoId && !backup?.videoId) {
+          mediaBackup.record(g.hash, {
+            title: resolvedTitle,
+            fileName: g.name,
+            coverUrl: resolvedCover,
+            videoId: resolvedVideoId,
+            videoStartSec: resolvedVideoStart,
+            description: resolvedDesc,
+          });
+        }
         list.push({
           kind: 'local',
           id: `loc-${g.hash}`,
-          title: cleanTitle,
-          subtitle: matched?.description || `${g.consoleType.toUpperCase()} · ${t.localCache} · ${formatTime(g.playTimeSec)}`,
+          title: resolvedTitle,
+          subtitle: resolvedDesc || `${g.consoleType.toUpperCase()} · ${t.localCache} · ${formatTime(g.playTimeSec)}`,
           badge: g.consoleType.toUpperCase(),
           consoleKey: g.consoleType,
-          coverUrl: g.coverUrl || matched?.coverUrl,
+          coverUrl: resolvedCover,
           playTimeLabel: formatTime(g.playTimeSec),
           hash: g.hash,
           favorite: g.favorite,
           sizeBytes: g.size,
-          videoId: matched?.videoId || '',
-          videoStartSec: matched?.videoStartSec || 0,
+          videoId: resolvedVideoId,
+          videoStartSec: resolvedVideoStart,
           action: () => void this.bridge.launchLocalHash(g.hash, false),
           hostAction: () => void this.bridge.launchLocalHash(g.hash, true),
         });
@@ -1109,13 +1155,19 @@ export class BigPictureController {
 
       if (sysDef?.kind === 'builtin' && sysDef.builtinConsole) {
         for (const g of cached.filter((x) => x.consoleType === sysDef.builtinConsole)) {
+          const cleanTitle = g.name.replace(/\.[^.]+$/, '');
+          const backup = mediaBackup.lookup(g.hash, g.displayTitle || g.name);
+          const resolvedTitle = g.displayTitle || backup?.title || cleanTitle;
           list.push({
             kind: 'local',
             id: `sys-loc-${g.hash}`,
-            title: g.name.replace(/\.[^.]+$/, ''),
-            subtitle: `${g.consoleType.toUpperCase()} · ${t.localCache}`,
+            title: resolvedTitle,
+            subtitle: g.description || backup?.description || `${g.consoleType.toUpperCase()} · ${t.localCache}`,
             badge: g.consoleType.toUpperCase(),
             consoleKey: g.consoleType,
+            coverUrl: g.coverUrl || backup?.coverUrl || undefined,
+            videoId: g.videoId || backup?.videoId || undefined,
+            videoStartSec: g.videoStartSec || backup?.videoStartSec || 0,
             hash: g.hash,
             favorite: Boolean(g.favorite),
             sizeBytes: g.size,

@@ -69,6 +69,9 @@ export interface ArchiveSource {
   title: string;
   downloadUrl?: string;
   coverUrl?: string;
+  videoId?: string;
+  videoStartSec?: number;
+  description?: string;
 }
 
 export interface RomInfo {

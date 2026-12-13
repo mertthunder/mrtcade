@@ -762,6 +762,29 @@ namespace MrtcadeHost
                             bool toggled = SetAppWindowFullscreen(wantFull);
                             WriteResponse(stream, "200 OK", "application/json", Encoding.UTF8.GetBytes(toggled ? "{\"ok\":true}" : "{\"ok\":false}"));
                         }
+                        else if (path == "/api/media-cache")
+                        {
+                            _closeRequested = false;
+                            string mcPath = GetMediaCachePath();
+                            if (method == "POST" && contentLength > 0 && contentLength <= 2097152)
+                            {
+                                char[] chars = new char[contentLength];
+                                int read = 0;
+                                while (read < contentLength)
+                                {
+                                    int n = reader.Read(chars, read, contentLength - read);
+                                    if (n <= 0) break;
+                                    read += n;
+                                }
+                                File.WriteAllText(mcPath, new string(chars, 0, read), Encoding.UTF8);
+                                WriteResponse(stream, "200 OK", "application/json", Encoding.UTF8.GetBytes("{\"saved\":true}"));
+                            }
+                            else
+                            {
+                                byte[] data = File.Exists(mcPath) ? File.ReadAllBytes(mcPath) : Encoding.UTF8.GetBytes("{}");
+                                WriteResponse(stream, "200 OK", "application/json; charset=utf-8", data);
+                            }
+                        }
                         else if (path == "/api/discord-rpc")
                         {
                             _closeRequested = false;
@@ -1628,6 +1651,16 @@ namespace MrtcadeHost
             );
             Directory.CreateDirectory(dir);
             return Path.Combine(dir, "station.json");
+        }
+
+        private static string GetMediaCachePath()
+        {
+            string dir = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "mrtcade"
+            );
+            Directory.CreateDirectory(dir);
+            return Path.Combine(dir, "media-cache.json");
         }
 
         private static string ExtractJsonStringField(string json, string key)

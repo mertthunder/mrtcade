@@ -15,6 +15,10 @@ interface CachedRomRecord {
   lastPlayedAt?: number;
   playTimeSec?: number;
   coverUrl?: string;
+  videoId?: string;
+  videoStartSec?: number;
+  displayTitle?: string;
+  description?: string;
   favorite?: boolean;
   archiveSource?: ArchiveSource;
 }
@@ -22,12 +26,16 @@ interface CachedRomRecord {
 export interface CachedRomMeta {
   hash: string;
   name: string;
+  displayTitle?: string;
   size: number;
   consoleType: ConsoleType;
   savedAt: number;
   lastPlayedAt: number;
   playTimeSec: number;
   coverUrl: string;
+  videoId?: string;
+  videoStartSec?: number;
+  description?: string;
   favorite: boolean;
 }
 
@@ -146,6 +154,10 @@ class RomCacheStore {
             lastPlayedAt: now,
             playTimeSec: existing?.playTimeSec ?? 0,
             coverUrl: rom.archiveSource?.coverUrl || existing?.coverUrl || '',
+            videoId: rom.archiveSource?.videoId || existing?.videoId || '',
+            videoStartSec: rom.archiveSource?.videoStartSec ?? existing?.videoStartSec ?? 0,
+            displayTitle: rom.archiveSource?.title || existing?.displayTitle || '',
+            description: rom.archiveSource?.description || existing?.description || '',
             favorite: Boolean(existing?.favorite),
             archiveSource: rom.archiveSource ?? existing?.archiveSource,
           };
@@ -242,6 +254,10 @@ class RomCacheStore {
               lastPlayedAt: r.lastPlayedAt || r.savedAt || 0,
               playTimeSec: r.playTimeSec || 0,
               coverUrl: r.coverUrl || r.archiveSource?.coverUrl || '',
+              videoId: r.videoId || r.archiveSource?.videoId || '',
+              videoStartSec: r.videoStartSec ?? r.archiveSource?.videoStartSec ?? 0,
+              displayTitle: r.displayTitle || r.archiveSource?.title || '',
+              description: r.description || r.archiveSource?.description || '',
               favorite: Boolean(r.favorite),
             }))
             .sort((a, b) => Number(b.favorite) - Number(a.favorite) || b.lastPlayedAt - a.lastPlayedAt);

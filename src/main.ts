@@ -42,6 +42,7 @@ import {
   searchPs1Archive,
 } from './cores/ps1-archive';
 import { CachedRomMeta, romCache } from './storage/rom-cache';
+import { mediaBackup } from './storage/media-backup';
 import {
   buildStationCoverUrl,
   formatPlaytime,
@@ -381,7 +382,7 @@ class Mrtcade {
   }
 
   private async bootHydrateAndSession(): Promise<void> {
-    await this.hydrateExePrefs();
+    await Promise.all([this.hydrateExePrefs(), mediaBackup.load()]);
     this.maybeShowOnboarding();
     const hasJoinParam = new URLSearchParams(window.location.search).has('join');
     const shouldAutoBp =
@@ -5874,6 +5875,7 @@ class Mrtcade {
     try {
       const serverBase = this.resolveEffectiveServerUrl() || 'https://mrtcade.online';
       this.customServerGames = await fetchCustomServerGames(serverBase);
+      mediaBackup.syncCatalog(this.customServerGames);
       const countEl = document.getElementById('hub-custom-count');
       if (countEl) {
         countEl.textContent =
@@ -6373,8 +6375,19 @@ class Mrtcade {
           title: item.title,
           downloadUrl: item.downloadUrl,
           coverUrl: item.coverUrl || undefined,
+          videoId: item.videoId || undefined,
+          videoStartSec: item.videoStartSec || 0,
+          description: item.description || undefined,
         },
       };
+      mediaBackup.record(sha256, {
+        title: item.title,
+        fileName: rom.name,
+        coverUrl: item.coverUrl,
+        videoId: item.videoId,
+        videoStartSec: item.videoStartSec,
+        description: item.description,
+      });
       await romCache.put(rom);
       if (this.flashLibDialog.open) this.flashLibDialog.close();
       this.roomSignaler.updateActiveGame(rom.name, rom.consoleType);
@@ -7593,6 +7606,11 @@ class Mrtcade {
       }),
     );
     this.mountedLibraries = results;
+    for (const col of results) {
+      if (Array.isArray(col.games) && col.games.length > 0) {
+        mediaBackup.syncCatalog(col.games);
+      }
+    }
     this.renderLibraryKeysPanel();
     this.renderArchiveKeyTabs();
     this.renderHubGrid();
