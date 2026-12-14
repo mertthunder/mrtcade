@@ -300,19 +300,31 @@ export function buildStationCoverUrl(game: StationScannedGame, customSystems: Cu
     return `/api/station/media?path=${encodeURIComponent(game.coverPath)}`;
   }
   if (game.steamAppId) {
-    return `https://cdn.cloudflare.steamstatic.com/steam/apps/${encodeURIComponent(game.steamAppId)}/library_600x900.jpg`;
+    return `https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${encodeURIComponent(game.steamAppId)}/library_600x900.jpg`;
   }
   const sys = getStationSystem(game.system, customSystems);
   if (sys?.libretroRepo) {
     const clean = game.title
+      .replace(/\.[a-z0-9]{1,5}$/i, '')
       .replace(/[&*/:`<>?\\|"]/g, '_')
       .replace(/\s+/g, ' ')
       .trim();
     if (clean) {
-      return `https://thumbnails.libretro.com/${encodeURIComponent(sys.libretroRepo)}/Named_Boxarts/${encodeURIComponent(clean)}.png`;
+      return `https://raw.githubusercontent.com/libretro-thumbnails/${encodeURIComponent(sys.libretroRepo)}/master/Named_Boxarts/${encodeURIComponent(clean)}.png`;
     }
   }
   return '';
+}
+
+export function buildStationCoverFallbacks(game: { steamAppId?: string }): string[] {
+  if (!game.steamAppId) return [];
+  const id = encodeURIComponent(game.steamAppId);
+  return [
+    `https://cdn.cloudflare.steamstatic.com/steam/apps/${id}/library_600x900.jpg`,
+    `https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${id}/library_600x900_2x.jpg`,
+    `https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${id}/header.jpg`,
+    `https://cdn.cloudflare.steamstatic.com/steam/apps/${id}/header.jpg`,
+  ];
 }
 
 export function formatPlaytime(seconds: number): string {

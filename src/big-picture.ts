@@ -22,6 +22,7 @@ import {
 } from './ui/intro-engine';
 
 import {
+  buildStationCoverFallbacks,
   buildStationCoverUrl,
   formatPlaytime,
   getStationSystem,
@@ -1120,7 +1121,7 @@ export class BigPictureController {
           subtitle: `${sysDef?.defaultEmulator || 'External'} · ${sg.steamAppId ? 'Steam' : sysDef?.name || sg.system.toUpperCase()}`,
           badge: sysDef?.shortTag || sg.system.toUpperCase(),
           consoleKey: sg.system,
-          coverUrl: buildStationCoverUrl(sg, customSysList) || saved?.coverUrl || undefined,
+          coverUrl: saved?.coverUrl || buildStationCoverUrl(sg, customSysList) || undefined,
           sizeBytes: sg.size || undefined,
           playTimeLabel: pt > 0 ? `${sysDef?.defaultEmulator || 'Station'} · ${formatPlaytime(pt)}` : (sysDef?.defaultEmulator || 'Station'),
           steamAppId: sg.steamAppId || undefined,
@@ -1268,7 +1269,7 @@ export class BigPictureController {
             subtitle: `${emuLabel} · ${g.steamAppId ? 'Steam' : g.path}`,
             badge: sysDef?.shortTag || g.system.toUpperCase(),
             consoleKey: g.system,
-            coverUrl: buildStationCoverUrl(g, customSysList) || saved?.coverUrl || undefined,
+            coverUrl: saved?.coverUrl || buildStationCoverUrl(g, customSysList) || undefined,
             sizeBytes: g.size || undefined,
             playTimeLabel: pt > 0 ? `${emuLabel} · ${formatPlaytime(pt)}` : emuLabel,
             steamAppId: g.steamAppId || undefined,
@@ -1597,7 +1598,76 @@ export class BigPictureController {
         img.src = entry.coverUrl;
         img.alt = entry.title;
         img.loading = 'lazy';
-        img.onerror = () => img.remove();
+        const directFallbacks = buildStationCoverFallbacks(entry).filter((u) => u !== entry.coverUrl);
+        let fbIdx = 0;
+        let triedApi = false;
+        img.onerror = () => {
+          if (fbIdx < directFallbacks.length) {
+            const nextUrl = directFallbacks[fbIdx++];
+            entry.coverUrl = nextUrl;
+            img.src = nextUrl;
+            if (idx === this.focusedIndex) {
+              const backdrop = this.el('bp-backdrop');
+              if (backdrop) {
+                backdrop.style.backgroundImage = `url("${nextUrl.replace(/"/g, '\\"')}")`;
+                backdrop.classList.add('has-art');
+              }
+            }
+            return;
+          }
+          if (!triedApi && (entry.kind === 'local' || entry.kind === 'server')) {
+            triedApi = true;
+            const srv = (this.bridge.getSettings().serverUrl || '').trim() || 'https://mrtcade.online';
+            const hashKey = entry.hash || (entry.steamAppId ? `STEAM_${entry.steamAppId}` : '');
+            void mediaBackup
+              .resolveCoverArt(srv, {
+                hash: hashKey,
+                title: entry.title,
+                system: entry.steamAppId ? 'steam' : entry.consoleKey,
+                steamAppId: entry.steamAppId,
+                force: true,
+              })
+              .then((resolvedUrl) => {
+                if (resolvedUrl && resolvedUrl !== img.src && art.isConnected) {
+                  entry.coverUrl = resolvedUrl;
+                  img.src = resolvedUrl;
+                  if (idx === this.focusedIndex) {
+                    const backdrop = this.el('bp-backdrop');
+                    if (backdrop) {
+                      backdrop.style.backgroundImage = `url("${resolvedUrl.replace(/"/g, '\\"')}")`;
+                      backdrop.classList.add('has-art');
+                    }
+                  }
+                } else {
+                  img.remove();
+                  if (!art.querySelector('.bp-card-glyph')) {
+                    const glyph = document.createElement('span');
+                    glyph.className = 'bp-card-glyph';
+                    glyph.textContent = entry.badge;
+                    art.appendChild(glyph);
+                  }
+                }
+              });
+            return;
+          }
+          img.remove();
+          if (!art.querySelector('.bp-card-glyph')) {
+            const glyph = document.createElement('span');
+            glyph.className = 'bp-card-glyph';
+            glyph.textContent = entry.badge;
+            art.appendChild(glyph);
+          }
+        };
+        img.onload = () => {
+          // Persist verified Steam fallback URL so future opens don't retry 404
+          if (fbIdx > 0 && entry.steamAppId) {
+            mediaBackup.record(`STEAM_${entry.steamAppId}`, {
+              title: entry.title,
+              coverUrl: img.src,
+              coverCheckedAt: Date.now(),
+            });
+          }
+        };
         art.appendChild(img);
       } else {
         const glyph = document.createElement('span');
@@ -1610,12 +1680,6 @@ export class BigPictureController {
       badge.className = 'bp-card-badge';
       badge.textContent = entry.badge;
       art.appendChild(badge);
-      if (entry.videoId) {
-        const vtag = document.createElement('span');
-        vtag.className = 'bp-card-vtag';
-        vtag.textContent = `▶ ${this.tx().tagVideo}`;
-        art.appendChild(vtag);
-      }
 
       const meta = document.createElement('div');
       meta.className = 'bp-card-meta';
@@ -1745,7 +1809,7 @@ export class BigPictureController {
       if (titleEl) titleEl.textContent = entry.title;
       if (subEl) subEl.textContent = entry.subtitle;
       if (badgeEl) badgeEl.textContent = entry.badge;
-      if (vidTagEl) vidTagEl.classList.toggle('hidden', !(entry.videoId || entry.mp4Url || entry.themeVideoId));
+      if (vidTagEl) vidTagEl.classList.add('hidden');
       if (hostBtn) hostBtn.classList.toggle('hidden', !entry.hostAction);
       if (favBtn) {
         favBtn.classList.toggle('hidden', !entry.hash);
@@ -2050,9 +2114,6 @@ export class BigPictureController {
           bd.classList.add('has-art');
         }
       }
-
-      const vidTagEl = this.el('bp-hero-vid-tag');
-      if (vidTagEl) vidTagEl.classList.toggle('hidden', !(mp4Url || trailerList.length > 0 || themeList.length > 0));
 
       if (!mp4Url && trailerList.length === 0 && themeList.length === 0) {
         this.stopBgVideo();

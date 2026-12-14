@@ -244,15 +244,15 @@ class MediaBackupStore {
    */
   public async resolveCoverArt(
     serverBaseUrl: string,
-    opts: { hash?: string; title: string; system?: string; steamAppId?: string }
+    opts: { hash?: string; title: string; system?: string; steamAppId?: string; force?: boolean }
   ): Promise<string> {
     const title = String(opts.title || '').trim();
     const steamAppId = String(opts.steamAppId || '').replace(/[^0-9]/g, '');
     if (!title && !steamAppId) return '';
 
     const existing = this.lookup(opts.hash, title);
-    if (existing?.coverUrl) return existing.coverUrl;
-    if (existing?.coverCheckedAt && Date.now() - existing.coverCheckedAt < 7 * 24 * 60 * 60 * 1000) {
+    if (!opts.force && existing?.coverUrl) return existing.coverUrl;
+    if (!opts.force && existing?.coverCheckedAt && Date.now() - existing.coverCheckedAt < 7 * 24 * 60 * 60 * 1000) {
       return '';
     }
 

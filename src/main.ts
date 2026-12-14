@@ -44,6 +44,7 @@ import {
 import { CachedRomMeta, romCache } from './storage/rom-cache';
 import { mediaBackup } from './storage/media-backup';
 import {
+  buildStationCoverFallbacks,
   buildStationCoverUrl,
   formatPlaytime,
   getStationSystem,
@@ -6301,7 +6302,7 @@ class Mrtcade {
         ? this.customServerGames.find((g) => g.title.toLowerCase() === title.toLowerCase())?.coverUrl
         : '';
       const cover = isStation
-        ? buildStationCoverUrl(entry.game, this.station.state.customSystems) || backupMedia?.coverUrl || ''
+        ? backupMedia?.coverUrl || buildStationCoverUrl(entry.game, this.station.state.customSystems) || ''
         : (isLocal ? entry.meta.coverUrl : entry.item.coverUrl) || backupMedia?.coverUrl || serverCoverFallback;
 
       const coverDiv = document.createElement('div');
@@ -6315,17 +6316,55 @@ class Mrtcade {
       playBadge.textContent = '▶';
       coverDiv.appendChild(playBadge);
 
+      const srv = this.resolveEffectiveServerUrl() || 'https://mrtcade.online';
+      const covHash = isLocal ? entry.meta.hash : isStation && entry.game.steamAppId ? `STEAM_${entry.game.steamAppId}` : '';
+      const covSys = isStation ? (entry.game.steamAppId ? 'steam' : entry.game.system) : con.toLowerCase();
+      const covSteamId = isStation ? entry.game.steamAppId : undefined;
+
       if (cover) {
         const img = document.createElement('img');
         img.src = cover;
         img.alt = title;
         img.loading = 'lazy';
+        const directFallbacks = covSteamId ? buildStationCoverFallbacks({ steamAppId: covSteamId }).filter((u) => u !== cover) : [];
+        let fbIdx = 0;
+        let triedApi = false;
         img.onerror = () => {
+          if (fbIdx < directFallbacks.length) {
+            img.src = directFallbacks[fbIdx++];
+            return;
+          }
+          if (!triedApi) {
+            triedApi = true;
+            void mediaBackup
+              .resolveCoverArt(srv, { hash: covHash, title, system: covSys, steamAppId: covSteamId, force: true })
+              .then((resolvedUrl) => {
+                if (resolvedUrl && resolvedUrl !== img.src && coverDiv.isConnected) {
+                  img.src = resolvedUrl;
+                } else {
+                  img.remove();
+                  if (!coverDiv.querySelector('.gcard-mono')) {
+                    const m = document.createElement('span');
+                    m.className = 'gcard-mono';
+                    m.textContent = con.toUpperCase();
+                    coverDiv.appendChild(m);
+                  }
+                }
+              });
+            return;
+          }
           img.remove();
-          const m = document.createElement('span');
-          m.className = 'gcard-mono';
-          m.textContent = con.toUpperCase();
-          coverDiv.appendChild(m);
+          if (!coverDiv.querySelector('.gcard-mono')) {
+            const m = document.createElement('span');
+            m.className = 'gcard-mono';
+            m.textContent = con.toUpperCase();
+            coverDiv.appendChild(m);
+          }
+        };
+        img.onload = () => {
+          if (fbIdx > 0 && covSteamId) {
+            mediaBackup.record(`STEAM_${covSteamId}`, { title, coverUrl: img.src, coverCheckedAt: Date.now() });
+          }
         };
         coverDiv.appendChild(img);
       } else {
@@ -6333,11 +6372,7 @@ class Mrtcade {
         m.className = 'gcard-mono';
         m.textContent = con.toUpperCase();
         coverDiv.appendChild(m);
-        // Auto-fetch open-source cover art (Libretro Thumbnails CDN / Steam / Wikipedia)
-        const srv = this.resolveEffectiveServerUrl() || 'https://mrtcade.online';
-        const covHash = isLocal ? entry.meta.hash : isStation && entry.game.steamAppId ? `STEAM_${entry.game.steamAppId}` : '';
-        const covSys = isStation ? (entry.game.steamAppId ? 'steam' : entry.game.system) : con.toLowerCase();
-        const covSteamId = isStation ? entry.game.steamAppId : undefined;
+        // Auto-fetch open-source cover art (Libretro Thumbnails CDN / Steam / Internet Archive / Wikipedia)
         void mediaBackup.resolveCoverArt(srv, { hash: covHash, title, system: covSys, steamAppId: covSteamId }).then((url) => {
           if (!url || !coverDiv.isConnected || coverDiv.querySelector('img')) return;
           const img = document.createElement('img');
