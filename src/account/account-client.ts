@@ -175,9 +175,23 @@ export class AccountClient {
   }
 
   public resolveMediaUrl(raw?: string | null): string {
-    const s = String(raw || '').trim();
+    let s = String(raw || '').trim();
     if (!s) return '';
     if (s.startsWith('/uploads/')) return `${this.baseUrl}${s}`;
+    // Auto-upgrade Tenor static thumbnail previews (AAAAe/AAAAf/AAAAi/AAAAk .png/.jpg/.webp) to animated .gif
+    s = s.replace(
+      /^(https?:\/\/media\d*\.tenor\.com\/(?:m\/)?[A-Za-z0-9_-]+?)AAAA[efikoEFK](\/[^?#]+?)\.(?:png|jpe?g|webp)(\?.*)?$/i,
+      '$1AAAAC$2.gif$3'
+    );
+    // Auto-upgrade Giphy share URLs to direct animated giphy.gif
+    const giphyMatch = s.match(/^https?:\/\/(?:www\.)?giphy\.com\/gifs\/(?:[^/?#]+-)?([A-Za-z0-9]+)(?:[/?#].*)?$/i);
+    if (giphyMatch) {
+      s = `https://media.giphy.com/media/${giphyMatch[1]}/giphy.gif`;
+    }
+    // Auto-upgrade Imgur .gifv to animated .gif
+    if (/^https?:\/\/i\.imgur\.com\/[A-Za-z0-9]+\.gifv$/i.test(s)) {
+      s = s.replace(/\.gifv$/i, '.gif');
+    }
     return s;
   }
 

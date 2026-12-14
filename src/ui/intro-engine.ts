@@ -72,16 +72,16 @@ export interface IntroOptionMeta {
 const CUSTOM_INTROS_KEY = 'mrtcade.customIntros.v1';
 
 export const BUILTIN_INTROS: { id: BuiltinIntroId; defaultName: string; durationMs: number; canvasEffect?: IntroCanvasEffect }[] = [
-  { id: 'neon-core', defaultName: 'Neon Core', durationMs: 2400 },
-  { id: 'sakura-8bit', defaultName: '8-Bit Sakura Fall', durationMs: 3100, canvasEffect: 'sakura-8bit' },
-  { id: 'title-smash', defaultName: 'Hero Title Card', durationMs: 2650, canvasEffect: 'title-smash' },
-  { id: 'matrix-rain', defaultName: 'Digital Rain', durationMs: 2700, canvasEffect: 'matrix-rain' },
-  { id: 'starfield-warp', defaultName: 'Starfield Warp', durationMs: 2650, canvasEffect: 'starfield-warp' },
-  { id: 'monolith', defaultName: 'Monolith Glow', durationMs: 2550 },
-  { id: 'arcade-coin', defaultName: 'Arcade Coin-Op', durationMs: 2100 },
-  { id: 'cyber-grid', defaultName: 'Cyber Horizon', durationMs: 2450 },
-  { id: 'crt-retro', defaultName: 'CRT Warmup', durationMs: 2150 },
-  { id: 'fast', defaultName: 'Instant Snap', durationMs: 650 },
+  { id: 'neon-core', defaultName: 'Neon Core', durationMs: 1250 },
+  { id: 'sakura-8bit', defaultName: '8-Bit Sakura Fall', durationMs: 1650, canvasEffect: 'sakura-8bit' },
+  { id: 'title-smash', defaultName: 'Hero Title Card', durationMs: 1450, canvasEffect: 'title-smash' },
+  { id: 'matrix-rain', defaultName: 'Digital Rain', durationMs: 1500, canvasEffect: 'matrix-rain' },
+  { id: 'starfield-warp', defaultName: 'Starfield Warp', durationMs: 1450, canvasEffect: 'starfield-warp' },
+  { id: 'monolith', defaultName: 'Monolith Glow', durationMs: 1350 },
+  { id: 'arcade-coin', defaultName: 'Arcade Coin-Op', durationMs: 1200 },
+  { id: 'cyber-grid', defaultName: 'Cyber Horizon', durationMs: 1350 },
+  { id: 'crt-retro', defaultName: 'CRT Warmup', durationMs: 1200 },
+  { id: 'fast', defaultName: 'Instant Snap', durationMs: 450 },
 ];
 
 function sanitizeColor(v: unknown, fallback: string): string {

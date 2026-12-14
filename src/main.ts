@@ -399,7 +399,8 @@ class Mrtcade {
   }
 
   private async bootHydrateAndSession(): Promise<void> {
-    await Promise.all([this.hydrateExePrefs(), mediaBackup.load()]);
+    // Stage 1: Fast local-only hydration (disk prefs, media cache, scanned Station games) — never waits on internet
+    await Promise.all([this.hydrateExePrefs(), mediaBackup.load(), this.station.load()]);
     this.maybeShowOnboarding();
     const hasJoinParam = new URLSearchParams(window.location.search).has('join');
     const shouldAutoBp =
@@ -409,19 +410,29 @@ class Mrtcade {
       !this.bigPicture?.isActive();
 
     if (shouldAutoBp) {
-      // Enter Big Picture immediately (native F11 fullscreen + boot animation) without waiting for internet fetches
+      // Enter Big Picture immediately with local games already loaded
       void this.bigPicture.enter();
     } else {
       document.documentElement.classList.remove('bp-autoboot-cover');
     }
 
-    await Promise.all([this.refreshAccountState(), this.hydrateLibraryKeys(), this.station.load()]);
-    this.renderHubGrid();
-    await this.initServerSessionAndQueryParams();
-    if (this.bigPicture?.isActive()) {
-      await this.refreshHubLibrary();
-      this.bigPicture.renderCurrentTab();
-    }
+    // Render local library right away from IndexedDB + Station without waiting for remote APIs
+    void romCache.listMeta().then((local) => {
+      this.cachedHubGames = local;
+      this.renderHubGrid();
+      if (this.bigPicture?.isActive()) this.bigPicture.renderCurrentTab();
+    });
+
+    // Stage 2: Fire all remote network refreshes concurrently in background (zero boot stall)
+    void Promise.all([
+      this.refreshAccountState(),
+      this.hydrateLibraryKeys(),
+      this.initServerSessionAndQueryParams(),
+      this.refreshHubLibrary(),
+    ]).then(() => {
+      this.renderHubGrid();
+      if (this.bigPicture?.isActive()) this.bigPicture.renderCurrentTab();
+    });
   }
 
   private async hydrateExePrefs(): Promise<void> {
@@ -5958,12 +5969,20 @@ class Mrtcade {
               this.setStatus(String(err?.message || 'Upload failed'), 'err');
               return;
             }
-          } else if (rawSrc.length <= 450_000) {
+          } else if (rawSrc.length <= 2_500_000) {
             this.settings.profilePhoto = rawSrc;
             this.settings.profilePhotoCrop = crop;
             saveSettings(this.settings);
             this.updateProfileBadge();
             this.setStatus(tr(lang, 'profSaved'), 'ok');
+            return;
+          } else {
+            this.setStatus(
+              lang === 'tr'
+                ? 'Animasyonlu GIF profil fotoğrafı için giriş yap veya 2 MB altı bir GIF seç.'
+                : 'Sign in to upload large animated GIF avatars (or choose a GIF under 2 MB).',
+              'warn'
+            );
             return;
           }
         }
@@ -7731,7 +7750,7 @@ class Mrtcade {
         fileInp.value = '';
         if (!f) return;
         const lang = this.settings.lang;
-        if (f.size > 4.2 * 1024 * 1024) {
+        if (f.size > 12.2 * 1024 * 1024) {
           const msgEl = document.getElementById('spf-edit-msg');
           if (msgEl) msgEl.textContent = tr(lang, 'profMediaTooLarge');
           return;

@@ -1607,7 +1607,6 @@ fn main() {
             last_finished_at: 0,
         }),
     };
-    send_discord_activity(&rpc_state, "Browsing Library", "mrtcade · Native Rust", 0);
 
     tauri::Builder::default()
         .manage(rpc_state)
@@ -1618,6 +1617,12 @@ fn main() {
                     .initialization_script_for_all_frames(YT_CLEAN_INIT_SCRIPT)
                     .build()?;
             }
+            // Connect Discord Rich Presence asynchronously off the main thread so window boot is instant
+            let handle = app.handle().clone();
+            std::thread::spawn(move || {
+                let rpc = handle.state::<DiscordRpcState>();
+                send_discord_activity(&rpc, "Browsing Library", "mrtcade · Native Rust", 0);
+            });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

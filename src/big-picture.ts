@@ -698,10 +698,10 @@ export class BigPictureController {
       const tauriInv = (window as any).__TAURI_INTERNALS__?.invoke;
       const mode = new URLSearchParams(window.location.search).get('mode');
       if (typeof tauriInv === 'function') {
-        await tauriInv('set_fullscreen', { enabled: true }).catch(() => {});
+        void tauriInv('set_fullscreen', { enabled: true }).catch(() => {});
       } else if (mode === 'exe') {
         const ctrl = new AbortController();
-        const tId = window.setTimeout(() => ctrl.abort(), 2400);
+        const tId = window.setTimeout(() => ctrl.abort(), 650);
         await fetch('/api/window-fullscreen?enabled=1', { method: 'POST', signal: ctrl.signal }).catch(() => {});
         clearTimeout(tId);
       } else if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
@@ -736,9 +736,12 @@ export class BigPictureController {
       this.finishBoot(false);
     }
 
-    await this.bridge.refreshData();
+    // Render local games & start controller polling IMMEDIATELY (zero network block on boot)
     this.renderCurrentTab();
     this.startGamepadPolling();
+    void this.bridge.refreshData().then(() => {
+      if (this.active) this.renderCurrentTab();
+    });
   }
 
   public exit(): void {
