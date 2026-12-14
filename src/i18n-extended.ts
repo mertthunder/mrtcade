@@ -6,6 +6,12 @@ import type { AppLang } from './i18n';
  */
 export const I18N_EXTENDED: Record<AppLang, Record<string, string>> = {
   tr: {
+    lblBpBgMode: 'Arka plan medya modu (Fragman / Tema Müziği)',
+    optBgModeTrailer: 'Otomatik Fragman (Video + Ses)',
+    optBgModeBoth: 'Bulanık Fragman + Tema Müziği (OST)',
+    optBgModeTheme: 'Yalnızca Tema Müziği (OST)',
+    lblBpAutoFetch: 'Steam ve yerel oyunlar için fragman/müzik otomatik bul',
+    hintBpAutoFetch: 'Taranan Steam ve konsol oyunları için resmi fragman ve OST müziklerini otomatik bulup yerel media-cache.json önbelleğine kaydeder.',
     profBtnUploadGif: 'GIF Yükle',
     profBtnCropZoom: 'Kırp / Yakınlaştır',
     rmodeTitle: 'Oda Bağlantı Modunu Seç',
@@ -297,6 +303,12 @@ export const I18N_EXTENDED: Record<AppLang, Record<string, string>> = {
   },
 
   en: {
+    lblBpBgMode: 'Background Media Mode (Trailer / Theme Song)',
+    optBgModeTrailer: 'Auto Trailer (Video + Sound)',
+    optBgModeBoth: 'Blurred Trailer + Theme Song (OST)',
+    optBgModeTheme: 'Theme Song Only (OST)',
+    lblBpAutoFetch: 'Auto-fetch trailers & theme songs for Steam / local games',
+    hintBpAutoFetch: 'Automatically resolves official Steam trailers and retro game OSTs when hovering titles and caches them in media-cache.json.',
     profBtnUploadGif: 'Upload GIF',
     profBtnCropZoom: 'Crop / Zoom',
     rmodeTitle: 'Choose Room Connection Mode',
@@ -588,6 +600,12 @@ export const I18N_EXTENDED: Record<AppLang, Record<string, string>> = {
   },
 
   de: {
+    lblBpBgMode: 'Hintergrund-Medienmodus (Trailer / Titelmusik)',
+    optBgModeTrailer: 'Auto-Trailer (Video + Ton)',
+    optBgModeBoth: 'Weichgezeichneter Trailer + Titelmusik (OST)',
+    optBgModeTheme: 'Nur Titelmusik (OST)',
+    lblBpAutoFetch: 'Trailer & Titelmusik für Steam-/lokale Spiele automatisch laden',
+    hintBpAutoFetch: 'Findet automatisch offizielle Steam-Trailer und Retro-OSTs und speichert sie in media-cache.json.',
     profBtnUploadGif: 'GIF hochladen',
     profBtnCropZoom: 'Zuschneiden',
     rmodeTitle: 'Raum-Verbindungsmodus wählen',
@@ -1004,6 +1022,12 @@ export const I18N_EXTENDED: Record<AppLang, Record<string, string>> = {
   },
 
   es: {
+    lblBpBgMode: 'Modo multimedia de fondo (Tráiler / Tema musical)',
+    optBgModeTrailer: 'Tráiler automático (Video + Sonido)',
+    optBgModeBoth: 'Tráiler difuminado + Tema musical (OST)',
+    optBgModeTheme: 'Solo tema musical (OST)',
+    lblBpAutoFetch: 'Buscar tráilers y temas automáticamente (Steam / locales)',
+    hintBpAutoFetch: 'Obtiene tráilers oficiales de Steam y temas OST retro automáticamente y los guarda en media-cache.json.',
     profBtnUploadGif: 'Subir GIF',
     profBtnCropZoom: 'Recortar',
     rmodeTitle: 'Elegir modo de conexión de sala',
@@ -1420,6 +1444,12 @@ export const I18N_EXTENDED: Record<AppLang, Record<string, string>> = {
   },
 
   fr: {
+    lblBpBgMode: 'Mode média d’arrière-plan (Bande-annonce / Thème)',
+    optBgModeTrailer: 'Bande-annonce auto (Vidéo + Son)',
+    optBgModeBoth: 'Bande-annonce floutée + Thème musical (OST)',
+    optBgModeTheme: 'Thème musical uniquement (OST)',
+    lblBpAutoFetch: 'Rechercher automatiquement bandes-annonces et OST (Steam / local)',
+    hintBpAutoFetch: 'Récupère automatiquement les bandes-annonces Steam et thèmes OST puis les met en cache dans media-cache.json.',
     profBtnUploadGif: 'Importer GIF',
     profBtnCropZoom: 'Recadrer',
     rmodeTitle: 'Choisir le mode de connexion du salon',
@@ -1836,6 +1866,12 @@ export const I18N_EXTENDED: Record<AppLang, Record<string, string>> = {
   },
 
   ru: {
+    lblBpBgMode: 'Фоновый медиа-режим (Трейлер / Саундтрек)',
+    optBgModeTrailer: 'Авто-трейлер (Видео + Звук)',
+    optBgModeBoth: 'Размытый трейлер + Главная тема (OST)',
+    optBgModeTheme: 'Только главная тема (OST)',
+    lblBpAutoFetch: 'Автопоиск трейлеров и OST для Steam и локальных игр',
+    hintBpAutoFetch: 'Автоматически находит официальные трейлеры Steam и темы ретро-игр и сохраняет в media-cache.json.',
     profBtnUploadGif: 'Загрузить GIF',
     profBtnCropZoom: 'Кадрировать',
     rmodeTitle: 'Выберите режим подключения комнаты',
@@ -2252,6 +2288,12 @@ export const I18N_EXTENDED: Record<AppLang, Record<string, string>> = {
   },
 
   zh: {
+    lblBpBgMode: '背景媒体模式（预告片 / 主题曲）',
+    optBgModeTrailer: '自动预告片（视频 + 声音）',
+    optBgModeBoth: '模糊预告片 + 主题曲（OST）',
+    optBgModeTheme: '仅播放主题曲（OST）',
+    lblBpAutoFetch: '自动获取 Steam 和本地游戏的预告片与主题曲',
+    hintBpAutoFetch: '悬停游戏时自动获取官方 Steam 预告片和复古游戏 OST，并缓存至 media-cache.json。',
     profBtnUploadGif: '上传 GIF',
     profBtnCropZoom: '裁剪 / 缩放',
     rmodeTitle: '选择房间连接模式',
@@ -2668,6 +2710,12 @@ export const I18N_EXTENDED: Record<AppLang, Record<string, string>> = {
   },
 
   ko: {
+    lblBpBgMode: '배경 미디어 모드 (트레일러 / 테마곡)',
+    optBgModeTrailer: '자동 트레일러 (영상 + 사운드)',
+    optBgModeBoth: '블러 트레일러 + 테마곡 (OST)',
+    optBgModeTheme: '테마곡만 재생 (OST)',
+    lblBpAutoFetch: 'Steam 및 로컬 게임 트레일러/테마곡 자동 검색',
+    hintBpAutoFetch: '게임을 선택하면 공식 Steam 트레일러와 레트로 OST를 자동으로 찾아 media-cache.json에 캐시합니다.',
     profBtnUploadGif: 'GIF 업로드',
     profBtnCropZoom: '자르기 / 확대',
     rmodeTitle: '방 연결 모드 선택',
@@ -3084,6 +3132,12 @@ export const I18N_EXTENDED: Record<AppLang, Record<string, string>> = {
   },
 
   ja: {
+    lblBpBgMode: '背景メディアモード（トレーラー / テーマ曲）',
+    optBgModeTrailer: '自動トレーラー（映像 + 音声）',
+    optBgModeBoth: 'ぼかしトレーラー + テーマ曲（OST）',
+    optBgModeTheme: 'テーマ曲のみ再生（OST）',
+    lblBpAutoFetch: 'Steam・ローカルゲームのトレーラー/テーマ曲を自動取得',
+    hintBpAutoFetch: '選択したゲームの公式 Steam トレーラーやレトロ OST を自動取得し media-cache.json に保存します。',
     profBtnUploadGif: 'GIF をアップロード',
     profBtnCropZoom: '位置・拡大調整',
     rmodeTitle: 'ルーム接続モードを選択',

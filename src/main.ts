@@ -3850,6 +3850,8 @@ class Mrtcade {
       case 'bpBootStyle':
       case 'bpBgVideo':
       case 'bpBgVideoSound':
+      case 'bpBgMediaMode':
+      case 'bpAutoFetchMedia':
       case 'bpBgVideoVolume':
       case 'bpBgVideoBlur':
         this.bigPicture?.applyVideoSettings();

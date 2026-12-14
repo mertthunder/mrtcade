@@ -795,6 +795,19 @@
               <span class="hint" data-i18n="hintBpBgVideo">Oyun seçilince yönetici videosu varsa arkada hafif bulanık oynar.</span>
             </div>
             <div class="field">
+              <label for="s-bp-bgmode" data-i18n="lblBpBgMode">Arka plan medya modu (Fragman / Tema Müziği)</label>
+              <select id="s-bp-bgmode" data-setting="bpBgMediaMode">
+                <option value="trailer" data-i18n="optBgModeTrailer">Otomatik Fragman (Video + Ses)</option>
+                <option value="trailer-theme" data-i18n="optBgModeBoth">Bulanık Fragman + Tema Müziği (OST)</option>
+                <option value="theme-only" data-i18n="optBgModeTheme">Yalnızca Tema Müziği (OST)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="s-bp-autofetch" data-i18n="lblBpAutoFetch">Steam ve yerel oyunlar için fragman/müzik otomatik bul</label>
+              <input id="s-bp-autofetch" class="switch" type="checkbox" data-setting="bpAutoFetchMedia" />
+              <span class="hint" data-i18n="hintBpAutoFetch">Taranan Steam ve konsol oyunları için fragman ve OST müziklerini otomatik bulup yerel önbelleğe kaydeder.</span>
+            </div>
+            <div class="field">
               <label for="s-bp-bgsound" data-i18n="lblBpBgSound">Arka plan videosu sesi</label>
               <input id="s-bp-bgsound" class="switch" type="checkbox" data-setting="bpBgVideoSound" />
             </div>
@@ -1398,8 +1411,10 @@
     <div id="bp-root" class="bp-root hidden" role="dialog" aria-label="Geniş Ekran Modu">
       <div id="bp-backdrop" class="bp-backdrop"></div>
       <div id="bp-video-layer" class="bp-video-layer" aria-hidden="true">
+        <video id="bp-bg-mp4" class="bp-bg-mp4 hidden" autoplay loop playsinline></video>
         <div id="bp-yt-mount" class="bp-yt-mount"></div>
       </div>
+      <div id="bp-yt-theme-mount" class="bp-yt-theme-mount" aria-hidden="true"></div>
       <div class="bp-vignette"></div>
 
       <!-- Sinematik Geniş Ekran Açılış Animasyonları (Canvas + CSS + Community JSON) -->

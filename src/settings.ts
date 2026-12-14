@@ -65,6 +65,8 @@ export interface AppSettings {
   bpBootAnim: boolean;
   bpBootStyle: string; // 'neon-core' | 'crt-retro' | 'monolith' | 'arcade-coin' | 'cyber-grid' | 'fast' | 'custom:<id>'
   bpBgVideo: boolean;
+  bpBgMediaMode: 'trailer' | 'trailer-theme' | 'theme-only';
+  bpAutoFetchMedia: boolean;
   bpBgVideoSound: boolean;
   bpBgVideoVolume: number; // 0-100
   bpBgVideoBlur: number; // 2-20 (px)
@@ -133,6 +135,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   bpBootAnim: true,
   bpBootStyle: 'neon-core',
   bpBgVideo: true,
+  bpBgMediaMode: 'trailer',
+  bpAutoFetchMedia: true,
   bpBgVideoSound: true,
   bpBgVideoVolume: 30,
   bpBgVideoBlur: 8,

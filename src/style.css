@@ -8407,6 +8407,29 @@ button.bp-prof:focus-visible {
   }
 }
 
+.bp-bg-mp4 {
+  position: absolute;
+  inset: -4%;
+  width: 108%;
+  height: 108%;
+  object-fit: cover;
+  filter: blur(var(--bp-vid-blur, 8px)) saturate(1.18) brightness(0.68);
+  pointer-events: none;
+}
+.bp-bg-mp4.hidden {
+  display: none !important;
+}
+.bp-yt-theme-mount {
+  position: fixed;
+  left: -9999px;
+  top: -9999px;
+  width: 2px;
+  height: 2px;
+  opacity: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+
 /* Real Animated <img> Media Layers for Profile GIFs */
 .spf-media-img {
   width: 100%;

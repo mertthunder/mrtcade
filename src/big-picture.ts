@@ -47,6 +47,9 @@ export interface BpEntry {
   sizeBytes?: number;
   videoId?: string;
   videoStartSec?: number;
+  mp4Url?: string;
+  themeVideoId?: string;
+  steamAppId?: string;
   action: () => void;
   hostAction?: () => void;
 }
@@ -149,12 +152,17 @@ export class BigPictureController {
   private visibleEntries: BpEntry[] = [];
   private saveWidgetSeq = 0;
 
-  // Background YouTube preview player state
+  // Background trailer & theme song player state (Steam MP4 + YouTube trailer + OST theme)
   private bgVideoDebounce: number | null = null;
   private ytPlayer: any = null;
   private ytReady = false;
+  private ytThemePlayer: any = null;
+  private ytThemeReady = false;
   private ytApiLoading = false;
   private activeVideoId = '';
+  private activeMp4Url = '';
+  private activeThemeVideoId = '';
+  private desiredMediaSeq = 0;
   private desiredVideoId = '';
   private desiredVideoStart = 0;
 
@@ -202,18 +210,34 @@ export class BigPictureController {
       this.stopBgVideo();
       return;
     }
+    const mode = s.bpBgMediaMode || 'trailer';
+    const wantAudio = Boolean(s.bpBgVideoSound && !s.muted && (s.bpBgVideoVolume ?? 30) > 0);
+    const vol = Math.max(0, Math.min(100, Number(s.bpBgVideoVolume ?? 30)));
+    const mp4El = this.el<HTMLVideoElement>('bp-bg-mp4');
+    if (mp4El && this.activeMp4Url) {
+      const mp4Sound = mode === 'trailer' && wantAudio;
+      mp4El.muted = !mp4Sound;
+      mp4El.volume = mp4Sound ? vol / 100 : 0;
+    }
     if (this.ytPlayer && this.ytReady) {
       try {
-        if (!s.bpBgVideoSound || s.muted || (s.bpBgVideoVolume ?? 30) <= 0) {
-          this.ytPlayer.mute?.();
-        } else {
-          this.ytPlayer.unMute?.();
-          this.ytPlayer.setVolume?.(Math.max(0, Math.min(100, Number(s.bpBgVideoVolume ?? 30))));
-        }
+        const ytSound = mode === 'trailer' && wantAudio;
+        if (!ytSound) this.ytPlayer.mute?.();
+        else { this.ytPlayer.unMute?.(); this.ytPlayer.setVolume?.(vol); }
       } catch {}
-    } else if (this.active && !this.bridge.isPlayingView()) {
+    }
+    if (this.ytThemePlayer && this.ytThemeReady) {
+      try {
+        const themeSound = (mode === 'trailer-theme' || mode === 'theme-only') && wantAudio;
+        if (!themeSound) this.ytThemePlayer.mute?.();
+        else { this.ytThemePlayer.unMute?.(); this.ytThemePlayer.setVolume?.(vol); }
+      } catch {}
+    }
+    if (this.active && !this.bridge.isPlayingView()) {
       const entry = this.visibleEntries[this.focusedIndex];
-      if (entry?.videoId) this.scheduleBgVideo(entry.videoId, entry.videoStartSec || 0);
+      if (entry && (entry.kind === 'local' || entry.kind === 'server')) {
+        this.scheduleBgMedia(entry);
+      }
     }
   }
 
@@ -1073,6 +1097,7 @@ export class BigPictureController {
         seen.add(sg.title.toLowerCase());
         const sysDef = getStationSystem(sg.system, customSysList);
         const pt = this.bridge.getStationPlaytime(sg.id);
+        const saved = mediaBackup.lookup(sg.steamAppId ? `STEAM_${sg.steamAppId}` : '', sg.title);
         list.push({
           kind: 'local',
           id: sg.id,
@@ -1080,9 +1105,13 @@ export class BigPictureController {
           subtitle: `${sysDef?.defaultEmulator || 'External'} · ${sg.steamAppId ? 'Steam' : sysDef?.name || sg.system.toUpperCase()}`,
           badge: sysDef?.shortTag || sg.system.toUpperCase(),
           consoleKey: sg.system,
-          coverUrl: buildStationCoverUrl(sg, customSysList) || undefined,
+          coverUrl: buildStationCoverUrl(sg, customSysList) || saved?.coverUrl || undefined,
           sizeBytes: sg.size || undefined,
           playTimeLabel: pt > 0 ? `${sysDef?.defaultEmulator || 'Station'} · ${formatPlaytime(pt)}` : (sysDef?.defaultEmulator || 'Station'),
+          steamAppId: sg.steamAppId || undefined,
+          mp4Url: saved?.mp4Url || undefined,
+          videoId: saved?.videoId || undefined,
+          themeVideoId: saved?.themeVideoId || undefined,
           action: () => void this.launchExternalWithOverlay(sg),
         });
       }
@@ -1215,6 +1244,7 @@ export class BigPictureController {
         for (const g of stationGames.filter((x) => x.system === this.selectedSystemId)) {
           const pt = this.bridge.getStationPlaytime(g.id);
           const emuLabel = sysDef?.defaultEmulator || 'External';
+          const saved = mediaBackup.lookup(g.steamAppId ? `STEAM_${g.steamAppId}` : '', g.title);
           list.push({
             kind: 'local',
             id: g.id,
@@ -1222,9 +1252,13 @@ export class BigPictureController {
             subtitle: `${emuLabel} · ${g.steamAppId ? 'Steam' : g.path}`,
             badge: sysDef?.shortTag || g.system.toUpperCase(),
             consoleKey: g.system,
-            coverUrl: buildStationCoverUrl(g, customSysList) || undefined,
+            coverUrl: buildStationCoverUrl(g, customSysList) || saved?.coverUrl || undefined,
             sizeBytes: g.size || undefined,
             playTimeLabel: pt > 0 ? `${emuLabel} · ${formatPlaytime(pt)}` : emuLabel,
+            steamAppId: g.steamAppId || undefined,
+            mp4Url: saved?.mp4Url || undefined,
+            videoId: saved?.videoId || undefined,
+            themeVideoId: saved?.themeVideoId || undefined,
             action: () => void this.launchExternalWithOverlay(g),
           });
         }
@@ -1649,7 +1683,7 @@ export class BigPictureController {
       if (titleEl) titleEl.textContent = entry.title;
       if (subEl) subEl.textContent = entry.subtitle;
       if (badgeEl) badgeEl.textContent = entry.badge;
-      if (vidTagEl) vidTagEl.classList.toggle('hidden', !entry.videoId);
+      if (vidTagEl) vidTagEl.classList.toggle('hidden', !(entry.videoId || entry.mp4Url || entry.themeVideoId));
       if (hostBtn) hostBtn.classList.toggle('hidden', !entry.hostAction);
       if (favBtn) {
         favBtn.classList.toggle('hidden', !entry.hash);
@@ -1691,8 +1725,8 @@ export class BigPictureController {
           backdrop.classList.remove('has-art');
         }
       }
-      if (entry.videoId && this.bridge.getSettings().bpBgVideo) {
-        this.scheduleBgVideo(entry.videoId, entry.videoStartSec || 0);
+      if ((entry.kind === 'local' || entry.kind === 'server') && this.bridge.getSettings().bpBgVideo) {
+        this.scheduleBgMedia(entry);
       } else {
         this.stopBgVideo();
       }
@@ -1801,39 +1835,271 @@ export class BigPictureController {
     btn.title = muted ? this.tx().vidUnmute : this.tx().vidMute;
   }
 
-  private scheduleBgVideo(videoId: string, startSec: number): void {
+  private ensureYouTubeApi(cb: () => void): void {
+    if ((window as any).YT?.Player) {
+      cb();
+      return;
+    }
+    const prevCb = (window as any).onYouTubeIframeAPIReady;
+    (window as any).onYouTubeIframeAPIReady = () => {
+      try { prevCb?.(); } catch {}
+      cb();
+    };
+    if (!this.ytApiLoading) {
+      this.ytApiLoading = true;
+      const sc = document.createElement('script');
+      sc.src = 'https://www.youtube.com/iframe_api';
+      sc.async = true;
+      document.head.appendChild(sc);
+    }
+  }
+
+  private scheduleBgMedia(entry: BpEntry): void {
     if (this.bgVideoDebounce !== null) {
       clearTimeout(this.bgVideoDebounce);
       this.bgVideoDebounce = null;
     }
-    if (!videoId || !this.bridge.getSettings().bpBgVideo) {
+    const s = this.bridge.getSettings();
+    if (!s.bpBgVideo) {
       this.stopBgVideo();
       return;
     }
-    if (videoId === this.activeVideoId && this.ytPlayer && this.ytReady) {
-      this.el('bp-video-layer')?.classList.add('playing');
+    const seq = ++this.desiredMediaSeq;
+    const mode = s.bpBgMediaMode || 'trailer';
+    const wantTheme = mode === 'trailer-theme' || mode === 'theme-only';
+
+    // Check existing local media or cached backup
+    const backup = mediaBackup.lookup(entry.hash || (entry.steamAppId ? `STEAM_${entry.steamAppId}` : ''), entry.title);
+    const knownMp4 = entry.mp4Url || backup?.mp4Url || '';
+    const knownVid = entry.videoId || backup?.videoId || '';
+    const knownTheme = entry.themeVideoId || backup?.themeVideoId || '';
+
+    // Fast path: already playing exact same media
+    if (
+      ((mode === 'theme-only' && knownTheme && knownTheme === this.activeThemeVideoId) ||
+        (mode !== 'theme-only' && knownMp4 && knownMp4 === this.activeMp4Url) ||
+        (mode !== 'theme-only' && !knownMp4 && knownVid && knownVid === this.activeVideoId)) &&
+      (!wantTheme || !knownTheme || knownTheme === this.activeThemeVideoId)
+    ) {
+      if (mode !== 'theme-only' && (knownMp4 || knownVid)) {
+        this.el('bp-video-layer')?.classList.add('playing');
+      }
       this.updateVideoMuteChip();
       return;
     }
-    this.desiredVideoId = videoId;
-    this.desiredVideoStart = Math.max(0, startSec | 0);
-    // Soft fade out old video while waiting 650ms debounce
+
+    // Soft fade out old video while waiting 650ms scroll debounce
     this.el('bp-video-layer')?.classList.remove('playing');
-    this.bgVideoDebounce = window.setTimeout(() => {
+    this.bgVideoDebounce = window.setTimeout(async () => {
       this.bgVideoDebounce = null;
-      if (!this.active || this.bridge.isPlayingView() || document.hidden) return;
-      if (!this.bridge.getSettings().bpBgVideo) return;
-      if (this.desiredVideoId === videoId) {
-        this.startBgVideo(videoId, this.desiredVideoStart);
+      if (seq !== this.desiredMediaSeq || !this.active || this.bridge.isPlayingView() || document.hidden) return;
+      const curS = this.bridge.getSettings();
+      if (!curS.bpBgVideo) return;
+
+      let mp4Url = knownMp4;
+      let videoId = knownVid;
+      let themeVideoId = knownTheme;
+      let backdropUrl = backup?.backdropUrl || '';
+
+      const needsAuto =
+        curS.bpAutoFetchMedia !== false &&
+        ((mode !== 'theme-only' && !mp4Url && !videoId) || (wantTheme && !themeVideoId));
+
+      if (needsAuto) {
+        const srv = (curS.serverUrl || '').trim() || 'https://mrtcade.online';
+        const resolved = await mediaBackup.resolveAutoMedia(srv, {
+          hash: entry.hash || (entry.steamAppId ? `STEAM_${entry.steamAppId}` : ''),
+          title: entry.title,
+          system: entry.steamAppId ? 'steam' : entry.consoleKey,
+          steamAppId: entry.steamAppId,
+          wantTheme,
+        });
+        if (seq !== this.desiredMediaSeq || !this.active || this.bridge.isPlayingView() || document.hidden) return;
+        if (resolved) {
+          mp4Url = mp4Url || resolved.mp4Url || '';
+          videoId = videoId || resolved.videoId || '';
+          themeVideoId = themeVideoId || resolved.themeVideoId || '';
+          backdropUrl = backdropUrl || resolved.backdropUrl || '';
+          if (mp4Url) entry.mp4Url = mp4Url;
+          if (videoId) entry.videoId = videoId;
+          if (themeVideoId) entry.themeVideoId = themeVideoId;
+        }
       }
+
+      if (backdropUrl && !entry.coverUrl) {
+        const bd = this.el('bp-backdrop');
+        if (bd) {
+          bd.style.backgroundImage = `url("${backdropUrl.replace(/"/g, '\\"')}")`;
+          bd.classList.add('has-art');
+        }
+      }
+
+      const vidTagEl = this.el('bp-hero-vidtag');
+      if (vidTagEl) vidTagEl.classList.toggle('hidden', !(mp4Url || videoId || themeVideoId));
+
+      if (!mp4Url && !videoId && !themeVideoId) {
+        this.stopBgVideo();
+        return;
+      }
+
+      const curMode = curS.bpBgMediaMode || 'trailer';
+      const wantSound = Boolean(curS.bpBgVideoSound && !curS.muted && (curS.bpBgVideoVolume ?? 30) > 0);
+      const vol = Math.max(0, Math.min(100, Number(curS.bpBgVideoVolume ?? 30)));
+
+      // 1. Visual trailer layer (native Steam MP4/WebM preferred, fallback to YouTube)
+      if (curMode !== 'theme-only') {
+        const trailerSound = curMode === 'trailer' && wantSound;
+        if (mp4Url) {
+          this.pauseYtTrailer();
+          this.startBgMp4(mp4Url, trailerSound, vol);
+        } else if (videoId) {
+          this.stopBgMp4();
+          this.startBgVideo(videoId, entry.videoStartSec || 0, trailerSound, vol);
+        } else {
+          this.stopBgMp4();
+          this.pauseYtTrailer();
+          this.el('bp-video-layer')?.classList.remove('playing');
+        }
+      } else {
+        this.stopBgMp4();
+        this.pauseYtTrailer();
+        this.el('bp-video-layer')?.classList.remove('playing');
+      }
+
+      // 2. Theme Song OST layer (for trailer-theme and theme-only modes)
+      if ((curMode === 'trailer-theme' || curMode === 'theme-only') && themeVideoId && wantSound) {
+        this.startBgThemeAudio(themeVideoId, vol);
+      } else {
+        this.stopBgThemeAudio();
+      }
+      this.updateVideoMuteChip();
     }, 650);
   }
 
-  private startBgVideo(videoId: string, startSec: number): void {
+  private startBgMp4(url: string, wantSound: boolean, vol: number): void {
+    const el = this.el<HTMLVideoElement>('bp-bg-mp4');
+    if (!el) return;
+    this.activeMp4Url = url;
+    this.activeVideoId = '';
+    el.classList.remove('hidden');
+    if (el.src !== url) el.src = url;
+    el.loop = true;
+    el.muted = !wantSound;
+    el.volume = wantSound ? vol / 100 : 0;
+    const onPlay = () => {
+      if (this.activeMp4Url === url && this.active && !this.bridge.isPlayingView()) {
+        this.el('bp-video-layer')?.classList.add('playing');
+      }
+    };
+    el.onplaying = onPlay;
+    el.play().then(onPlay).catch(() => {
+      // Autoplay with sound blocked -> retry muted cleanly
+      el.muted = true;
+      el.play().then(onPlay).catch(() => {});
+    });
+  }
+
+  private stopBgMp4(): void {
+    const el = this.el<HTMLVideoElement>('bp-bg-mp4');
+    this.activeMp4Url = '';
+    if (!el) return;
+    try {
+      el.pause();
+      el.removeAttribute('src');
+      el.load();
+    } catch {}
+    el.classList.add('hidden');
+  }
+
+  private pauseYtTrailer(): void {
+    this.activeVideoId = '';
+    if (this.ytPlayer && this.ytReady) {
+      try {
+        this.ytPlayer.mute?.();
+        this.ytPlayer.pauseVideo?.();
+      } catch {}
+    }
+  }
+
+  private startBgThemeAudio(themeVideoId: string, vol: number): void {
+    if (this.activeThemeVideoId === themeVideoId && this.ytThemePlayer && this.ytThemeReady) {
+      try {
+        this.ytThemePlayer.unMute?.();
+        this.ytThemePlayer.setVolume?.(vol);
+        this.ytThemePlayer.playVideo?.();
+      } catch {}
+      return;
+    }
+    this.activeThemeVideoId = themeVideoId;
+    this.ensureYouTubeApi(() => {
+      if (!this.active || this.bridge.isPlayingView() || this.activeThemeVideoId !== themeVideoId) return;
+      const YT = (window as any).YT;
+      if (!YT?.Player) return;
+      if (this.ytThemePlayer && this.ytThemeReady) {
+        try {
+          this.ytThemePlayer.loadVideoById({ videoId: themeVideoId, startSeconds: 0 });
+          this.ytThemePlayer.unMute?.();
+          this.ytThemePlayer.setVolume?.(vol);
+        } catch {}
+        return;
+      }
+      const mount = this.el('bp-yt-theme-mount');
+      if (!mount) return;
+      mount.innerHTML = '';
+      const host = document.createElement('div');
+      host.id = 'bp-yt-theme-host';
+      mount.appendChild(host);
+      this.ytThemeReady = false;
+      try {
+        this.ytThemePlayer = new YT.Player(host, {
+          videoId: themeVideoId,
+          playerVars: {
+            autoplay: 1,
+            controls: 0,
+            disablekb: 1,
+            fs: 0,
+            playsinline: 1,
+            loop: 1,
+            playlist: themeVideoId,
+          },
+          events: {
+            onReady: (ev: any) => {
+              this.ytThemeReady = true;
+              if (!this.active || this.bridge.isPlayingView() || this.activeThemeVideoId !== themeVideoId) {
+                try { ev.target.stopVideo?.(); ev.target.mute?.(); } catch {}
+                return;
+              }
+              try {
+                ev.target.unMute?.();
+                ev.target.setVolume?.(vol);
+                ev.target.playVideo?.();
+              } catch {}
+            },
+            onStateChange: (ev: any) => {
+              if (ev.data === 0 && this.active && !this.bridge.isPlayingView() && this.activeThemeVideoId === themeVideoId) {
+                try { ev.target.seekTo?.(0, true); ev.target.playVideo?.(); } catch {}
+              }
+            },
+          },
+        });
+      } catch {}
+    });
+  }
+
+  private stopBgThemeAudio(): void {
+    this.activeThemeVideoId = '';
+    if (this.ytThemePlayer && this.ytThemeReady) {
+      try {
+        this.ytThemePlayer.mute?.();
+        this.ytThemePlayer.pauseVideo?.();
+      } catch {}
+    }
+  }
+
+  private startBgVideo(videoId: string, startSec: number, wantSound = true, targetVol = 30): void {
     this.activeVideoId = videoId;
-    const s = this.bridge.getSettings();
-    const wantSound = Boolean(s.bpBgVideoSound && !s.muted && (s.bpBgVideoVolume ?? 30) > 0);
-    const targetVol = Math.max(0, Math.min(100, Number(s.bpBgVideoVolume ?? 30)));
+    this.desiredVideoId = videoId;
+    this.desiredVideoStart = startSec;
     this.updateVideoMuteChip();
 
     const applyPlayerVolume = (player: any) => {
@@ -1847,7 +2113,7 @@ export class BigPictureController {
       } catch {}
     };
 
-    const bootWithYt = () => {
+    this.ensureYouTubeApi(() => {
       if (!this.active || this.bridge.isPlayingView() || this.activeVideoId !== videoId) return;
       const YT = (window as any).YT;
       if (!YT?.Player) return;
@@ -1894,7 +2160,6 @@ export class BigPictureController {
               this.el('bp-video-layer')?.classList.add('playing');
             },
             onStateChange: (ev: any) => {
-              // Loop cleanly if ended (state === 0)
               if (ev.data === 0 && this.active && !this.bridge.isPlayingView() && this.activeVideoId === videoId) {
                 try { ev.target.seekTo?.(startSec, true); ev.target.playVideo?.(); } catch {}
               }
@@ -1902,41 +2167,21 @@ export class BigPictureController {
           },
         });
       } catch {}
-    };
-
-    if ((window as any).YT?.Player) {
-      bootWithYt();
-      return;
-    }
-    const prevCb = (window as any).onYouTubeIframeAPIReady;
-    (window as any).onYouTubeIframeAPIReady = () => {
-      try { prevCb?.(); } catch {}
-      bootWithYt();
-    };
-    if (!this.ytApiLoading) {
-      this.ytApiLoading = true;
-      const sc = document.createElement('script');
-      sc.src = 'https://www.youtube.com/iframe_api';
-      sc.async = true;
-      document.head.appendChild(sc);
-    }
+    });
   }
 
   private stopBgVideo(): void {
+    this.desiredMediaSeq++;
     if (this.bgVideoDebounce !== null) {
       clearTimeout(this.bgVideoDebounce);
       this.bgVideoDebounce = null;
     }
-    this.activeVideoId = '';
     this.desiredVideoId = '';
+    this.stopBgMp4();
+    this.pauseYtTrailer();
+    this.stopBgThemeAudio();
     this.el('bp-video-layer')?.classList.remove('playing');
     this.updateVideoMuteChip();
-    if (this.ytPlayer && this.ytReady) {
-      try {
-        this.ytPlayer.mute?.();
-        this.ytPlayer.pauseVideo?.();
-      } catch {}
-    }
   }
 
   private showOvToast(msg: string): void {

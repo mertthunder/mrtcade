@@ -9,9 +9,13 @@ export interface SavedGameMedia {
   title: string;
   fileName?: string;
   coverUrl?: string;
+  backdropUrl?: string;
+  mp4Url?: string;
   videoId?: string;
+  themeVideoId?: string;
   videoStartSec?: number;
   description?: string;
+  autoResolvedAt?: number;
   updatedAt: number;
 }
 
@@ -129,21 +133,29 @@ class MediaBackupStore {
       title?: string;
       fileName?: string;
       coverUrl?: string;
+      backdropUrl?: string;
+      mp4Url?: string;
       videoId?: string;
+      themeVideoId?: string;
       videoStartSec?: number;
       description?: string;
+      autoResolvedAt?: number;
     }
   ): void {
-    const hasUseful = Boolean(meta.videoId || meta.coverUrl || meta.description);
+    const hasUseful = Boolean(meta.videoId || meta.mp4Url || meta.themeVideoId || meta.coverUrl || meta.backdropUrl || meta.description);
     if (!hasUseful) return;
 
     const entry: SavedGameMedia = {
       title: String(meta.title || meta.fileName || '').trim(),
       fileName: meta.fileName || undefined,
       coverUrl: meta.coverUrl || undefined,
+      backdropUrl: meta.backdropUrl || undefined,
+      mp4Url: meta.mp4Url || undefined,
       videoId: meta.videoId || undefined,
+      themeVideoId: meta.themeVideoId || undefined,
       videoStartSec: Number(meta.videoStartSec || 0) || 0,
       description: meta.description || undefined,
+      autoResolvedAt: meta.autoResolvedAt || undefined,
       updatedAt: Date.now(),
     };
 
@@ -207,6 +219,76 @@ class MediaBackupStore {
     const nk = normKey(nameOrTitle || '');
     if (nk && this.data.byTitle[nk]) return this.data.byTitle[nk];
     return null;
+  }
+
+  private autoInFlight = new Map<string, Promise<SavedGameMedia | null>>();
+
+  /**
+   * Automatically resolves official Steam MP4/WebM trailers, retro gameplay trailers,
+   * and game Theme Song OSTs via the cached server endpoint and persists them to media-cache.json.
+   */
+  public async resolveAutoMedia(
+    serverBaseUrl: string,
+    opts: {
+      hash?: string;
+      title: string;
+      system?: string;
+      steamAppId?: string;
+      wantTheme?: boolean;
+    }
+  ): Promise<SavedGameMedia | null> {
+    const title = String(opts.title || '').trim();
+    const steamAppId = String(opts.steamAppId || '').replace(/[^0-9]/g, '');
+    if (!title && !steamAppId) return null;
+
+    const existing = this.lookup(opts.hash, title);
+    const hasVisual = Boolean(existing?.mp4Url || existing?.videoId);
+    const hasTheme = Boolean(existing?.themeVideoId);
+    const recentlyChecked = Boolean(existing?.autoResolvedAt && Date.now() - existing.autoResolvedAt < 7 * 24 * 60 * 60 * 1000);
+    if (existing && (hasVisual || recentlyChecked) && (!opts.wantTheme || hasTheme || recentlyChecked)) {
+      return existing;
+    }
+
+    const inflightKey = steamAppId ? `steam:${steamAppId}` : `${(opts.system || 'any').toLowerCase()}:${normKey(title)}`;
+    if (this.autoInFlight.has(inflightKey)) {
+      return this.autoInFlight.get(inflightKey)!;
+    }
+
+    const base = (serverBaseUrl || 'https://mrtcade.online').replace(/\/+$/, '');
+    const work = (async (): Promise<SavedGameMedia | null> => {
+      try {
+        const qs = new URLSearchParams();
+        if (title) qs.set('title', title);
+        if (opts.system) qs.set('system', opts.system);
+        if (steamAppId) qs.set('steamAppId', steamAppId);
+        qs.set('theme', opts.wantTheme === false ? '0' : '1');
+        const res = await fetch(`${base}/api/media/auto?${qs.toString()}`);
+        if (!res.ok) return existing;
+        const data = await res.json();
+        if (!data?.ok) return existing;
+        const merged: SavedGameMedia = {
+          ...(existing || { title, updatedAt: Date.now() }),
+          title: existing?.title || title,
+          mp4Url: data.mp4Url || existing?.mp4Url || undefined,
+          videoId: existing?.videoId || data.trailerVideoId || undefined,
+          themeVideoId: data.themeVideoId || existing?.themeVideoId || undefined,
+          backdropUrl: data.backdropUrl || existing?.backdropUrl || undefined,
+          autoResolvedAt: Date.now(),
+          updatedAt: Date.now(),
+        };
+        this.record(opts.hash || (steamAppId ? `STEAM_${steamAppId}` : ''), merged);
+        return merged;
+      } catch {
+        return existing;
+      }
+    })();
+
+    this.autoInFlight.set(inflightKey, work);
+    try {
+      return await work;
+    } finally {
+      this.autoInFlight.delete(inflightKey);
+    }
   }
 }
 
