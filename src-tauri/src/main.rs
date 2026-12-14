@@ -548,6 +548,271 @@ fn collect_steam_games_rs(out: &mut Vec<serde_json::Value>) {
     }
 }
 
+#[cfg(windows)]
+#[repr(C)]
+struct XInputGamepadRaw {
+    w_buttons: u16,
+    b_left_trigger: u8,
+    b_right_trigger: u8,
+    s_thumb_lx: i16,
+    s_thumb_ly: i16,
+    s_thumb_rx: i16,
+    s_thumb_ry: i16,
+}
+
+#[cfg(windows)]
+#[repr(C)]
+struct XInputStateRaw {
+    dw_packet_number: u32,
+    gamepad: XInputGamepadRaw,
+}
+
+#[cfg(windows)]
+#[repr(C)]
+struct JoyInfoExRaw {
+    dw_size: u32,
+    dw_flags: u32,
+    dw_xpos: u32,
+    dw_ypos: u32,
+    dw_zpos: u32,
+    dw_rpos: u32,
+    dw_upos: u32,
+    dw_vpos: u32,
+    dw_buttons: u32,
+    dw_button_number: u32,
+    dw_pov: u32,
+    dw_reserved1: u32,
+    dw_reserved2: u32,
+}
+
+#[cfg(windows)]
+#[repr(C)]
+struct JoyCapsWRaw {
+    w_mid: u16,
+    w_pid: u16,
+    sz_pname: [u16; 32],
+    w_xmin: u32,
+    w_xmax: u32,
+    w_ymin: u32,
+    w_ymax: u32,
+    w_zmin: u32,
+    w_zmax: u32,
+    w_num_buttons: u32,
+    w_period_min: u32,
+    w_period_max: u32,
+    w_rmin: u32,
+    w_rmax: u32,
+    w_umin: u32,
+    w_umax: u32,
+    w_vmin: u32,
+    w_vmax: u32,
+    w_caps: u32,
+    w_max_axes: u32,
+    w_num_axes: u32,
+    w_max_buttons: u32,
+    sz_reg_key: [u16; 32],
+    sz_oem_vxd: [u16; 260],
+}
+
+#[cfg(windows)]
+#[link(name = "winmm")]
+extern "system" {
+    fn joyGetPosEx(u_joy_id: u32, pji: *mut JoyInfoExRaw) -> u32;
+    fn joyGetDevCapsW(u_joy_id: usize, pjc: *mut JoyCapsWRaw, cbjc: u32) -> u32;
+}
+
+#[cfg(windows)]
+#[link(name = "xinput1_4")]
+extern "system" {
+    fn XInputGetState(dw_user_index: u32, p_state: *mut XInputStateRaw) -> u32;
+}
+
+fn norm_u16_axis(val: u32, min: u32, max: u32) -> f32 {
+    let span = if max > min { (max - min) as f32 } else { 65535.0 };
+    let v = ((val as f32 - min as f32) / span) * 2.0 - 1.0;
+    v.clamp(-1.0, 1.0)
+}
+
+fn decode_pov_deg(pov: u32) -> (bool, bool, bool, bool) {
+    if pov >= 65535 || pov > 36000 {
+        return (false, false, false, false);
+    }
+    let up = pov <= 4500 || pov >= 31500;
+    let right = (4500..=13500).contains(&pov);
+    let down = (13500..=22500).contains(&pov);
+    let left = (22500..=31500).contains(&pov);
+    (up, down, left, right)
+}
+
+#[tauri::command]
+fn poll_native_gamepads() -> serde_json::Value {
+    #[cfg(windows)]
+    {
+        let mut pads: Vec<serde_json::Value> = Vec::new();
+        let mut xinput_count = 0usize;
+
+        // 1. XInput (Xbox Bluetooth/USB & virtual XInput adapters)
+        for slot in 0u32..4 {
+            let mut st = XInputStateRaw {
+                dw_packet_number: 0,
+                gamepad: XInputGamepadRaw {
+                    w_buttons: 0,
+                    b_left_trigger: 0,
+                    b_right_trigger: 0,
+                    s_thumb_lx: 0,
+                    s_thumb_ly: 0,
+                    s_thumb_rx: 0,
+                    s_thumb_ry: 0,
+                },
+            };
+            let rc = unsafe { XInputGetState(slot, &mut st) };
+            if rc == 0 {
+                xinput_count += 1;
+                let wb = st.gamepad.w_buttons;
+                let b = |mask: u16| -> f32 { if (wb & mask) != 0 { 1.0 } else { 0.0 } };
+                let lt = (st.gamepad.b_left_trigger as f32) / 255.0;
+                let rt = (st.gamepad.b_right_trigger as f32) / 255.0;
+                let buttons = vec![
+                    b(0x1000), // 0: A
+                    b(0x2000), // 1: B
+                    b(0x4000), // 2: X
+                    b(0x8000), // 3: Y
+                    b(0x0100), // 4: LB
+                    b(0x0200), // 5: RB
+                    lt,        // 6: LT
+                    rt,        // 7: RT
+                    b(0x0020), // 8: Back
+                    b(0x0010), // 9: Start
+                    b(0x0040), // 10: L3
+                    b(0x0080), // 11: R3
+                    b(0x0001), // 12: Up
+                    b(0x0002), // 13: Down
+                    b(0x0004), // 14: Left
+                    b(0x0008), // 15: Right
+                    0.0,       // 16: Guide
+                ];
+                let axes = vec![
+                    (st.gamepad.s_thumb_lx as f32 / 32768.0).clamp(-1.0, 1.0),
+                    (-st.gamepad.s_thumb_ly as f32 / 32768.0).clamp(-1.0, 1.0),
+                    (st.gamepad.s_thumb_rx as f32 / 32768.0).clamp(-1.0, 1.0),
+                    (-st.gamepad.s_thumb_ry as f32 / 32768.0).clamp(-1.0, 1.0),
+                ];
+                pads.push(serde_json::json!({
+                    "index": pads.len(),
+                    "id": format!("XInput Controller #{} (Native Bluetooth/USB)", slot + 1),
+                    "buttons": buttons,
+                    "axes": axes
+                }));
+            }
+        }
+
+        // 2. WinMM HID / DirectInput Joysticks (PS5 DualSense BT, PS4 DualShock 4 BT, 8BitDo, Switch Pro, Generic BT)
+        for joy_id in 0u32..16 {
+            let mut info = JoyInfoExRaw {
+                dw_size: std::mem::size_of::<JoyInfoExRaw>() as u32,
+                dw_flags: 0x0000_00FF, // JOY_RETURNALL
+                dw_xpos: 32767,
+                dw_ypos: 32767,
+                dw_zpos: 32767,
+                dw_rpos: 32767,
+                dw_upos: 0,
+                dw_vpos: 0,
+                dw_buttons: 0,
+                dw_button_number: 0,
+                dw_pov: 65535,
+                dw_reserved1: 0,
+                dw_reserved2: 0,
+            };
+            let rc = unsafe { joyGetPosEx(joy_id, &mut info) };
+            if rc != 0 {
+                continue;
+            }
+            let mut caps: JoyCapsWRaw = unsafe { std::mem::zeroed() };
+            let caps_ok = unsafe {
+                joyGetDevCapsW(joy_id as usize, &mut caps, std::mem::size_of::<JoyCapsWRaw>() as u32)
+            } == 0;
+            let vid = if caps_ok { caps.w_mid } else { 0 };
+            let pid = if caps_ok { caps.w_pid } else { 0 };
+            // Avoid duplicating Microsoft XInput controllers already captured above
+            if xinput_count > 0 && vid == 0x045E {
+                continue;
+            }
+            let raw_name = if caps_ok {
+                let end = caps.sz_pname.iter().position(|&c| c == 0).unwrap_or(caps.sz_pname.len());
+                String::from_utf16_lossy(&caps.sz_pname[..end]).trim().to_string()
+            } else {
+                String::new()
+            };
+            let is_sony = vid == 0x054C || raw_name.to_lowercase().contains("dualsense") || raw_name.to_lowercase().contains("wireless controller");
+            let label = if vid == 0x054C && (pid == 0x0CE6 || pid == 0x0DF2) {
+                "DualSense Wireless Controller (Bluetooth HID)".to_string()
+            } else if vid == 0x054C && (pid == 0x05C4 || pid == 0x09CC) {
+                "DualShock 4 Wireless Controller (Bluetooth HID)".to_string()
+            } else if !raw_name.is_empty() && raw_name != "Microsoft PC-joystick driver" {
+                format!("{raw_name} (Bluetooth/HID)")
+            } else if is_sony {
+                "PlayStation Wireless Controller (Bluetooth HID)".to_string()
+            } else {
+                format!("Bluetooth HID Controller #{}", joy_id + 1)
+            };
+
+            let bit = |idx: u32| -> f32 { if (info.dw_buttons & (1u32 << idx)) != 0 { 1.0 } else { 0.0 } };
+            let (up, down, left, right) = decode_pov_deg(info.dw_pov);
+            let bf = |v: bool| -> f32 { if v { 1.0 } else { 0.0 } };
+
+            let lx = norm_u16_axis(info.dw_xpos, if caps_ok { caps.w_xmin } else { 0 }, if caps_ok { caps.w_xmax } else { 65535 });
+            let ly = norm_u16_axis(info.dw_ypos, if caps_ok { caps.w_ymin } else { 0 }, if caps_ok { caps.w_ymax } else { 65535 });
+            let rx = norm_u16_axis(info.dw_zpos, if caps_ok { caps.w_zmin } else { 0 }, if caps_ok { caps.w_zmax } else { 65535 });
+            let ry = norm_u16_axis(info.dw_rpos, if caps_ok { caps.w_rmin } else { 0 }, if caps_ok { caps.w_rmax } else { 65535 });
+
+            let buttons = if is_sony {
+                let l2_val = ((info.dw_upos as f32) / 65535.0).clamp(0.0, 1.0).max(bit(6));
+                let r2_val = ((info.dw_vpos as f32) / 65535.0).clamp(0.0, 1.0).max(bit(7));
+                vec![
+                    bit(1), // 0: Cross (A)
+                    bit(2), // 1: Circle (B)
+                    bit(0), // 2: Square (X)
+                    bit(3), // 3: Triangle (Y)
+                    bit(4), // 4: L1
+                    bit(5), // 5: R1
+                    l2_val, // 6: L2
+                    r2_val, // 7: R2
+                    bit(8), // 8: Create/Share
+                    bit(9), // 9: Options
+                    bit(10), // 10: L3
+                    bit(11), // 11: R3
+                    bf(up),
+                    bf(down),
+                    bf(left),
+                    bf(right),
+                    bit(12).max(bit(13)), // 16: PS / Touchpad
+                ]
+            } else {
+                vec![
+                    bit(0), bit(1), bit(2), bit(3),
+                    bit(4), bit(5), bit(6), bit(7),
+                    bit(8), bit(9), bit(10), bit(11),
+                    bf(up), bf(down), bf(left), bf(right),
+                    bit(12),
+                ]
+            };
+
+            pads.push(serde_json::json!({
+                "index": pads.len(),
+                "id": label,
+                "buttons": buttons,
+                "axes": [lx, ly, rx, ry]
+            }));
+        }
+
+        serde_json::json!({ "ok": true, "pads": pads })
+    }
+    #[cfg(not(windows))]
+    {
+        serde_json::json!({ "ok": true, "pads": [] })
+    }
+}
+
 #[tauri::command]
 fn get_runtime_info() -> serde_json::Value {
     serde_json::json!({
@@ -914,6 +1179,7 @@ fn main() {
         .manage(station_state)
         .invoke_handler(tauri::generate_handler![
             get_runtime_info,
+            poll_native_gamepads,
             load_prefs,
             save_prefs,
             set_fullscreen,

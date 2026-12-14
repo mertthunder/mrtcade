@@ -1,6 +1,5 @@
 import { RETRO_BUTTON } from '../types';
-import { nativeGetGamepads } from '../cores/ps1-libretro-core';
-import { normalizeGamepad } from './gamepad-normalizer';
+import { getPhysicalGamepads, startNativeGamepadBridge } from './native-gamepad-bridge';
 import type { AppLang } from '../i18n';
 
 export type BindingMap = Record<string, number>;
@@ -634,10 +633,10 @@ export class InputManager {
   // ---------- Kol ----------
 
   public getConnectedPads(): PadInfo[] {
+    startNativeGamepadBridge();
     const list: PadInfo[] = [];
     try {
-      for (const pad of nativeGetGamepads()) {
-        if (!pad || !pad.connected || pad.id.includes('RetroP2P Virtual')) continue;
+      for (const pad of getPhysicalGamepads()) {
         list.push({ index: pad.index, id: pad.id });
       }
     } catch {}
@@ -645,12 +644,12 @@ export class InputManager {
   }
 
   private activePads(): Gamepad[] {
+    startNativeGamepadBridge();
     const pads: Gamepad[] = [];
     try {
-      for (const pad of nativeGetGamepads()) {
-        if (!pad || !pad.connected || pad.id.includes('RetroP2P Virtual')) continue;
+      for (const pad of getPhysicalGamepads()) {
         if (this.padIndex >= 0 && pad.index !== this.padIndex) continue;
-        pads.push(normalizeGamepad(pad));
+        pads.push(pad);
       }
     } catch {}
     return pads;
@@ -738,8 +737,7 @@ export class InputManager {
   public triggerRumble(durationMs = 120, strongMagnitude = 0.45, weakMagnitude = 0.65): boolean {
     let pulsed = false;
     try {
-      for (const pad of nativeGetGamepads()) {
-        if (!pad || !pad.connected || pad.id.includes('RetroP2P Virtual')) continue;
+      for (const pad of getPhysicalGamepads()) {
         if (this.padIndex >= 0 && pad.index !== this.padIndex) continue;
         const act = (pad as any).vibrationActuator;
         if (act && typeof act.playEffect === 'function') {

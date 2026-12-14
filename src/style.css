@@ -5659,18 +5659,19 @@ body.bp-playing.bp-room-drawer .shell.view-play > .side {
   overflow: hidden;
   pointer-events: none;
   opacity: 0;
-  transition: opacity 0.85s ease;
+  transition: opacity 0.16s ease;
 }
 .bp-video-layer.playing {
   opacity: 1;
+  transition: opacity 0.7s ease;
 }
 .bp-yt-mount {
   position: absolute;
-  inset: -6%;
-  width: 112%;
-  height: 112%;
+  inset: -8%;
+  width: 116%;
+  height: 116%;
   filter: blur(var(--bp-vid-blur, 8px)) brightness(0.46) saturate(1.16);
-  transform: scale(1.12);
+  transform: scale(1.18);
   pointer-events: none;
 }
 .bp-yt-mount iframe {
@@ -8421,12 +8422,13 @@ button.bp-prof:focus-visible {
 }
 .bp-yt-theme-mount {
   position: fixed;
-  left: -9999px;
-  top: -9999px;
-  width: 2px;
-  height: 2px;
-  opacity: 0;
+  right: 0;
+  bottom: 0;
+  width: 240px;
+  height: 140px;
+  opacity: 0.001;
   pointer-events: none;
+  z-index: 0;
   overflow: hidden;
 }
 

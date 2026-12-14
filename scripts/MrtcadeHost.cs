@@ -754,6 +754,11 @@ namespace MrtcadeHost
                             _closeRequested = false;
                             WriteResponse(stream, "200 OK", "application/json; charset=utf-8", Encoding.UTF8.GetBytes(BuildSystemBatteryJson()));
                         }
+                        else if (path == "/api/native-gamepads")
+                        {
+                            _closeRequested = false;
+                            WriteResponse(stream, "200 OK", "application/json; charset=utf-8", Encoding.UTF8.GetBytes(BuildNativeGamepadsJson()));
+                        }
                         else if (path == "/api/window-fullscreen")
                         {
                             _closeRequested = false;
@@ -1570,6 +1575,195 @@ namespace MrtcadeHost
 
         [DllImport("xinput1_4.dll", EntryPoint = "XInputGetBatteryInformation")]
         private static extern uint XInputGetBatteryInformation14(uint dwUserIndex, byte devType, out XInputBatteryInfo pBatteryInformation);
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct XInputGamepadNative
+        {
+            public ushort wButtons;
+            public byte bLeftTrigger;
+            public byte bRightTrigger;
+            public short sThumbLX;
+            public short sThumbLY;
+            public short sThumbRX;
+            public short sThumbRY;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct XInputStateNative
+        {
+            public uint dwPacketNumber;
+            public XInputGamepadNative Gamepad;
+        }
+
+        [DllImport("xinput1_4.dll", EntryPoint = "XInputGetState")]
+        private static extern uint XInputGetState14(uint dwUserIndex, out XInputStateNative pState);
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct JoyInfoExNative
+        {
+            public uint dwSize;
+            public uint dwFlags;
+            public uint dwXpos;
+            public uint dwYpos;
+            public uint dwZpos;
+            public uint dwRpos;
+            public uint dwUpos;
+            public uint dwVpos;
+            public uint dwButtons;
+            public uint dwButtonNumber;
+            public uint dwPOV;
+            public uint dwReserved1;
+            public uint dwReserved2;
+        }
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct JoyCapsWNative
+        {
+            public ushort wMid;
+            public ushort wPid;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+            public string szPname;
+            public uint wXmin, wXmax, wYmin, wYmax, wZmin, wZmax;
+            public uint wNumButtons, wPeriodMin, wPeriodMax;
+            public uint wRmin, wRmax, wUmin, wUmax, wVmin, wVmax;
+            public uint wCaps, wMaxAxes, wNumAxes, wMaxButtons;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+            public string szRegKey;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
+            public string szOEMVxD;
+        }
+
+        [DllImport("winmm.dll", EntryPoint = "joyGetPosEx")]
+        private static extern uint JoyGetPosExNative(uint uJoyID, ref JoyInfoExNative pji);
+
+        [DllImport("winmm.dll", EntryPoint = "joyGetDevCapsW", CharSet = CharSet.Unicode)]
+        private static extern uint JoyGetDevCapsWNative(uint uJoyID, out JoyCapsWNative pjc, uint cbjc);
+
+        private static double NormJoyAxis(uint val, uint min, uint max)
+        {
+            double span = max > min ? (double)(max - min) : 65535.0;
+            double v = (((double)val - (double)min) / span) * 2.0 - 1.0;
+            if (v < -1.0) return -1.0;
+            if (v > 1.0) return 1.0;
+            return v;
+        }
+
+        private static string BuildNativeGamepadsJson()
+        {
+            StringBuilder sb = new StringBuilder();
+            sb.Append("{\"ok\":true,\"pads\":[");
+            int padCount = 0;
+            int xinputCount = 0;
+            System.Globalization.CultureInfo inv = System.Globalization.CultureInfo.InvariantCulture;
+
+            try
+            {
+                for (uint i = 0; i < 4; i++)
+                {
+                    XInputStateNative st;
+                    if (XInputGetState14(i, out st) == 0)
+                    {
+                        xinputCount++;
+                        ushort wb = st.Gamepad.wButtons;
+                        double lt = st.Gamepad.bLeftTrigger / 255.0;
+                        double rt = st.Gamepad.bRightTrigger / 255.0;
+                        double[] btns = new double[]
+                        {
+                            (wb & 0x1000) != 0 ? 1 : 0, (wb & 0x2000) != 0 ? 1 : 0, (wb & 0x4000) != 0 ? 1 : 0, (wb & 0x8000) != 0 ? 1 : 0,
+                            (wb & 0x0100) != 0 ? 1 : 0, (wb & 0x0200) != 0 ? 1 : 0, lt, rt,
+                            (wb & 0x0020) != 0 ? 1 : 0, (wb & 0x0010) != 0 ? 1 : 0, (wb & 0x0040) != 0 ? 1 : 0, (wb & 0x0080) != 0 ? 1 : 0,
+                            (wb & 0x0001) != 0 ? 1 : 0, (wb & 0x0002) != 0 ? 1 : 0, (wb & 0x0004) != 0 ? 1 : 0, (wb & 0x0008) != 0 ? 1 : 0,
+                            0
+                        };
+                        double lx = Math.Max(-1.0, Math.Min(1.0, st.Gamepad.sThumbLX / 32768.0));
+                        double ly = Math.Max(-1.0, Math.Min(1.0, -st.Gamepad.sThumbLY / 32768.0));
+                        double rx = Math.Max(-1.0, Math.Min(1.0, st.Gamepad.sThumbRX / 32768.0));
+                        double ry = Math.Max(-1.0, Math.Min(1.0, -st.Gamepad.sThumbRY / 32768.0));
+                        if (padCount > 0) sb.Append(',');
+                        sb.Append("{\"index\":").Append(padCount).Append(",\"id\":\"XInput Controller #").Append(i + 1).Append(" (Native Bluetooth/USB)\",\"buttons\":[");
+                        for (int b = 0; b < btns.Length; b++) { if (b > 0) sb.Append(','); sb.Append(btns[b].ToString("0.###", inv)); }
+                        sb.Append("],\"axes\":[").Append(lx.ToString("0.###", inv)).Append(',').Append(ly.ToString("0.###", inv)).Append(',').Append(rx.ToString("0.###", inv)).Append(',').Append(ry.ToString("0.###", inv)).Append("]}");
+                        padCount++;
+                    }
+                }
+            }
+            catch { }
+
+            try
+            {
+                for (uint j = 0; j < 16; j++)
+                {
+                    JoyInfoExNative info = new JoyInfoExNative();
+                    info.dwSize = (uint)Marshal.SizeOf(typeof(JoyInfoExNative));
+                    info.dwFlags = 0x000000FF;
+                    if (JoyGetPosExNative(j, ref info) != 0) continue;
+
+                    JoyCapsWNative caps;
+                    bool capsOk = JoyGetDevCapsWNative(j, out caps, (uint)Marshal.SizeOf(typeof(JoyCapsWNative))) == 0;
+                    ushort vid = capsOk ? caps.wMid : (ushort)0;
+                    ushort pid = capsOk ? caps.wPid : (ushort)0;
+                    if (xinputCount > 0 && vid == 0x045E) continue;
+
+                    string pname = capsOk && !string.IsNullOrEmpty(caps.szPname) ? caps.szPname.Trim() : "";
+                    bool isSony = vid == 0x054C || pname.ToLowerInvariant().IndexOf("dualsense") >= 0 || pname.ToLowerInvariant().IndexOf("wireless controller") >= 0;
+                    string label = (vid == 0x054C && (pid == 0x0CE6 || pid == 0x0DF2))
+                        ? "DualSense Wireless Controller (Bluetooth HID)"
+                        : (vid == 0x054C && (pid == 0x05C4 || pid == 0x09CC))
+                            ? "DualShock 4 Wireless Controller (Bluetooth HID)"
+                            : (!string.IsNullOrEmpty(pname) && pname != "Microsoft PC-joystick driver")
+                                ? pname + " (Bluetooth/HID)"
+                                : isSony ? "PlayStation Wireless Controller (Bluetooth HID)" : "Bluetooth HID Controller #" + (j + 1);
+
+                    bool povValid = info.dwPOV < 65535 && info.dwPOV <= 36000;
+                    double up = (povValid && (info.dwPOV <= 4500 || info.dwPOV >= 31500)) ? 1 : 0;
+                    double rt = (povValid && info.dwPOV >= 4500 && info.dwPOV <= 13500) ? 1 : 0;
+                    double dn = (povValid && info.dwPOV >= 13500 && info.dwPOV <= 22500) ? 1 : 0;
+                    double lf = (povValid && info.dwPOV >= 22500 && info.dwPOV <= 31500) ? 1 : 0;
+
+                    double lx = NormJoyAxis(info.dwXpos, capsOk ? caps.wXmin : 0u, capsOk ? caps.wXmax : 65535u);
+                    double ly = NormJoyAxis(info.dwYpos, capsOk ? caps.wYmin : 0u, capsOk ? caps.wYmax : 65535u);
+                    double rx = NormJoyAxis(info.dwZpos, capsOk ? caps.wZmin : 0u, capsOk ? caps.wZmax : 65535u);
+                    double ry = NormJoyAxis(info.dwRpos, capsOk ? caps.wRmin : 0u, capsOk ? caps.wRmax : 65535u);
+
+                    uint rawB = info.dwButtons;
+                    double[] btns;
+                    if (isSony)
+                    {
+                        double l2v = Math.Max((rawB & (1u << 6)) != 0 ? 1.0 : 0.0, Math.Max(0.0, Math.Min(1.0, info.dwUpos / 65535.0)));
+                        double r2v = Math.Max((rawB & (1u << 7)) != 0 ? 1.0 : 0.0, Math.Max(0.0, Math.Min(1.0, info.dwVpos / 65535.0)));
+                        btns = new double[]
+                        {
+                            (rawB & (1u << 1)) != 0 ? 1 : 0, (rawB & (1u << 2)) != 0 ? 1 : 0, (rawB & (1u << 0)) != 0 ? 1 : 0, (rawB & (1u << 3)) != 0 ? 1 : 0,
+                            (rawB & (1u << 4)) != 0 ? 1 : 0, (rawB & (1u << 5)) != 0 ? 1 : 0, l2v, r2v,
+                            (rawB & (1u << 8)) != 0 ? 1 : 0, (rawB & (1u << 9)) != 0 ? 1 : 0, (rawB & (1u << 10)) != 0 ? 1 : 0, (rawB & (1u << 11)) != 0 ? 1 : 0,
+                            up, dn, lf, rt,
+                            ((rawB & (1u << 12)) != 0 || (rawB & (1u << 13)) != 0) ? 1 : 0
+                        };
+                    }
+                    else
+                    {
+                        btns = new double[]
+                        {
+                            (rawB & (1u << 0)) != 0 ? 1 : 0, (rawB & (1u << 1)) != 0 ? 1 : 0, (rawB & (1u << 2)) != 0 ? 1 : 0, (rawB & (1u << 3)) != 0 ? 1 : 0,
+                            (rawB & (1u << 4)) != 0 ? 1 : 0, (rawB & (1u << 5)) != 0 ? 1 : 0, (rawB & (1u << 6)) != 0 ? 1 : 0, (rawB & (1u << 7)) != 0 ? 1 : 0,
+                            (rawB & (1u << 8)) != 0 ? 1 : 0, (rawB & (1u << 9)) != 0 ? 1 : 0, (rawB & (1u << 10)) != 0 ? 1 : 0, (rawB & (1u << 11)) != 0 ? 1 : 0,
+                            up, dn, lf, rt,
+                            (rawB & (1u << 12)) != 0 ? 1 : 0
+                        };
+                    }
+
+                    if (padCount > 0) sb.Append(',');
+                    sb.Append("{\"index\":").Append(padCount).Append(",\"id\":\"").Append(JsonEsc(label)).Append("\",\"buttons\":[");
+                    for (int b = 0; b < btns.Length; b++) { if (b > 0) sb.Append(','); sb.Append(btns[b].ToString("0.###", inv)); }
+                    sb.Append("],\"axes\":[").Append(lx.ToString("0.###", inv)).Append(',').Append(ly.ToString("0.###", inv)).Append(',').Append(rx.ToString("0.###", inv)).Append(',').Append(ry.ToString("0.###", inv)).Append("]}");
+                    padCount++;
+                }
+            }
+            catch { }
+
+            sb.Append("]}");
+            return sb.ToString();
+        }
 
         private static string BuildSystemBatteryJson()
         {

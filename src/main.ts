@@ -81,7 +81,7 @@ import { P2PFriendChatManager } from './network/p2p-friend-chat';
 import { SettingsGamepadNavigator } from './ui/settings-gamepad';
 import { ProfileFxEngine, randomizeOutlineGen } from './ui/profile-fx';
 import { applyCropToImg, openMediaCropper } from './ui/media-cropper';
-import { normalizeGamepad } from './input/gamepad-normalizer';
+import { getPhysicalGamepads, startNativeGamepadBridge } from './input/native-gamepad-bridge';
 import type { AvatarFrameGenConfig, MediaCrop, ProfileMediaCrops } from './account/account-client';
 import { svgIcon, avatarIconName } from './ui/icons';
 import {
@@ -5485,11 +5485,12 @@ class Mrtcade {
     update();
 
     // Full gamepad navigation inside Desktop <dialog id="settings"> (when Big Picture is not active)
+    startNativeGamepadBridge();
     const pollDesktopSettingsPad = (now: number) => {
       if (this.dialog.open && !this.bigPicture?.isActive()) {
-        const rawPads = navigator.getGamepads ? Array.from(navigator.getGamepads()).filter((g): g is Gamepad => !!g && g.connected) : [];
+        const rawPads = getPhysicalGamepads();
         const preferred = this.settings.padIndex >= 0 ? rawPads.find((g) => g.index === this.settings.padIndex) : undefined;
-        const pad = preferred ? normalizeGamepad(preferred) : rawPads[0] ? normalizeGamepad(rawPads[0]) : undefined;
+        const pad = preferred ?? rawPads[0];
         if (pad) {
           const res = this.desktopSettingsPadNav.step(pad, this.desktopPadPrev, now, false);
           if (res.shouldCloseSettings) {

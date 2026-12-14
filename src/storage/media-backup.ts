@@ -12,10 +12,13 @@ export interface SavedGameMedia {
   backdropUrl?: string;
   mp4Url?: string;
   videoId?: string;
+  trailerVideoIds?: string[];
   themeVideoId?: string;
+  themeVideoIds?: string[];
   videoStartSec?: number;
   description?: string;
   autoResolvedAt?: number;
+  autoVer?: number;
   updatedAt: number;
 }
 
@@ -136,10 +139,13 @@ class MediaBackupStore {
       backdropUrl?: string;
       mp4Url?: string;
       videoId?: string;
+      trailerVideoIds?: string[];
       themeVideoId?: string;
+      themeVideoIds?: string[];
       videoStartSec?: number;
       description?: string;
       autoResolvedAt?: number;
+      autoVer?: number;
     }
   ): void {
     const hasUseful = Boolean(meta.videoId || meta.mp4Url || meta.themeVideoId || meta.coverUrl || meta.backdropUrl || meta.description);
@@ -152,10 +158,13 @@ class MediaBackupStore {
       backdropUrl: meta.backdropUrl || undefined,
       mp4Url: meta.mp4Url || undefined,
       videoId: meta.videoId || undefined,
+      trailerVideoIds: Array.isArray(meta.trailerVideoIds) ? meta.trailerVideoIds : undefined,
       themeVideoId: meta.themeVideoId || undefined,
+      themeVideoIds: Array.isArray(meta.themeVideoIds) ? meta.themeVideoIds : undefined,
       videoStartSec: Number(meta.videoStartSec || 0) || 0,
       description: meta.description || undefined,
       autoResolvedAt: meta.autoResolvedAt || undefined,
+      autoVer: meta.autoVer || undefined,
       updatedAt: Date.now(),
     };
 
@@ -243,9 +252,10 @@ class MediaBackupStore {
 
     const existing = this.lookup(opts.hash, title);
     const hasVisual = Boolean(existing?.mp4Url || existing?.videoId);
-    const hasTheme = Boolean(existing?.themeVideoId);
-    const recentlyChecked = Boolean(existing?.autoResolvedAt && Date.now() - existing.autoResolvedAt < 7 * 24 * 60 * 60 * 1000);
-    if (existing && (hasVisual || recentlyChecked) && (!opts.wantTheme || hasTheme || recentlyChecked)) {
+    const hasTheme = Boolean(existing?.themeVideoIds?.length || existing?.themeVideoId);
+    const isV2 = existing?.autoVer === 2;
+    const recentlyChecked = Boolean(isV2 && existing?.autoResolvedAt && Date.now() - existing.autoResolvedAt < 7 * 24 * 60 * 60 * 1000);
+    if (existing && isV2 && (hasVisual || recentlyChecked) && (!opts.wantTheme || hasTheme || recentlyChecked)) {
       return existing;
     }
 
@@ -266,14 +276,24 @@ class MediaBackupStore {
         if (!res.ok) return existing;
         const data = await res.json();
         if (!data?.ok) return existing;
+        const trailerIds: string[] = Array.isArray(data.trailerVideoIds)
+          ? data.trailerVideoIds.filter(Boolean)
+          : data.trailerVideoId ? [data.trailerVideoId] : [];
+        const themeIds: string[] = Array.isArray(data.themeVideoIds)
+          ? data.themeVideoIds.filter(Boolean)
+          : data.themeVideoId ? [data.themeVideoId] : [];
         const merged: SavedGameMedia = {
           ...(existing || { title, updatedAt: Date.now() }),
           title: existing?.title || title,
           mp4Url: data.mp4Url || existing?.mp4Url || undefined,
-          videoId: existing?.videoId || data.trailerVideoId || undefined,
-          themeVideoId: data.themeVideoId || existing?.themeVideoId || undefined,
+          videoId: (existing?.autoVer === 2 ? existing?.videoId : undefined) || trailerIds[0] || existing?.videoId || undefined,
+          trailerVideoIds: trailerIds.length ? trailerIds : existing?.trailerVideoIds,
+          videoStartSec: Number(data.trailerStartSec ?? existing?.videoStartSec ?? 0) || 0,
+          themeVideoId: themeIds[0] || existing?.themeVideoId || undefined,
+          themeVideoIds: themeIds.length ? themeIds : existing?.themeVideoIds,
           backdropUrl: data.backdropUrl || existing?.backdropUrl || undefined,
           autoResolvedAt: Date.now(),
+          autoVer: 2,
           updatedAt: Date.now(),
         };
         this.record(opts.hash || (steamAppId ? `STEAM_${steamAppId}` : ''), merged);
