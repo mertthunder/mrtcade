@@ -1912,7 +1912,7 @@ export class BigPictureController {
 
     const mediaHash = entry.hash || (entry.steamAppId ? `STEAM_${entry.steamAppId}` : '');
     const backup = mediaBackup.lookup(mediaHash, entry.title);
-    const isV2 = backup?.autoVer === 2;
+    const isV2 = backup?.autoVer === 3;
     const knownMp4 = entry.mp4Url || backup?.mp4Url || '';
     const knownVid = entry.videoId || backup?.videoId || '';
     const knownTheme = entry.themeVideoId || backup?.themeVideoId || '';
@@ -1968,7 +1968,7 @@ export class BigPictureController {
         if (resolved) {
           mp4Url = mp4Url || resolved.mp4Url || '';
           const resTrailers = this.dedupeIds([
-            ...(resolved.autoVer === 2 ? [] : [knownVid]),
+            ...(resolved.autoVer === 3 ? [] : [knownVid]),
             resolved.videoId,
             ...(resolved.trailerVideoIds || []),
             knownVid,
@@ -1976,7 +1976,7 @@ export class BigPictureController {
           const resThemes = this.dedupeIds([
             resolved.themeVideoId,
             ...(resolved.themeVideoIds || []),
-            ...(resolved.autoVer === 2 ? [] : [knownTheme]),
+            ...(resolved.autoVer === 3 ? [] : [knownTheme]),
           ]);
           if (resTrailers.length) trailerList = resTrailers;
           if (resThemes.length) themeList = resThemes;
@@ -2256,7 +2256,7 @@ export class BigPictureController {
                     title: this.activeMediaTitle,
                     themeVideoId: working,
                     themeVideoIds: reordered,
-                    autoVer: 2,
+                    autoVer: 3,
                   });
                 }
               } else if (ev.data === 0 && this.active && !this.bridge.isPlayingView() && this.activeThemeVideoId) {
@@ -2404,10 +2404,16 @@ export class BigPictureController {
                 return;
               }
               if (ev.data === 1) {
-                // PLAYING: clear watchdog and wait 220ms so YouTube's loading spinner / play overlay fully vanishes before revealing
+                // PLAYING: clear watchdog, enforce age-slate seek if YouTube started at 0,
+                // then wait 1100ms so YouTube's centered (||)/(▶) bezel animation has 100% vanished before revealing.
                 if (this.trailerWatchdogTimer !== null) {
                   clearTimeout(this.trailerWatchdogTimer);
                   this.trailerWatchdogTimer = null;
+                }
+                const curTime = Number(ev.target.getCurrentTime?.() || 0);
+                if (this.trailerStartSec > 0 && curTime < this.trailerStartSec - 0.6) {
+                  this.el('bp-video-layer')?.classList.remove('playing');
+                  try { ev.target.seekTo?.(this.trailerStartSec, true); } catch {}
                 }
                 if (this.bgRevealTimer !== null) clearTimeout(this.bgRevealTimer);
                 this.bgRevealTimer = window.setTimeout(() => {
@@ -2418,9 +2424,25 @@ export class BigPictureController {
                     !this.bridge.isPlayingView() &&
                     this.ytPlayer?.getPlayerState?.() === 1
                   ) {
+                    const nowTime = Number(this.ytPlayer?.getCurrentTime?.() || 0);
+                    if (this.trailerStartSec > 0 && nowTime < this.trailerStartSec - 0.6) {
+                      try { this.ytPlayer.seekTo?.(this.trailerStartSec, true); } catch {}
+                      this.bgRevealTimer = window.setTimeout(() => {
+                        this.bgRevealTimer = null;
+                        if (
+                          this.activeVideoId === curId &&
+                          this.active &&
+                          !this.bridge.isPlayingView() &&
+                          this.ytPlayer?.getPlayerState?.() === 1
+                        ) {
+                          this.el('bp-video-layer')?.classList.add('playing');
+                        }
+                      }, 1150);
+                      return;
+                    }
                     this.el('bp-video-layer')?.classList.add('playing');
                   }
-                }, 220);
+                }, 1200);
 
                 if (this.trailerCandIdx > 0 && this.activeMediaTitle) {
                   const reordered = [curId, ...this.trailerCandidates.filter((id) => id !== curId)];
@@ -2429,7 +2451,7 @@ export class BigPictureController {
                     videoId: curId,
                     trailerVideoIds: reordered,
                     videoStartSec: this.trailerStartSec,
-                    autoVer: 2,
+                    autoVer: 3,
                   });
                 }
               } else if (ev.data === 0) {

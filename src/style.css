@@ -5659,11 +5659,11 @@ body.bp-playing.bp-room-drawer .shell.view-play > .side {
   overflow: hidden;
   pointer-events: none;
   opacity: 0;
-  transition: opacity 0.16s ease;
+  transition: none;
 }
 .bp-video-layer.playing {
   opacity: 1;
-  transition: opacity 0.7s ease;
+  transition: opacity 0.8s ease;
 }
 .bp-yt-mount {
   position: absolute;
