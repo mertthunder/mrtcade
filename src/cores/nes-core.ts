@@ -9,7 +9,7 @@ const Controller = jsnes.Controller;
 
 const SCREEN_WIDTH = 256;
 const SCREEN_HEIGHT = 240;
-const AUDIO_RING_SIZE = 8192;
+const AUDIO_RING_SIZE = 16384;
 
 export interface NesCoreOptions {
   /** ScriptProcessor tampon boyutu: 512 / 1024 / 2048 */
@@ -40,6 +40,8 @@ export class NesEmulatorCore implements EmulatorCore {
   private audioRight = new Float32Array(AUDIO_RING_SIZE);
   private audioWriteIdx = 0;
   private audioReadIdx = 0;
+  private lastSampleL = 0;
+  private lastSampleR = 0;
   private bufferSize: number;
   private volume: number;
 
@@ -75,9 +77,9 @@ export class NesEmulatorCore implements EmulatorCore {
       onAudioSample: (left: number, right: number) => {
         if (!this.shouldRenderCurrentFrame) return;
         const buffered = (this.audioWriteIdx - this.audioReadIdx) & (AUDIO_RING_SIZE - 1);
-        if (buffered > 4096) {
-          // Keep audio latency tight; drop excess stale samples instead of echoing
-          this.audioReadIdx = (this.audioWriteIdx - 2048) & (AUDIO_RING_SIZE - 1);
+        if (buffered > 5200) {
+          // Keep audio latency tight; trim stale overflow without audible pop
+          this.audioReadIdx = (this.audioWriteIdx - 2800) & (AUDIO_RING_SIZE - 1);
         }
         const nextWrite = (this.audioWriteIdx + 1) & (AUDIO_RING_SIZE - 1);
         if (nextWrite !== this.audioReadIdx) {
@@ -105,12 +107,19 @@ export class NesEmulatorCore implements EmulatorCore {
         const outR = e.outputBuffer.getChannelData(1);
         for (let i = 0; i < outL.length; i++) {
           if (this.audioReadIdx !== this.audioWriteIdx) {
-            outL[i] = this.audioLeft[this.audioReadIdx];
-            outR[i] = this.audioRight[this.audioReadIdx];
+            const l = this.audioLeft[this.audioReadIdx];
+            const r = this.audioRight[this.audioReadIdx];
+            this.lastSampleL = l;
+            this.lastSampleR = r;
+            outL[i] = l;
+            outR[i] = r;
             this.audioReadIdx = (this.audioReadIdx + 1) & (AUDIO_RING_SIZE - 1);
           } else {
-            outL[i] = 0;
-            outR[i] = 0;
+            // Smooth exponential decay on micro-underrun eliminates digital pop/crackle
+            this.lastSampleL *= 0.96;
+            this.lastSampleR *= 0.96;
+            outL[i] = this.lastSampleL;
+            outR[i] = this.lastSampleR;
           }
         }
       };

@@ -4,6 +4,18 @@ export interface FavoriteGameShowcase {
   note: string;
 }
 
+export interface MediaCrop {
+  x: number;
+  y: number;
+  zoom: number;
+}
+
+export interface ProfileMediaCrops {
+  avatar?: MediaCrop;
+  banner?: MediaCrop;
+  bg?: MediaCrop;
+}
+
 export interface AvatarFrameGenConfig {
   style: string;
   c1: string;
@@ -28,6 +40,7 @@ export interface MrtcadeUser {
   profileAccent?: string;
   customBgUrl?: string;
   customBannerUrl?: string;
+  mediaCrop?: ProfileMediaCrops;
   favoriteGame?: FavoriteGameShowcase;
   favoriteConsole?: string;
   statusText?: string;
@@ -51,6 +64,7 @@ export interface PublicPlayerProfile {
   profileAccent?: string;
   customBgUrl?: string;
   customBannerUrl?: string;
+  mediaCrop?: ProfileMediaCrops;
   favoriteGame?: FavoriteGameShowcase;
   favoriteConsole?: string;
   statusText?: string;
@@ -158,6 +172,13 @@ export class AccountClient {
 
   public getToken(): string {
     return this.token;
+  }
+
+  public resolveMediaUrl(raw?: string | null): string {
+    const s = String(raw || '').trim();
+    if (!s) return '';
+    if (s.startsWith('/uploads/')) return `${this.baseUrl}${s}`;
+    return s;
   }
 
   private loadStoredToken(): string {
@@ -276,12 +297,26 @@ export class AccountClient {
     profileAccent?: string;
     customBgUrl?: string;
     customBannerUrl?: string;
+    mediaCrop?: ProfileMediaCrops;
     favoriteGame?: FavoriteGameShowcase;
     favoriteConsole?: string;
     statusText?: string;
   }): Promise<MrtcadeUser> {
     const res = await this.api<{ ok: boolean; user: MrtcadeUser }>('/api/user/profile', 'POST', patch);
     return res.user;
+  }
+
+  public async uploadProfileMedia(
+    slot: 'avatar' | 'banner' | 'bg',
+    dataUrl: string,
+    crop?: MediaCrop,
+  ): Promise<{ url: string; user: MrtcadeUser }> {
+    const res = await this.api<{ ok: boolean; url: string; user: MrtcadeUser }>('/api/user/profile-media', 'POST', {
+      slot,
+      dataUrl,
+      crop,
+    });
+    return { url: res.url, user: res.user };
   }
 
   public async fetchPublicProfile(userId: string): Promise<PublicPlayerProfile | null> {

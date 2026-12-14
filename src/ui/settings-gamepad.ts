@@ -7,6 +7,8 @@
  * - 'panel' : Controls inside the active panel (.panel.active)
  */
 
+import { normalizeGamepad } from '../input/gamepad-normalizer';
+
 export interface SettingsGamepadResult {
   handled: boolean;
   shouldCloseSettings?: boolean;
@@ -81,11 +83,12 @@ export class SettingsGamepadNavigator {
   }
 
   public step(
-    pad: Gamepad,
+    rawPad: Gamepad,
     prevButtons: Set<number>,
     now: number,
     isEmbeddedInBp: boolean
   ): SettingsGamepadResult {
+    const pad = normalizeGamepad(rawPad);
     const root = this.getRoot();
     if (!root) return { handled: false };
 

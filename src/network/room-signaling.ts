@@ -25,6 +25,7 @@ export interface RoomListingMeta {
   consoleType: ConsoleType;
   isPublic: boolean;
   password?: string;
+  connectionMode?: 'direct-p2p' | 'relay';
 }
 
 export interface LobbyRoomItem {
@@ -218,6 +219,7 @@ export class NanoidRoomSignaler {
                   consoleType: meta?.consoleType ?? offerPayload.consoleType,
                   isPublic: meta?.isPublic ?? true,
                   password: this.activeHostPassword,
+                  connectionMode: meta?.connectionMode || 'direct-p2p',
                 })
               );
               if (this.serverPingTimer !== null) clearInterval(this.serverPingTimer);
@@ -601,6 +603,20 @@ export class NanoidRoomSignaler {
     if (this.serverWs && this.serverWs.readyState === WebSocket.OPEN) {
       try {
         this.serverWs.send(JSON.stringify({ type: 'UPDATE_NICK', nick: clean }));
+      } catch {}
+    }
+  }
+
+  public sendRoomHeartbeat(payload: {
+    roomCode: string;
+    p2pConnected: boolean;
+    iceType: string;
+    rttMs: number;
+    fps: number;
+  }): void {
+    if (this.serverWs && this.serverWs.readyState === WebSocket.OPEN) {
+      try {
+        this.serverWs.send(JSON.stringify({ type: 'ROOM_HEARTBEAT', ...payload }));
       } catch {}
     }
   }

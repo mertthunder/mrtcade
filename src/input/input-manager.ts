@@ -1,5 +1,6 @@
 import { RETRO_BUTTON } from '../types';
 import { nativeGetGamepads } from '../cores/ps1-libretro-core';
+import { normalizeGamepad } from './gamepad-normalizer';
 import type { AppLang } from '../i18n';
 
 export type BindingMap = Record<string, number>;
@@ -649,7 +650,7 @@ export class InputManager {
       for (const pad of nativeGetGamepads()) {
         if (!pad || !pad.connected || pad.id.includes('RetroP2P Virtual')) continue;
         if (this.padIndex >= 0 && pad.index !== this.padIndex) continue;
-        pads.push(pad);
+        pads.push(normalizeGamepad(pad));
       }
     } catch {}
     return pads;

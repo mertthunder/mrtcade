@@ -80,7 +80,9 @@ import { AccountClient, type FriendPeer, type MrtcadeTrophy, type MrtcadeUser, t
 import { P2PFriendChatManager } from './network/p2p-friend-chat';
 import { SettingsGamepadNavigator } from './ui/settings-gamepad';
 import { ProfileFxEngine, randomizeOutlineGen } from './ui/profile-fx';
-import type { AvatarFrameGenConfig } from './account/account-client';
+import { applyCropToImg, openMediaCropper } from './ui/media-cropper';
+import { normalizeGamepad } from './input/gamepad-normalizer';
+import type { AvatarFrameGenConfig, MediaCrop, ProfileMediaCrops } from './account/account-client';
 import { svgIcon, avatarIconName } from './ui/icons';
 import {
   createStarterIntroTemplate,
@@ -260,6 +262,10 @@ class Mrtcade {
   private desktopSettingsPadNav = new SettingsGamepadNavigator();
   private desktopPadPrev = new Set<number>();
   private profileFx = new ProfileFxEngine();
+  private roomHeartbeatTimer: number | null = null;
+  private activeHostedRoomCode = '';
+  private lastRenderFps = 60;
+  private editingMediaCrop: ProfileMediaCrops = {};
   private appAuthMode: 'login' | 'register' = 'login';
   private appOtpChallengeId = '';
 
@@ -1521,14 +1527,88 @@ class Mrtcade {
     this.updateWebMouseToolbar();
   }
 
+  private askRoomConnectionMode(): Promise<'direct-p2p' | 'relay' | null> {
+    if (this.settings.roomConnChoice === 'direct-p2p' || this.settings.roomConnChoice === 'relay') {
+      return Promise.resolve(this.settings.roomConnChoice);
+    }
+    const wrap = document.getElementById('room-mode-modal');
+    if (!wrap) return Promise.resolve('direct-p2p');
+    return new Promise((resolve) => {
+      wrap.classList.remove('hidden');
+      const rem = document.getElementById('rmode-remember') as HTMLInputElement | null;
+      if (rem) rem.checked = false;
+
+      const finish = (choice: 'direct-p2p' | 'relay' | null) => {
+        wrap.classList.add('hidden');
+        document.getElementById('rmode-btn-direct')?.removeEventListener('click', onDirect);
+        document.getElementById('rmode-btn-relay')?.removeEventListener('click', onRelay);
+        document.getElementById('rmode-close')?.removeEventListener('click', onCancel);
+        document.getElementById('rmode-backdrop')?.removeEventListener('click', onCancel);
+        window.removeEventListener('keydown', onEsc);
+        if (choice && rem?.checked) {
+          this.settings.roomConnChoice = choice;
+          this.settings.privacyMode = choice === 'relay' ? 'relay-fake-ip' : 'direct-p2p';
+          saveSettings(this.settings);
+          this.syncSettingInputs();
+        }
+        resolve(choice);
+      };
+      const onDirect = () => finish('direct-p2p');
+      const onRelay = () => finish('relay');
+      const onCancel = () => finish(null);
+      const onEsc = (e: KeyboardEvent) => { if (e.code === 'Escape') finish(null); };
+
+      document.getElementById('rmode-btn-direct')?.addEventListener('click', onDirect);
+      document.getElementById('rmode-btn-relay')?.addEventListener('click', onRelay);
+      document.getElementById('rmode-close')?.addEventListener('click', onCancel);
+      document.getElementById('rmode-backdrop')?.addEventListener('click', onCancel);
+      window.addEventListener('keydown', onEsc);
+    });
+  }
+
+  private startRoomHeartbeat(roomCode: string): void {
+    this.stopRoomHeartbeat();
+    this.activeHostedRoomCode = roomCode;
+    const pulse = async () => {
+      if (!this.activeHostedRoomCode) return;
+      const tele = await this.transport.getConnectionTelemetry();
+      this.roomSignaler.sendRoomHeartbeat({
+        roomCode: this.activeHostedRoomCode,
+        p2pConnected: this.connected && tele.p2pConnected,
+        iceType: tele.iceType,
+        rttMs: tele.rttMs,
+        fps: this.lastRenderFps || 60,
+      });
+      if (this.connected && tele.p2pConnected && tele.iceType !== 'unknown') {
+        const modeLbl = tele.iceType === 'relay' ? 'RELAY' : 'DIRECT P2P';
+        const rttTxt = tele.rttMs > 0 ? ` · ${tele.rttMs}ms` : '';
+        this.setConnLed('on', `${modeLbl}${rttTxt}`);
+      }
+    };
+    this.roomHeartbeatTimer = window.setInterval(() => void pulse(), 10_000);
+    window.setTimeout(() => void pulse(), 2500);
+  }
+
+  private stopRoomHeartbeat(): void {
+    if (this.roomHeartbeatTimer !== null) {
+      clearInterval(this.roomHeartbeatTimer);
+      this.roomHeartbeatTimer = null;
+    }
+    this.activeHostedRoomCode = '';
+  }
+
   private async createOffer(): Promise<void> {
     if (!this.currentRom) {
       this.setStatus('Önce bir oyun dosyası seç (.nes, .chd/.bin, .swf veya .html).', 'warn');
       return;
     }
+    const chosenMode = await this.askRoomConnectionMode();
+    if (!chosenMode) return;
+
     const btn = $<HTMLButtonElement>('btn-create-offer');
     btn.disabled = true;
 
+    const effectivePrivacy = chosenMode === 'relay' ? 'relay-fake-ip' : 'direct-p2p';
     const sigUrl = this.resolveSignalingServerUrl();
     const serverUrl = this.resolveEffectiveServerUrl();
     this.roomSignaler.setServerUrl(sigUrl);
@@ -1536,16 +1616,16 @@ class Mrtcade {
       const info = await this.roomSignaler.acquireFakeIpSession(this.settings.nick);
       if (info) {
         this.localFakeIp = info.fakeIp;
-        this.transport.configureNetwork({
-          iceServers: info.iceServers,
-          privacyMode: this.settings.privacyMode,
-          fakeIp: info.fakeIp,
-        });
         const pill = $('fakeip-pill');
         pill.textContent = `${tr(this.settings.lang, 'pillVirtualIp')}: ${info.fakeIp}`;
         pill.classList.remove('hidden');
       }
     }
+    this.transport.configureNetwork({
+      iceServers: this.roomSignaler.sessionInfo?.iceServers || [],
+      privacyMode: effectivePrivacy,
+      fakeIp: this.localFakeIp,
+    });
 
     const roomCode = createNanoidRoomCode();
     const box = $<HTMLInputElement>('txt-host-offer');
@@ -1554,9 +1634,10 @@ class Mrtcade {
     $<HTMLButtonElement>('btn-copy-invite-link').disabled = false;
     await copyText(roomCode, box);
 
-    this.setConnLed('wait', `oda: ${roomCode}`);
+    const modeBadge = chosenMode === 'relay' ? 'Relay' : 'Direct P2P';
+    this.setConnLed('wait', `${modeBadge} · ${roomCode}`);
     this.setStatus(
-      `Davet kodu (${roomCode}) kopyalandı${this.localFakeIp ? ` · Sanal IP: ${this.localFakeIp}` : ''}! Arkadaşına gönder.`,
+      `Davet kodu (${roomCode}) kopyalandı · ${modeBadge}${this.localFakeIp ? ` · Sanal IP: ${this.localFakeIp}` : ''}!`,
       'ok'
     );
 
@@ -1582,13 +1663,16 @@ class Mrtcade {
           consoleType: this.currentRom.consoleType,
           isPublic: this.settings.publicRoom,
           password: hostPassword,
+          connectionMode: chosenMode,
         }
       );
 
       this.peerFakeIp = answerPayload.fakeIp ?? '';
       this.setStatus('Arkadaşın odaya katıldı, güvenli tünel kuruluyor…', 'ok');
       await this.transport.acceptGuestAnswer(answerPayload);
+      this.startRoomHeartbeat(roomCode);
     } catch (err: any) {
+      this.stopRoomHeartbeat();
       this.setStatus(`Oda hatası: ${err?.message ?? err}`, 'err');
       this.setConnLed('', 'çevrimdışı');
       btn.disabled = false;
@@ -1715,6 +1799,15 @@ class Mrtcade {
       return;
     }
     this.connected = false;
+    if (this.activeHostedRoomCode) {
+      this.roomSignaler.sendRoomHeartbeat({
+        roomCode: this.activeHostedRoomCode,
+        p2pConnected: false,
+        iceType: 'unknown',
+        rttMs: 0,
+        fps: 0,
+      });
+    }
     this.peerRomHash = '';
     this.peerFakeIp = '';
     this.stopRemotePlay(false);
@@ -4853,15 +4946,18 @@ class Mrtcade {
     const nick = this.settings.nick.trim() || (this.settings.lang === 'en' ? 'Player' : 'Oyuncu');
     label.textContent = nick;
     const av = AVATARS.find((a) => a.id === this.settings.avatarId) || AVATARS[0];
-    const pp = this.settings.profilePhoto || '';
+    const rawPp = this.accountUser?.avatarDataUrl || this.settings.profilePhoto || '';
+    const pp = this.account.resolveMediaUrl(rawPp);
+    const avCrop = this.accountUser?.mediaCrop?.avatar || this.settings.profilePhotoCrop;
 
     const applyAvatarContent = (el: HTMLElement | null) => {
       if (!el) return;
-      if (pp && pp.startsWith('data:image/')) {
+      if (pp && (pp.startsWith('data:image/') || pp.startsWith('http://') || pp.startsWith('https://') || pp.startsWith('/uploads/'))) {
         el.innerHTML = '';
         const img = document.createElement('img');
         img.src = pp;
         img.alt = nick;
+        applyCropToImg(img, avCrop);
         el.style.background = 'transparent';
         el.appendChild(img);
       } else {
@@ -5391,7 +5487,7 @@ class Mrtcade {
       if (this.dialog.open && !this.bigPicture?.isActive()) {
         const rawPads = navigator.getGamepads ? Array.from(navigator.getGamepads()).filter((g): g is Gamepad => !!g && g.connected) : [];
         const preferred = this.settings.padIndex >= 0 ? rawPads.find((g) => g.index === this.settings.padIndex) : undefined;
-        const pad = preferred ?? rawPads[0];
+        const pad = preferred ? normalizeGamepad(preferred) : rawPads[0] ? normalizeGamepad(rawPads[0]) : undefined;
         if (pad) {
           const res = this.desktopSettingsPadNav.step(pad, this.desktopPadPrev, now, false);
           if (res.shouldCloseSettings) {
@@ -5464,6 +5560,7 @@ class Mrtcade {
   }
 
   private renderStats(stats: NetplayStats): void {
+    this.lastRenderFps = Math.round(stats.fps || 60);
     const lang = this.settings.lang;
     const set = (id: string, text: string, tone = '') => {
       const el = $(id);
@@ -5580,6 +5677,15 @@ class Mrtcade {
       this.transport.destroy();
     }
     this.connected = false;
+    if (this.activeHostedRoomCode) {
+      this.roomSignaler.sendRoomHeartbeat({
+        roomCode: this.activeHostedRoomCode,
+        p2pConnected: false,
+        iceType: 'unknown',
+        rttMs: 0,
+        fps: 0,
+      });
+    }
     this.peerRomHash = '';
     this.peerFakeIp = '';
     this.pendingSeed = null;
@@ -5786,12 +5892,61 @@ class Mrtcade {
       const f = ppInput.files?.[0];
       ppInput.value = '';
       if (!f) return;
-      if (f.size > 25 * 1024 * 1024) {
-        this.setStatus('Görsel 25 MB sınırını aşıyor.', 'warn');
+      if (f.size > 15 * 1024 * 1024) {
+        this.setStatus('Görsel 15 MB sınırını aşıyor.', 'warn');
         return;
       }
       const reader = new FileReader();
-      reader.onload = () => {
+      reader.onload = async () => {
+        const rawSrc = String(reader.result || '');
+        if (!rawSrc) return;
+        const lang = this.settings.lang;
+        const isAnimated = f.type === 'image/gif' || f.type === 'image/webp' || /\.gif$/i.test(f.name);
+        const crop = await openMediaCropper({
+          slot: 'avatar',
+          src: rawSrc,
+          initialCrop: this.accountUser?.mediaCrop?.avatar || this.settings.profilePhotoCrop || { x: 50, y: 50, zoom: 1 },
+          title: tr(lang, 'profCropAvatarTitle'),
+          hint: tr(lang, 'profCropHint'),
+          applyLabel: tr(lang, 'profSaveBtn'),
+          cancelLabel: tr(lang, 'accBackBtn'),
+          resetLabel: tr(lang, 'btnResetKeys'),
+          zoomLabel: tr(lang, 'profCropZoomLbl'),
+        });
+        if (!crop) return;
+
+        // Animated GIF / WebP: upload untouched to server so 100% of animation frames stay alive!
+        if (isAnimated) {
+          if (this.accountUser) {
+            try {
+              this.setStatus(tr(lang, 'profUploadingMedia'), 'info');
+              const up = await this.account.uploadProfileMedia('avatar', rawSrc, crop);
+              this.accountUser = up.user;
+              this.settings.profilePhoto = up.url;
+              this.settings.profilePhotoCrop = crop;
+              this.editingMediaCrop.avatar = crop;
+              saveSettings(this.settings);
+              this.updateProfileBadge();
+              if (!document.getElementById('steam-profile-modal')?.classList.contains('hidden')) {
+                void this.openSteamProfile(up.user.id);
+              }
+              this.setStatus(tr(lang, 'profSaved'), 'ok');
+              return;
+            } catch (err: any) {
+              this.setStatus(String(err?.message || 'Upload failed'), 'err');
+              return;
+            }
+          } else if (rawSrc.length <= 450_000) {
+            this.settings.profilePhoto = rawSrc;
+            this.settings.profilePhotoCrop = crop;
+            saveSettings(this.settings);
+            this.updateProfileBadge();
+            this.setStatus(tr(lang, 'profSaved'), 'ok');
+            return;
+          }
+        }
+
+        // Static image (PNG / JPG): bake user's exact pan & zoom crop into crisp 128x128 WebP/JPEG
         const img = new Image();
         img.onload = () => {
           const compressSquare = (px: number, mime: string, q: number): string => {
@@ -5802,39 +5957,49 @@ class Mrtcade {
             if (!ctx) return '';
             ctx.imageSmoothingEnabled = true;
             ctx.imageSmoothingQuality = 'high';
-            const side = Math.min(img.width, img.height);
-            const sx = Math.floor((img.width - side) / 2);
-            const sy = Math.floor((img.height - side) / 2);
-            ctx.drawImage(img, sx, sy, side, side, 0, 0, px, px);
+            const baseSide = Math.min(img.width, img.height);
+            const cropSide = baseSide / Math.max(1, crop.zoom);
+            const maxX = Math.max(0, img.width - cropSide);
+            const maxY = Math.max(0, img.height - cropSide);
+            const sx = maxX * (crop.x / 100);
+            const sy = maxY * (crop.y / 100);
+            ctx.drawImage(img, sx, sy, cropSide, cropSide, 0, 0, px, px);
             return c.toDataURL(mime, q);
           };
 
-          // Prefer crisp WebP (fallback JPEG), iteratively compress until <= 18 KB like Discord avatars
           const testWebp = compressSquare(16, 'image/webp', 0.8);
           const mime = testWebp.startsWith('data:image/webp') ? 'image/webp' : 'image/jpeg';
           const attempts: Array<[number, number]> = [
-            [128, 0.82],
-            [128, 0.68],
-            [128, 0.54],
-            [96, 0.62],
+            [128, 0.84],
+            [128, 0.70],
+            [128, 0.56],
+            [96, 0.64],
             [96, 0.48],
           ];
           let best = '';
           for (const [px, q] of attempts) {
             best = compressSquare(px, mime, q);
-            if (best && best.length <= 24_000) break; // ~18 KB raw bytes
+            if (best && best.length <= 28_000) break;
           }
           if (!best) return;
+          const neutralCrop: MediaCrop = { x: 50, y: 50, zoom: 1 };
           this.settings.profilePhoto = best;
+          this.settings.profilePhotoCrop = neutralCrop;
+          this.editingMediaCrop.avatar = neutralCrop;
           saveSettings(this.settings);
           this.updateProfileBadge();
           if (this.accountUser) {
-            void this.account.updateProfile({ avatarDataUrl: best }).catch(() => {});
+            void this.account.updateProfile({ avatarDataUrl: best, mediaCrop: { avatar: neutralCrop } }).then((u) => {
+              this.accountUser = u;
+              if (!document.getElementById('steam-profile-modal')?.classList.contains('hidden')) {
+                void this.openSteamProfile(u.id);
+              }
+            }).catch(() => {});
           }
           const kb = Math.max(1, Math.round((best.length * 0.75) / 1024));
-          this.setStatus(`Profil fotoğrafı otomatik sıkıştırıldı (${kb} KB)!`, 'ok');
+          this.setStatus(`${tr(lang, 'profSaved')} (${kb} KB)`, 'ok');
         };
-        img.src = String(reader.result || '');
+        img.src = rawSrc;
       };
       reader.readAsDataURL(f);
     });
@@ -6016,7 +6181,7 @@ class Mrtcade {
         : `<div class="hub-hero-disc"><span>${feat.consoleType.toUpperCase()}</span></div>`;
       savesEl.classList.add('hidden');
     } else {
-      titleEl.textContent = 'mrtcade v2.4';
+      titleEl.textContent = 'mrtcade v3.0';
       conEl.textContent = 'NES · SNES · GBA · SEGA · PS1 · FLASH';
       timeEl.textContent = tr(this.settings.lang, 'hubHeroReady');
       subEl.textContent = tr(this.settings.lang, 'hubHeroDefaultSub');
@@ -6907,10 +7072,11 @@ class Mrtcade {
       },
       getProfile: () => {
         const av = AVATARS.find((a) => a.id === this.settings.avatarId) ?? AVATARS[0];
+        const rawPp = this.accountUser?.avatarDataUrl || this.settings.profilePhoto || '';
         return {
           nick: this.settings.nick || tr(this.settings.lang, 'defaultPlayerNick'),
           avatarId: av.id,
-          profilePhoto: this.settings.profilePhoto || '',
+          profilePhoto: this.account.resolveMediaUrl(rawPp),
           online: this.connected,
         };
       },
@@ -7386,6 +7552,7 @@ class Mrtcade {
         profileAccent: accent,
         customBgUrl,
         customBannerUrl,
+        mediaCrop: this.editingMediaCrop,
       });
     };
     ['spf-edit-banner', 'spf-edit-bg', 'spf-edit-frame', 'spf-edit-accent', 'spf-gen-style'].forEach((id) => {
@@ -7394,6 +7561,92 @@ class Mrtcade {
     ['spf-edit-bg-url', 'spf-edit-banner-url', 'spf-gen-c1', 'spf-gen-c2', 'spf-gen-speed'].forEach((id) => {
       document.getElementById(id)?.addEventListener('input', previewLiveCosmetics);
     });
+
+    // Discord-style GIF/Image Upload & Crop/Zoom triggers for Banner, Background, and Avatar
+    const bindSlotUpload = (btnId: string, fileId: string, slot: 'banner' | 'bg', urlInputId: string, selectId: string) => {
+      const fileInp = document.getElementById(fileId) as HTMLInputElement | null;
+      document.getElementById(btnId)?.addEventListener('click', () => fileInp?.click());
+      fileInp?.addEventListener('change', () => {
+        const f = fileInp.files?.[0];
+        fileInp.value = '';
+        if (!f) return;
+        const lang = this.settings.lang;
+        if (f.size > 4.2 * 1024 * 1024) {
+          const msgEl = document.getElementById('spf-edit-msg');
+          if (msgEl) msgEl.textContent = tr(lang, 'profMediaTooLarge');
+          return;
+        }
+        const reader = new FileReader();
+        reader.onload = async () => {
+          const rawSrc = String(reader.result || '');
+          if (!rawSrc) return;
+          const crop = await openMediaCropper({
+            slot,
+            src: rawSrc,
+            initialCrop: this.editingMediaCrop[slot] || { x: 50, y: 50, zoom: 1 },
+            title: slot === 'banner' ? tr(lang, 'profCropBannerTitle') : tr(lang, 'profCropBgTitle'),
+            hint: tr(lang, 'profCropHint'),
+            applyLabel: tr(lang, 'profSaveBtn'),
+            cancelLabel: tr(lang, 'accBackBtn'),
+            resetLabel: tr(lang, 'btnResetKeys'),
+            zoomLabel: tr(lang, 'profCropZoomLbl'),
+          });
+          if (!crop) return;
+          const msgEl = document.getElementById('spf-edit-msg');
+          if (msgEl) msgEl.textContent = tr(lang, 'profUploadingMedia');
+          try {
+            const up = await this.account.uploadProfileMedia(slot, rawSrc, crop);
+            this.accountUser = up.user;
+            this.editingMediaCrop[slot] = crop;
+            const uInp = document.getElementById(urlInputId) as HTMLInputElement | null;
+            const sel = document.getElementById(selectId) as HTMLSelectElement | null;
+            if (uInp) uInp.value = up.url;
+            if (sel) sel.value = 'custom';
+            previewLiveCosmetics();
+            if (msgEl) msgEl.textContent = tr(lang, 'profSaved');
+          } catch (err: any) {
+            if (msgEl) msgEl.textContent = String(err?.message || 'Upload failed');
+          }
+        };
+        reader.readAsDataURL(f);
+      });
+    };
+    bindSlotUpload('spf-btn-bg-upload', 'spf-bg-file', 'bg', 'spf-edit-bg-url', 'spf-edit-bg');
+    bindSlotUpload('spf-btn-banner-upload', 'spf-banner-file', 'banner', 'spf-edit-banner-url', 'spf-edit-banner');
+
+    const bindSlotRecrop = (btnId: string, slot: 'avatar' | 'banner' | 'bg', getSrc: () => string) => {
+      document.getElementById(btnId)?.addEventListener('click', async () => {
+        const src = this.account.resolveMediaUrl(getSrc());
+        if (!src) return;
+        const lang = this.settings.lang;
+        const crop = await openMediaCropper({
+          slot,
+          src,
+          initialCrop: this.editingMediaCrop[slot] || { x: 50, y: 50, zoom: 1 },
+          title: slot === 'avatar' ? tr(lang, 'profCropAvatarTitle') : slot === 'banner' ? tr(lang, 'profCropBannerTitle') : tr(lang, 'profCropBgTitle'),
+          hint: tr(lang, 'profCropHint'),
+          applyLabel: tr(lang, 'profSaveBtn'),
+          cancelLabel: tr(lang, 'accBackBtn'),
+          resetLabel: tr(lang, 'btnResetKeys'),
+          zoomLabel: tr(lang, 'profCropZoomLbl'),
+        });
+        if (!crop) return;
+        this.editingMediaCrop[slot] = crop;
+        if (slot === 'avatar') {
+          this.settings.profilePhotoCrop = crop;
+          saveSettings(this.settings);
+          this.updateProfileBadge();
+          const avImg = document.querySelector('#spf-avatar img') as HTMLImageElement | null;
+          if (avImg) applyCropToImg(avImg, crop);
+        } else {
+          previewLiveCosmetics();
+        }
+      });
+    };
+    bindSlotRecrop('spf-btn-pp-crop', 'avatar', () => this.accountUser?.avatarDataUrl || this.settings.profilePhoto || '');
+    bindSlotRecrop('spf-btn-banner-crop', 'banner', () => (document.getElementById('spf-edit-banner-url') as HTMLInputElement | null)?.value.trim() || '');
+    bindSlotRecrop('spf-btn-bg-crop', 'bg', () => (document.getElementById('spf-edit-bg-url') as HTMLInputElement | null)?.value.trim() || '');
+
     document.getElementById('spf-gen-rand')?.addEventListener('click', () => {
       const cfg = randomizeOutlineGen();
       const st = document.getElementById('spf-gen-style') as HTMLSelectElement | null;
@@ -7436,9 +7689,10 @@ class Mrtcade {
           profileAccent,
           customBgUrl,
           customBannerUrl,
+          mediaCrop: this.editingMediaCrop,
           favoriteGame: { title: favTitle, console: favCon, note: favNote },
           bio,
-          avatarDataUrl: this.settings.profilePhoto || this.accountUser?.avatarDataUrl || '',
+          avatarDataUrl: this.accountUser?.avatarDataUrl || this.settings.profilePhoto || '',
         });
         this.accountUser = updated;
         if (msgEl) msgEl.textContent = tr(this.settings.lang, 'profSaved');
@@ -7462,10 +7716,16 @@ class Mrtcade {
     void this.renderFriendsDrawer();
   }
 
-  private setAvatarNode(el: HTMLElement | null, photo: string, name: string): void {
+  private setAvatarNode(el: HTMLElement | null, photo: string, name: string, crop?: MediaCrop | null): void {
     if (!el) return;
-    if (photo) {
-      el.innerHTML = `<img src="${photo}" alt="" />`;
+    const resolved = this.account.resolveMediaUrl(photo);
+    if (resolved) {
+      el.innerHTML = '';
+      const img = document.createElement('img');
+      img.src = resolved;
+      img.alt = '';
+      applyCropToImg(img, crop);
+      el.appendChild(img);
     } else {
       el.textContent = (name || 'P').slice(0, 2).toUpperCase();
     }
@@ -7734,6 +7994,7 @@ class Mrtcade {
     profileAccent?: string;
     customBgUrl?: string;
     customBannerUrl?: string;
+    mediaCrop?: ProfileMediaCrops;
   }): void {
     const card = document.getElementById('spf-card');
     if (card) {
@@ -7756,24 +8017,30 @@ class Mrtcade {
     }
 
     const bgArt = document.getElementById('spf-bg-art');
-    if (bgArt) {
-      const safeBg = v.profileBg === 'custom' && /^https?:\/\//i.test(v.customBgUrl || '') ? v.customBgUrl! : '';
+    const bgImg = document.getElementById('spf-bg-img') as HTMLImageElement | null;
+    if (bgArt && bgImg) {
+      const rawBg = this.account.resolveMediaUrl(v.customBgUrl || '');
+      const safeBg = v.profileBg === 'custom' && /^(https?:\/\/|data:image\/)/i.test(rawBg) ? rawBg : '';
       if (safeBg) {
-        bgArt.style.backgroundImage = `url("${safeBg.replace(/"/g, '')}")`;
+        if (bgImg.src !== safeBg) bgImg.src = safeBg;
+        applyCropToImg(bgImg, v.mediaCrop?.bg);
         bgArt.classList.add('active');
       } else {
-        bgArt.style.backgroundImage = '';
+        bgImg.removeAttribute('src');
         bgArt.classList.remove('active');
       }
     }
     const banArt = document.getElementById('spf-banner-art');
-    if (banArt) {
-      const safeBan = v.bannerTheme === 'custom' && /^https?:\/\//i.test(v.customBannerUrl || '') ? v.customBannerUrl! : '';
+    const banImg = document.getElementById('spf-banner-img') as HTMLImageElement | null;
+    if (banArt && banImg) {
+      const rawBan = this.account.resolveMediaUrl(v.customBannerUrl || '');
+      const safeBan = v.bannerTheme === 'custom' && /^(https?:\/\/|data:image\/)/i.test(rawBan) ? rawBan : '';
       if (safeBan) {
-        banArt.style.backgroundImage = `url("${safeBan.replace(/"/g, '')}")`;
+        if (banImg.src !== safeBan) banImg.src = safeBan;
+        applyCropToImg(banImg, v.mediaCrop?.banner);
         banArt.classList.add('active');
       } else {
-        banArt.style.backgroundImage = '';
+        banImg.removeAttribute('src');
         banArt.classList.remove('active');
       }
     }
@@ -7808,6 +8075,11 @@ class Mrtcade {
     const isSelf = p.friendshipStatus === 'self' || (this.accountUser && this.accountUser.id === p.id);
     const isSupporter = Boolean(p.isSupporter || p.role === 'admin' || p.role === 'vip' || p.role === 'moderator');
 
+    this.editingMediaCrop = {
+      avatar: p.mediaCrop?.avatar ? { ...p.mediaCrop.avatar } : { x: 50, y: 50, zoom: 1 },
+      banner: p.mediaCrop?.banner ? { ...p.mediaCrop.banner } : { x: 50, y: 50, zoom: 1 },
+      bg: p.mediaCrop?.bg ? { ...p.mediaCrop.bg } : { x: 50, y: 50, zoom: 1 },
+    };
     this.applySteamProfileVisuals({
       bannerTheme: p.bannerTheme,
       profileBg: p.profileBg,
@@ -7816,9 +8088,10 @@ class Mrtcade {
       profileAccent: p.profileAccent,
       customBgUrl: p.customBgUrl,
       customBannerUrl: p.customBannerUrl,
+      mediaCrop: p.mediaCrop,
     });
 
-    this.setAvatarNode(document.getElementById('spf-avatar'), p.avatarDataUrl, p.username);
+    this.setAvatarNode(document.getElementById('spf-avatar'), p.avatarDataUrl, p.username, p.mediaCrop?.avatar);
     const dot = document.getElementById('spf-status-dot');
     if (dot) dot.className = 'spf-dot' + (p.roomCode ? ' room' : p.online || isSelf ? ' on' : '');
 

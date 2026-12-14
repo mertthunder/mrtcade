@@ -945,6 +945,53 @@ export class WebRtcP2PTransport {
     }
   }
 
+  /**
+   * Inspects active WebRTC ICE candidate pair & connection state for 10-second telemetry heartbeat.
+   */
+  public async getConnectionTelemetry(): Promise<{
+    p2pConnected: boolean;
+    iceType: 'host' | 'srflx' | 'prflx' | 'relay' | 'unknown';
+    rttMs: number;
+  }> {
+    const pc = this.pc;
+    const dcOpen = Boolean(this.fastChannel && this.fastChannel.readyState === 'open');
+    if (!pc) return { p2pConnected: false, iceType: 'unknown', rttMs: 0 };
+    const connected =
+      dcOpen && (pc.connectionState === 'connected' || pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed');
+    let iceType: 'host' | 'srflx' | 'prflx' | 'relay' | 'unknown' = 'unknown';
+    let rttMs = this.rttHistory.length
+      ? Math.round(this.rttHistory.reduce((a, v) => a + v, 0) / this.rttHistory.length)
+      : 0;
+    try {
+      const stats = await pc.getStats();
+      let selectedLocalId = '';
+      let selectedRemoteId = '';
+      stats.forEach((rep: any) => {
+        if (rep.type === 'candidate-pair' && (rep.nominated || rep.state === 'succeeded')) {
+          if (rep.selected || !selectedLocalId) {
+            selectedLocalId = rep.localCandidateId || '';
+            selectedRemoteId = rep.remoteCandidateId || '';
+            if (typeof rep.currentRoundTripTime === 'number' && rep.currentRoundTripTime > 0) {
+              rttMs = Math.round(rep.currentRoundTripTime * 1000);
+            }
+          }
+        }
+      });
+      if (selectedLocalId || selectedRemoteId) {
+        stats.forEach((rep: any) => {
+          if (rep.id === selectedLocalId || rep.id === selectedRemoteId) {
+            const ct = String(rep.candidateType || '').toLowerCase();
+            if (ct === 'relay') iceType = 'relay';
+            else if (iceType !== 'relay' && (ct === 'host' || ct === 'srflx' || ct === 'prflx')) {
+              iceType = ct as 'host' | 'srflx' | 'prflx';
+            }
+          }
+        });
+      }
+    } catch {}
+    return { p2pConnected: connected, iceType, rttMs };
+  }
+
   public destroy(): void {
     this.stopPingLoop();
     if (this.fastChannel) {

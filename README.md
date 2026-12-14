@@ -4,7 +4,7 @@
 
 <p align="center">
   <a href="https://mrtcade.online"><img src="https://img.shields.io/badge/website-mrtcade.online-ff6a2b?style=flat-square" alt="Website" /></a>
-  <a href="https://github.com/mertthunder/mrtcade/releases"><img src="https://img.shields.io/badge/release-v2.5.0-a3e36b?style=flat-square&labelColor=1e1d1b" alt="Release v2.5.0" /></a>
+  <a href="https://github.com/mertthunder/mrtcade/releases"><img src="https://img.shields.io/badge/release-v3.0.0-a3e36b?style=flat-square&labelColor=1e1d1b" alt="Release v3.0.0" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-1e1d1b?style=flat-square" alt="MIT License" /></a>
   <img src="https://img.shields.io/badge/platforms-Windows%20(Rust%20%2B%20EXE)%20%C2%B7%20Android%20APK%20%C2%B7%20Web-1e1d1b?style=flat-square" alt="Platforms" />
   <img src="https://img.shields.io/badge/consoles-NES%20%C2%B7%20SNES%20%C2%B7%20GBA%20%C2%B7%20SEGA%20%C2%B7%20PS1%20%C2%B7%20Flash-2b2926?style=flat-square" alt="Consoles" />
@@ -37,7 +37,15 @@ Every build connects to the same live lobbies and supports full **cross-platform
 
 ---
 
-## What's New & Key Features
+## What's New in v3.0.0 & Key Features
+
+### Steam-Style Animated Profiles, GIF Cropper & Zero-Storage P2P Chat
+- **Animated Profile Showcases:** Full 2-column player profiles with 60fps Canvas banner scenes (8-Bit Sakura Fall, Aurora Ribbons, Starfield Meteors, Cyber Rain), **Procedural Animated PFP Outline Generator** (with Randomize), Supporter animated backgrounds/frames, Favorite Game Showcase, Trophy progress, Recent Rooms, and clickable Friends preview.
+- **Discord-Style Animated GIF Crop & Zoom Studio:** Upload animated GIFs for Avatars (all users) and Banners/Backgrounds (Supporters) with live drag-to-pan and zoom framing while preserving 100% of GIF animation frames.
+- **Slide-Over Friends Drawer & Zero-Server P2P Chat (`Ctrl+Shift+F`):** Right-side Friends sidebar across Desktop, Big Picture, and Shift+Tab with direct DTLS-encrypted WebRTC DataChannel chat (zero messages stored on the server) and 1-click Room Invites.
+- **Direct-P2P Matchmaking + 10s Telemetry Heartbeat:** Pick Direct P2P (lowest ping & best NES/Flash 60 FPS) or Relay Protected (hide IP) on room start while preserving Live Lobby, Friends Join, and accurate playtime tracking.
+- **DualSense Bluetooth & Controller Settings Navigation:** Automatic HID normalizer for PS5 DualSense / PS4 DualShock 4 over Windows Bluetooth plus full gamepad navigation inside Desktop & Big Picture Settings.
+- **11 Built-In App UI Themes:** Classic Charcoal, DualShock Gray, Metal Tactical, Signal Ember, Midnight Cobalt, Cyber Synthwave, Emerald Arcade, Crimson Neon, Sakura Twilight, Aurora Borealis, and Trophy Gold.
 
 ### mrtcade Station — Unified Game & Emulator Launcher
 - **Single Root Folder Layout:** Set one Root Folder (e.g. `D:\mrtcade-station`) and auto-create/discover `roms/<console>` folders plus an embedded `emulators/` directory for portable binaries.

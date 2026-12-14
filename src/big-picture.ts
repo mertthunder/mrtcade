@@ -1,5 +1,6 @@
 import { markUiAudioContext } from './audio-tracker';
 import { nativeGetGamepads } from './cores/libretro-wasm-core';
+import { normalizeGamepad } from './input/gamepad-normalizer';
 import type { CustomServerGameItem } from './cores/nes-archive';
 import type { AppLang } from './i18n';
 import { bpTr } from './bp-i18n';
@@ -2065,7 +2066,7 @@ export class BigPictureController {
       let pad: Gamepad | null = null;
       for (const p of pads) {
         if (p && p.connected && !p.id.includes('Mrtcade Virtual')) {
-          pad = p;
+          pad = normalizeGamepad(p);
           break;
         }
       }

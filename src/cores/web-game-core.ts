@@ -601,6 +601,7 @@ export class WebGameCore implements EmulatorCore {
   private currentRom: RomInfo | null = null;
   private isOnline = false;
   private isLocalMouseAuthority = true;
+  private syntheticPointerEntered = false;
   private remotePlayHostMode = false;
   private pointerLockRequested = false;
 
@@ -765,6 +766,7 @@ export class WebGameCore implements EmulatorCore {
 
   public setMouseAuthority(isLocalAuthority: boolean): void {
     this.isLocalMouseAuthority = isLocalAuthority;
+    this.syntheticPointerEntered = false;
     this.heldMouseButtons = 0;
     this.latchedDownButtons = 0;
     this.prevSyncedMouse = { ...EMPTY_MOUSE_STATE };
@@ -1032,9 +1034,17 @@ export class WebGameCore implements EmulatorCore {
         'pointermove',
         'pointerdown',
         'pointerup',
+        'pointerenter',
+        'pointerleave',
+        'pointerover',
+        'pointerout',
         'mousemove',
         'mousedown',
         'mouseup',
+        'mouseenter',
+        'mouseleave',
+        'mouseover',
+        'mouseout',
         'click',
         'dblclick',
         'contextmenu',
@@ -1211,6 +1221,14 @@ export class WebGameCore implements EmulatorCore {
         }
       } catch {}
     };
+
+    if (!this.syntheticPointerEntered && !this.isLocalMouseAuthority) {
+      this.syntheticPointerEntered = true;
+      fire('pointerover', 0);
+      fire('pointerenter', 0);
+      fire('mouseover', 0);
+      fire('mouseenter', 0);
+    }
 
     if (moved) {
       fire('pointermove', 0);

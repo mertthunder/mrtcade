@@ -48,6 +48,7 @@ export interface AppSettings {
   nick: string;
   avatarId: string;
   profilePhoto: string;
+  profilePhotoCrop?: { x: number; y: number; zoom: number };
   profileConfigured: boolean;
   lang: AppLang;
   autoUpdate: boolean;
@@ -103,6 +104,7 @@ export interface AppSettings {
   serverUrl: string; // Self-hosted Ubuntu/Docker Relay & Lobby server URL
   bypassServerDirectP2P: boolean; // Completely skip server & connect direct serverless P2P
   privacyMode: NetworkPrivacyMode;
+  roomConnChoice: 'ask' | 'direct-p2p' | 'relay';
   publicRoom: boolean;
   allowAutoSendRom: boolean;
   libraryKeys: SavedLibraryKey[];
@@ -160,7 +162,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   autoDelay: false,
   serverUrl: '',
   bypassServerDirectP2P: false,
-  privacyMode: 'relay-fake-ip',
+  privacyMode: 'direct-p2p',
+  roomConnChoice: 'ask',
   publicRoom: true,
   allowAutoSendRom: true,
   libraryKeys: [],

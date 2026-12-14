@@ -450,8 +450,8 @@ export class NetplayEngine {
           const rawP2 = this.role === 'host' ? remoteMask : localMask;
           const p1 = this.playersSwapped ? rawP2 : rawP1;
           const p2 = this.playersSwapped ? rawP1 : rawP2;
-          const isLastResimFrame = simFrame === this.currentFrame - 1;
-          this.core.stepFrame(p1, p2, isLastResimFrame);
+          // Keep render=false on ALL rollback catch-up steps so audio is never double-pushed
+          this.core.stepFrame(p1, p2, false);
         }
 
         this.stats.rollbackCount++;
