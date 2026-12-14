@@ -1,3 +1,4 @@
+import Hls from 'hls.js';
 import { markUiAudioContext } from './audio-tracker';
 import { getPhysicalGamepads, startNativeGamepadBridge } from './input/native-gamepad-bridge';
 import type { CustomServerGameItem } from './cores/nes-archive';
@@ -151,8 +152,9 @@ export class BigPictureController {
   private visibleEntries: BpEntry[] = [];
   private saveWidgetSeq = 0;
 
-  // Background trailer & theme song player state (Steam MP4 + YouTube trailer + OST theme)
+  // Background trailer & theme song player state (Steam MP4/HLS + YouTube trailer + OST theme)
   private bgVideoDebounce: number | null = null;
+  private bgHls: Hls | null = null;
   private bgRevealTimer: number | null = null;
   private trailerWatchdogTimer: number | null = null;
   private themeWatchdogTimer: number | null = null;
@@ -1912,7 +1914,7 @@ export class BigPictureController {
 
     const mediaHash = entry.hash || (entry.steamAppId ? `STEAM_${entry.steamAppId}` : '');
     const backup = mediaBackup.lookup(mediaHash, entry.title);
-    const isV2 = backup?.autoVer === 3;
+    const isV2 = backup?.autoVer === 4;
     const knownMp4 = entry.mp4Url || backup?.mp4Url || '';
     const knownVid = entry.videoId || backup?.videoId || '';
     const knownTheme = entry.themeVideoId || backup?.themeVideoId || '';
@@ -1968,7 +1970,7 @@ export class BigPictureController {
         if (resolved) {
           mp4Url = mp4Url || resolved.mp4Url || '';
           const resTrailers = this.dedupeIds([
-            ...(resolved.autoVer === 3 ? [] : [knownVid]),
+            ...(resolved.autoVer === 4 ? [] : [knownVid]),
             resolved.videoId,
             ...(resolved.trailerVideoIds || []),
             knownVid,
@@ -1976,7 +1978,7 @@ export class BigPictureController {
           const resThemes = this.dedupeIds([
             resolved.themeVideoId,
             ...(resolved.themeVideoIds || []),
-            ...(resolved.autoVer === 3 ? [] : [knownTheme]),
+            ...(resolved.autoVer === 4 ? [] : [knownTheme]),
           ]);
           if (resTrailers.length) trailerList = resTrailers;
           if (resThemes.length) themeList = resThemes;
@@ -2053,10 +2055,17 @@ export class BigPictureController {
   ): void {
     const el = this.el<HTMLVideoElement>('bp-bg-mp4');
     if (!el) return;
+    if (this.bgHls) {
+      try { this.bgHls.destroy(); } catch {}
+      this.bgHls = null;
+    }
     this.activeMp4Url = url;
     this.activeVideoId = '';
     this.trailerStartSec = startSec;
     el.classList.remove('hidden');
+    el.controls = false;
+    el.disablePictureInPicture = true;
+    el.playsInline = true;
     el.loop = startSec <= 0;
     el.muted = !wantSound;
     el.volume = wantSound ? vol / 100 : 0;
@@ -2064,7 +2073,7 @@ export class BigPictureController {
     let seekedToStart = startSec <= 0;
     const reveal = () => {
       if (this.activeMp4Url !== url || !this.active || this.bridge.isPlayingView()) return;
-      if (startSec > 0 && !seekedToStart && el.duration > startSec + 3 && el.currentTime < startSec - 0.3) {
+      if (startSec > 0 && !seekedToStart && Number.isFinite(el.duration) && el.duration > startSec + 3 && el.currentTime < startSec - 0.3) {
         try { el.currentTime = startSec; } catch {}
         seekedToStart = true;
         return;
@@ -2072,9 +2081,25 @@ export class BigPictureController {
       this.el('bp-video-layer')?.classList.add('playing');
     };
 
+    const tryPlay = () => {
+      el.play().catch(() => {
+        if (this.activeMp4Url !== url) return;
+        el.muted = true;
+        el.play().catch(() => {});
+      });
+    };
+
+    const fallbackToYt = () => {
+      if (this.activeMp4Url !== url) return;
+      this.stopBgMp4();
+      if (ytFallbackIds.length > 0) {
+        this.startBgVideo(ytFallbackIds, startSec, wantSound, vol);
+      }
+    };
+
     el.onloadedmetadata = () => {
       if (this.activeMp4Url !== url) return;
-      if (startSec > 0 && Number.isFinite(el.duration) && el.duration > startSec + 3) {
+      if (startSec > 0 && Number.isFinite(el.duration) && el.duration > startSec + 3 && el.currentTime < startSec - 0.3) {
         try {
           el.currentTime = startSec;
           seekedToStart = true;
@@ -2093,29 +2118,46 @@ export class BigPictureController {
     el.onended = () => {
       if (this.activeMp4Url !== url || !this.active || this.bridge.isPlayingView()) return;
       try {
-        el.currentTime = startSec > 0 && el.duration > startSec + 3 ? startSec : 0;
+        el.currentTime = startSec > 0 && Number.isFinite(el.duration) && el.duration > startSec + 3 ? startSec : 0;
         void el.play().catch(() => {});
       } catch {}
     };
-    el.onerror = () => {
-      if (this.activeMp4Url !== url) return;
-      this.stopBgMp4();
-      if (ytFallbackIds.length > 0) {
-        this.startBgVideo(ytFallbackIds, startSec, wantSound, vol);
-      }
-    };
+    el.onerror = fallbackToYt;
 
-    if (el.src !== url) el.src = url;
-    el.play().catch(() => {
-      if (this.activeMp4Url !== url) return;
-      el.muted = true;
-      el.play().catch(() => {});
-    });
+    const isHls = /\.m3u8(\?|$)/i.test(url);
+    if (isHls && Hls.isSupported()) {
+      const hls = new Hls({
+        startPosition: startSec > 0 ? startSec : -1,
+        maxBufferLength: 14,
+        maxMaxBufferLength: 28,
+        enableWorker: true,
+      });
+      this.bgHls = hls;
+      hls.on(Hls.Events.MANIFEST_PARSED, () => {
+        if (this.activeMp4Url !== url) return;
+        seekedToStart = true;
+        tryPlay();
+      });
+      hls.on(Hls.Events.ERROR, (_ev, data) => {
+        if (data?.fatal && this.activeMp4Url === url) {
+          fallbackToYt();
+        }
+      });
+      hls.loadSource(url);
+      hls.attachMedia(el);
+    } else {
+      if (el.src !== url) el.src = url;
+      tryPlay();
+    }
   }
 
   private stopBgMp4(): void {
     const el = this.el<HTMLVideoElement>('bp-bg-mp4');
     this.activeMp4Url = '';
+    if (this.bgHls) {
+      try { this.bgHls.destroy(); } catch {}
+      this.bgHls = null;
+    }
     if (!el) return;
     el.onloadedmetadata = null;
     el.onplaying = null;
@@ -2256,7 +2298,7 @@ export class BigPictureController {
                     title: this.activeMediaTitle,
                     themeVideoId: working,
                     themeVideoIds: reordered,
-                    autoVer: 3,
+                    autoVer: 4,
                   });
                 }
               } else if (ev.data === 0 && this.active && !this.bridge.isPlayingView() && this.activeThemeVideoId) {
@@ -2451,7 +2493,7 @@ export class BigPictureController {
                     videoId: curId,
                     trailerVideoIds: reordered,
                     videoStartSec: this.trailerStartSec,
-                    autoVer: 3,
+                    autoVer: 4,
                   });
                 }
               } else if (ev.data === 0) {

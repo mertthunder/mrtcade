@@ -1155,6 +1155,48 @@ fn station_kill(st: tauri::State<'_, StationRuntimeState>) -> bool {
     false
 }
 
+const YT_CLEAN_INIT_SCRIPT: &str = r#"
+(function(){
+  try {
+    if (!/(^|\.)youtube(?:-nocookie)?\.com$/i.test(location.hostname)) return;
+    var css = [
+      '.html5-video-player > :not(.html5-video-container),',
+      '.ytp-chrome-top,.ytp-chrome-bottom,.ytp-gradient-top,.ytp-gradient-bottom,',
+      '.ytp-pause-overlay,.ytp-pause-overlay-container,.ytp-bezel,.ytp-bezel-icon,',
+      '.ytp-bezel-text-hide,.ytp-bezel-text-wrapper,.ytp-spinner,.ytp-spinner-container,',
+      '.ytp-cued-thumbnail-overlay,.ytp-large-play-button,.ytp-watermark,.ytp-title,',
+      '.ytp-title-channel,.ytp-show-cards-title,.ytp-ce-element,.ytp-cards-teaser,',
+      '.ytp-suggested-action,.ytp-button,.ytp-play-button,.ytp-center-overlay,',
+      '.ytp-mobile-play-overlay,.ytp-touch-mode .ytp-chrome-controls,',
+      '.ytp-iv-video-content,.ytp-paid-content-overlay,.ytp-impression-link,',
+      '[class*="ytp-bezel"],[class*="ytp-spinner"],[class*="ytp-pause-overlay"],',
+      '[class*="ytp-large-play"],[class*="ytp-cued-thumbnail"],',
+      '.ytp-player-content,.ytp-overlays-container,.ytp-chrome-controls',
+      '{display:none!important;opacity:0!important;visibility:hidden!important;pointer-events:none!important;}',
+      'html,body,.html5-video-player{background:#000!important;}'
+    ].join('');
+    function inject(){
+      if (!document.documentElement) return;
+      if (document.getElementById('mrtcade-yt-clean')) return;
+      var s = document.createElement('style');
+      s.id = 'mrtcade-yt-clean';
+      s.textContent = css;
+      (document.head || document.documentElement).appendChild(s);
+    }
+    inject();
+    document.addEventListener('DOMContentLoaded', inject, true);
+    var attach = function(){
+      inject();
+      if (document.documentElement) {
+        new MutationObserver(inject).observe(document.documentElement, { childList: true, subtree: true });
+      }
+    };
+    if (document.documentElement) attach();
+    else window.addEventListener('DOMContentLoaded', attach, true);
+  } catch (e) {}
+})();
+"#;
+
 fn main() {
     let rpc_state = DiscordRpcState {
         pipe: Mutex::new(None),
@@ -1177,6 +1219,14 @@ fn main() {
     tauri::Builder::default()
         .manage(rpc_state)
         .manage(station_state)
+        .setup(|app| {
+            if let Some(win_cfg) = app.config().app.windows.first().cloned() {
+                let _ = tauri::WebviewWindowBuilder::from_config(app.handle(), &win_cfg)?
+                    .initialization_script_for_all_frames(YT_CLEAN_INIT_SCRIPT)
+                    .build()?;
+            }
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             get_runtime_info,
             poll_native_gamepads,

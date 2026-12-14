@@ -253,7 +253,7 @@ class MediaBackupStore {
     const existing = this.lookup(opts.hash, title);
     const hasVisual = Boolean(existing?.mp4Url || existing?.videoId);
     const hasTheme = Boolean(existing?.themeVideoIds?.length || existing?.themeVideoId);
-    const isV2 = existing?.autoVer === 3;
+    const isV2 = existing?.autoVer === 4;
     const recentlyChecked = Boolean(isV2 && existing?.autoResolvedAt && Date.now() - existing.autoResolvedAt < 7 * 24 * 60 * 60 * 1000);
     if (existing && isV2 && (hasVisual || recentlyChecked) && (!opts.wantTheme || hasTheme || recentlyChecked)) {
       return existing;
@@ -286,14 +286,14 @@ class MediaBackupStore {
           ...(existing || { title, updatedAt: Date.now() }),
           title: existing?.title || title,
           mp4Url: data.mp4Url || existing?.mp4Url || undefined,
-          videoId: (existing?.autoVer === 3 ? existing?.videoId : undefined) || trailerIds[0] || existing?.videoId || undefined,
+          videoId: (existing?.autoVer === 4 ? existing?.videoId : undefined) || trailerIds[0] || existing?.videoId || undefined,
           trailerVideoIds: trailerIds.length ? trailerIds : existing?.trailerVideoIds,
           videoStartSec: Number(data.trailerStartSec ?? existing?.videoStartSec ?? 0) || 0,
           themeVideoId: themeIds[0] || existing?.themeVideoId || undefined,
           themeVideoIds: themeIds.length ? themeIds : existing?.themeVideoIds,
           backdropUrl: data.backdropUrl || existing?.backdropUrl || undefined,
           autoResolvedAt: Date.now(),
-          autoVer: 3,
+          autoVer: 4,
           updatedAt: Date.now(),
         };
         this.record(opts.hash || (steamAppId ? `STEAM_${steamAppId}` : ''), merged);

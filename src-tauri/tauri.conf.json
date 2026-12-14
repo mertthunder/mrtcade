@@ -11,6 +11,7 @@
     "windows": [
       {
         "label": "main",
+        "create": false,
         "title": "mrtcade",
         "width": 1360,
         "height": 840,

@@ -17,6 +17,7 @@
     "@capacitor/android": "^9.1.1",
     "@capacitor/cli": "^9.1.1",
     "@capacitor/core": "^9.1.1",
+    "hls.js": "^1.7.5",
     "jsnes": "^1.2.1",
     "nanoid": "^3.3.7",
     "nostalgist": "^0.17.0"
