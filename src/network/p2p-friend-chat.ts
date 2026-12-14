@@ -8,6 +8,16 @@
  *   DTLS-encrypted RTCDataChannel and live strictly in ephemeral client RAM.
  */
 
+export interface IncomingRoomInvite {
+  fromUserId: string;
+  fromUsername: string;
+  fromAvatar: string;
+  roomCode: string;
+  game: string;
+  consoleType: string;
+  ts: number;
+}
+
 export interface P2PChatMessage {
   id: string;
   from: 'me' | 'peer' | 'system';
@@ -74,6 +84,7 @@ export class P2PFriendChatManager {
   private sessions = new Map<string, InternalPeerSession>();
   private listeners = new Set<() => void>();
   private onIncomingCb?: (peerId: string, peerName: string, text: string) => void;
+  private onRoomInviteCb?: (invite: IncomingRoomInvite) => void;
 
   public subscribe(fn: () => void): () => void {
     this.listeners.add(fn);
@@ -82,6 +93,33 @@ export class P2PFriendChatManager {
 
   public setOnIncomingMessage(cb: (peerId: string, peerName: string, text: string) => void): void {
     this.onIncomingCb = cb;
+  }
+
+  public setOnRoomInvite(cb: (invite: IncomingRoomInvite) => void): void {
+    this.onRoomInviteCb = cb;
+  }
+
+  public sendInstantRoomInvite(toUserId: string, roomCode: string, game: string, consoleType = 'nes'): boolean {
+    if (!toUserId || !roomCode) return false;
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+      this.openWs();
+      return false;
+    }
+    try {
+      this.ws.send(
+        JSON.stringify({
+          type: 'FRIEND_ROOM_INVITE',
+          authToken: this.authToken || undefined,
+          toUserId,
+          roomCode,
+          game,
+          consoleType,
+        })
+      );
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   private emit(): void {
@@ -210,6 +248,16 @@ export class P2PFriendChatManager {
               String(msg.fromAvatar || ''),
               msg.signal
             );
+          } else if (msg.type === 'FRIEND_ROOM_INVITE' && msg.fromUserId && msg.roomCode) {
+            this.onRoomInviteCb?.({
+              fromUserId: String(msg.fromUserId),
+              fromUsername: String(msg.fromUsername || 'Friend'),
+              fromAvatar: String(msg.fromAvatar || ''),
+              roomCode: String(msg.roomCode),
+              game: String(msg.game || 'Game'),
+              consoleType: String(msg.consoleType || 'nes'),
+              ts: Number(msg.ts || Date.now()),
+            });
           } else if (msg.type === 'P2P_CHAT_OFFLINE' && msg.toUserId) {
             const s = this.sessions.get(String(msg.toUserId));
             if (s) {

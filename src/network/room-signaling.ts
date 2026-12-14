@@ -26,6 +26,7 @@ export interface RoomListingMeta {
   isPublic: boolean;
   password?: string;
   connectionMode?: 'direct-p2p' | 'relay';
+  authToken?: string;
 }
 
 export interface LobbyRoomItem {
@@ -220,6 +221,7 @@ export class NanoidRoomSignaler {
                   isPublic: meta?.isPublic ?? true,
                   password: this.activeHostPassword,
                   connectionMode: meta?.connectionMode || 'direct-p2p',
+                  authToken: meta?.authToken || undefined,
                 })
               );
               if (this.serverPingTimer !== null) clearInterval(this.serverPingTimer);

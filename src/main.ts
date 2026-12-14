@@ -1156,6 +1156,7 @@ class Mrtcade {
     document.getElementById('sso-btn-pick-rom')?.classList.add('hidden');
     this.peerRomHash = rom.hash;
     void romCache.put(rom);
+    this.setView('play');
     await this.loadRom(rom, true);
     this.engine?.setPaused(true);
     this.transport.sendControl({
@@ -1192,14 +1193,23 @@ class Mrtcade {
       return;
     }
 
-    // PS1 / NES: reload cleanly, grab Frame-0 savestate, push to Guest
+    // PS1 / NES / SNES / GBA / SEGA: reload cleanly, grab Frame-0 savestate, push to Guest
     await this.loadRom(this.currentRom, true);
     this.engine?.setPaused(true);
-    const stateBytes = await this.core.saveStateAsync();
+    let stateBytes: Uint8Array = new Uint8Array(0);
+    try {
+      stateBytes = await this.core.saveStateAsync();
+    } catch (err) {
+      console.warn('Frame-0 saveState fallback:', err);
+    }
     if (stateBytes.byteLength > 0) {
       this.setStatus(`0. Kare bellek durumu (${(stateBytes.byteLength / 1024).toFixed(0)} KB) karşıya aktarılıyor…`);
       await this.transport.sendSaveState(0, stateBytes, true);
-      await this.engine!.applySynchronizedState(0, stateBytes);
+      try {
+        await this.engine!.applySynchronizedState(0, stateBytes);
+      } catch (err) {
+        console.warn('Host applySynchronizedState fallback:', err);
+      }
       // Wait for Guest's INIT_READY before unpausing
       this.engine!.setPaused(true);
     } else {
@@ -1597,12 +1607,12 @@ class Mrtcade {
     this.activeHostedRoomCode = '';
   }
 
-  private async createOffer(): Promise<void> {
+  private async createOffer(presetMode?: 'direct-p2p' | 'relay'): Promise<void> {
     if (!this.currentRom) {
       this.setStatus('Önce bir oyun dosyası seç (.nes, .chd/.bin, .swf veya .html).', 'warn');
       return;
     }
-    const chosenMode = await this.askRoomConnectionMode();
+    const chosenMode = presetMode ?? (await this.askRoomConnectionMode());
     if (!chosenMode) return;
 
     const btn = $<HTMLButtonElement>('btn-create-offer');
@@ -1628,6 +1638,8 @@ class Mrtcade {
     });
 
     const roomCode = createNanoidRoomCode();
+    this.activeHostedRoomCode = roomCode;
+    this.role = 'host';
     const box = $<HTMLInputElement>('txt-host-offer');
     box.value = roomCode;
     $<HTMLButtonElement>('btn-copy-offer').disabled = false;
@@ -1664,6 +1676,7 @@ class Mrtcade {
           isPublic: this.settings.publicRoom,
           password: hostPassword,
           connectionMode: chosenMode,
+          authToken: this.account.getToken() || undefined,
         }
       );
 
@@ -2011,6 +2024,7 @@ class Mrtcade {
         // Check local IndexedDB cache!
         const cached = await romCache.get(targetHash);
         if (cached) {
+          this.setView('play');
           await this.loadRom(cached, true);
           this.engine?.setPaused(true);
           this.transport.sendControl({ type: 'ROM_HAVE', payload: { sha256: targetHash } });
@@ -2211,7 +2225,11 @@ class Mrtcade {
   }
 
   private async onStateReceived(frame: number, bytes: Uint8Array, isInitialZeroSync: boolean): Promise<void> {
-    await this.engine?.applySynchronizedState(frame, bytes);
+    try {
+      await this.engine?.applySynchronizedState(frame, bytes);
+    } catch (err) {
+      console.warn('Guest applySynchronizedState fallback:', err);
+    }
     if (isInitialZeroSync) {
       this.engine?.setPaused(true);
       this.transport.sendControl({ type: 'INIT_READY', payload: { hash: this.currentRom?.hash ?? '' } });
@@ -6275,12 +6293,16 @@ class Mrtcade {
         : isStation
           ? entry.game.title
           : entry.item.title;
+      const backupMedia = mediaBackup.lookup(
+        isLocal ? entry.meta.hash : isStation && entry.game.steamAppId ? `STEAM_${entry.game.steamAppId}` : '',
+        title
+      );
       const serverCoverFallback = isLocal
         ? this.customServerGames.find((g) => g.title.toLowerCase() === title.toLowerCase())?.coverUrl
         : '';
       const cover = isStation
-        ? buildStationCoverUrl(entry.game, this.station.state.customSystems)
-        : (isLocal ? entry.meta.coverUrl : entry.item.coverUrl) || serverCoverFallback;
+        ? buildStationCoverUrl(entry.game, this.station.state.customSystems) || backupMedia?.coverUrl || ''
+        : (isLocal ? entry.meta.coverUrl : entry.item.coverUrl) || backupMedia?.coverUrl || serverCoverFallback;
 
       const coverDiv = document.createElement('div');
       coverDiv.className = 'gcard-cover';
@@ -6311,6 +6333,21 @@ class Mrtcade {
         m.className = 'gcard-mono';
         m.textContent = con.toUpperCase();
         coverDiv.appendChild(m);
+        // Auto-fetch open-source cover art (Libretro Thumbnails CDN / Steam / Wikipedia)
+        const srv = this.resolveEffectiveServerUrl() || 'https://mrtcade.online';
+        const covHash = isLocal ? entry.meta.hash : isStation && entry.game.steamAppId ? `STEAM_${entry.game.steamAppId}` : '';
+        const covSys = isStation ? (entry.game.steamAppId ? 'steam' : entry.game.system) : con.toLowerCase();
+        const covSteamId = isStation ? entry.game.steamAppId : undefined;
+        void mediaBackup.resolveCoverArt(srv, { hash: covHash, title, system: covSys, steamAppId: covSteamId }).then((url) => {
+          if (!url || !coverDiv.isConnected || coverDiv.querySelector('img')) return;
+          const img = document.createElement('img');
+          img.src = url;
+          img.alt = title;
+          img.loading = 'lazy';
+          img.onerror = () => img.remove();
+          m.remove();
+          coverDiv.appendChild(img);
+        });
       }
 
       if (isStation) {
@@ -7380,8 +7417,98 @@ class Mrtcade {
 
   private getCurrentHostRoomCode(): string {
     if (this.role !== 'host') return '';
+    if (this.activeHostedRoomCode && this.activeHostedRoomCode.length >= 4) {
+      return this.activeHostedRoomCode;
+    }
     const raw = (document.getElementById('txt-host-offer') as HTMLInputElement | null)?.value?.trim() || '';
     return raw.length >= 4 && raw.length <= 24 && !raw.includes(':') ? raw : '';
+  }
+
+  private async inviteFriendToPlay(friend: { id: string; username: string; avatarDataUrl?: string }): Promise<void> {
+    const isTr = this.settings.lang === 'tr';
+    let code = this.getCurrentHostRoomCode();
+    if (!code) {
+      if (!this.currentRom) {
+        this.setStatus(
+          isTr
+            ? `${friend.username} kullanıcısını davet etmek için önce bir oyun başlat.`
+            : `Launch a game first to invite ${friend.username}.`,
+          'warn'
+        );
+        return;
+      }
+      // Auto-host the currently loaded game so inviting a friend is 1 click
+      void this.createOffer('direct-p2p');
+      for (let i = 0; i < 20; i++) {
+        await new Promise((r) => window.setTimeout(r, 150));
+        code = this.getCurrentHostRoomCode();
+        if (code) break;
+      }
+      if (!code) return;
+    }
+    const game = this.currentRom ? this.currentRom.name.replace(/\.[^.]+$/, '') : 'mrtcade Room';
+    const con = this.currentRom?.consoleType || 'nes';
+    this.p2pChat.sendInstantRoomInvite(friend.id, code, game, con);
+    void this.p2pChat.sendRoomInvite(friend.id, friend.username, friend.avatarDataUrl || '', code, game);
+    this.setStatus(
+      isTr ? `${friend.username} oyuna davet edildi (${game} · ${code})!` : `Invited ${friend.username} to ${game} (${code})!`,
+      'ok'
+    );
+  }
+
+  private showIncomingFriendInviteToast(inv: {
+    fromUserId: string;
+    fromUsername: string;
+    fromAvatar: string;
+    roomCode: string;
+    game: string;
+    consoleType: string;
+  }): void {
+    const isTr = this.settings.lang === 'tr';
+    document.getElementById('mrt-friend-invite-toast')?.remove();
+    const toast = document.createElement('div');
+    toast.id = 'mrt-friend-invite-toast';
+    toast.className = 'mrt-invite-toast';
+
+    const av = document.createElement('span');
+    av.className = 'frd-av';
+    this.setAvatarNode(av, inv.fromAvatar, inv.fromUsername);
+
+    const body = document.createElement('div');
+    body.className = 'mrt-invite-toast-body';
+    const title = document.createElement('strong');
+    title.textContent = isTr ? `${inv.fromUsername} seni oyuna davet etti` : `${inv.fromUsername} invited you to play`;
+    const sub = document.createElement('small');
+    sub.textContent = `${inv.game} · ${(inv.consoleType || 'NES').toUpperCase()} · ${inv.roomCode}`;
+    body.append(title, sub);
+
+    const acts = document.createElement('div');
+    acts.className = 'mrt-invite-toast-acts';
+    const joinBtn = document.createElement('button');
+    joinBtn.type = 'button';
+    joinBtn.className = 'btn btn-sm btn-accent';
+    joinBtn.textContent = isTr ? 'Katıl' : 'Join';
+    joinBtn.addEventListener('click', () => {
+      toast.remove();
+      document.getElementById('friends-drawer-wrap')?.classList.add('hidden');
+      if (this.bigPicture?.isActive()) this.bigPicture.exit();
+      this.setView('play');
+      this.setPanelMode('guest');
+      $<HTMLInputElement>('txt-guest-offer-input').value = inv.roomCode;
+      void this.joinWithCode();
+    });
+    const dismissBtn = document.createElement('button');
+    dismissBtn.type = 'button';
+    dismissBtn.className = 'btn btn-sm';
+    dismissBtn.textContent = isTr ? 'Reddet' : 'Decline';
+    dismissBtn.addEventListener('click', () => toast.remove());
+    acts.append(joinBtn, dismissBtn);
+
+    toast.append(av, body, acts);
+    document.body.appendChild(toast);
+    window.setTimeout(() => {
+      if (toast.isConnected) toast.remove();
+    }, 35_000);
   }
 
   private updateFriendsBadgeCount(count: number): void {
@@ -7471,16 +7598,8 @@ class Mrtcade {
       if (this.activeChatPeer) void this.openSteamProfile(this.activeChatPeer.id);
     });
     document.getElementById('frd-chat-send-invite')?.addEventListener('click', () => {
-      const code = this.getCurrentHostRoomCode();
-      if (!this.activeChatPeer || !code) return;
-      const game = this.currentRom ? this.currentRom.name.replace(/\.[^.]+$/, '') : 'mrtcade Room';
-      void this.p2pChat.sendRoomInvite(
-        this.activeChatPeer.id,
-        this.activeChatPeer.username,
-        this.activeChatPeer.avatarDataUrl,
-        code,
-        game
-      );
+      if (!this.activeChatPeer) return;
+      void this.inviteFriendToPlay(this.activeChatPeer);
     });
     let typingStopTimer: number | null = null;
     const chatInput = document.getElementById('frd-chat-input') as HTMLInputElement | null;
@@ -7519,6 +7638,9 @@ class Mrtcade {
 
     this.p2pChat.setOnIncomingMessage((_peerId, peerName, text) => {
       this.setStatus(`${peerName}: ${text.slice(0, 64)}`, 'info');
+    });
+    this.p2pChat.setOnRoomInvite((inv) => {
+      this.showIncomingFriendInviteToast(inv);
     });
 
     // Steam-Style Profile Modal controls & live cosmetic preview
@@ -7872,6 +7994,15 @@ class Mrtcade {
               void this.joinWithCode();
             });
             acts.appendChild(joinBtn);
+          } else if (f.online && (this.getCurrentHostRoomCode() || this.currentRom)) {
+            const invBtn = document.createElement('button');
+            invBtn.type = 'button';
+            invBtn.className = 'btn btn-sm btn-accent';
+            invBtn.textContent = lang === 'tr' ? 'Davet Et' : 'Invite';
+            invBtn.addEventListener('click', () => {
+              void this.inviteFriendToPlay(f);
+            });
+            acts.appendChild(invBtn);
           }
           const chatBtn = document.createElement('button');
           chatBtn.type = 'button';
@@ -7929,7 +8060,7 @@ class Mrtcade {
               ? tr(lang, 'p2pStateOffline')
               : tr(lang, 'p2pStateReady');
     }
-    invBtn?.classList.toggle('hidden', !this.getCurrentHostRoomCode());
+    invBtn?.classList.toggle('hidden', !(this.getCurrentHostRoomCode() || this.currentRom));
     if (typEl) {
       typEl.classList.toggle('hidden', !view.typing);
       typEl.textContent = `${view.peerName}…`;

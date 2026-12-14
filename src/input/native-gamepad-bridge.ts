@@ -1,11 +1,18 @@
 import { nativeGetGamepads } from '../cores/libretro-wasm-core';
 import { normalizeGamepad } from './gamepad-normalizer';
 
+interface NativePadBatteryDto {
+  level?: number | null;
+  charging?: boolean;
+  wireless?: boolean;
+}
+
 interface NativePadDto {
   index: number;
   id: string;
   buttons: number[];
   axes: number[];
+  battery?: NativePadBatteryDto | null;
 }
 
 let cachedNativePads: Gamepad[] = [];
@@ -37,7 +44,7 @@ function toGamepad(dto: NativePadDto, idxOffset: number): Gamepad {
     Number(dto.axes?.[2] ?? 0) || 0,
     Number(dto.axes?.[3] ?? 0) || 0,
   ];
-  return {
+  const pad: any = {
     id: dto.id || 'Bluetooth HID Controller',
     index: idxOffset + (dto.index || 0),
     connected: true,
@@ -47,7 +54,48 @@ function toGamepad(dto: NativePadDto, idxOffset: number): Gamepad {
     buttons: btns,
     hapticActuators: [],
     vibrationActuator: null as unknown as GamepadHapticActuator,
-  } as Gamepad;
+  };
+  if (dto.battery) {
+    pad.battery = {
+      level: typeof dto.battery.level === 'number' ? dto.battery.level : undefined,
+      charging: Boolean(dto.battery.charging),
+      wireless: Boolean(dto.battery.wireless),
+    };
+  }
+  return pad as Gamepad;
+}
+
+function mergeNativeAndBrowserPad(nativePad: Gamepad, browserPad: Gamepad): Gamepad {
+  const len = Math.max(nativePad.buttons.length, browserPad.buttons.length, 17);
+  const buttons: GamepadButton[] = [];
+  for (let i = 0; i < len; i++) {
+    const nb = nativePad.buttons[i];
+    const bb = browserPad.buttons[i];
+    const nv = nb ? nb.value : 0;
+    const bv = bb ? bb.value : 0;
+    const val = Math.max(nv, bv);
+    const pressed = Boolean(nb?.pressed || bb?.pressed || val > 0.5);
+    buttons.push({ pressed, touched: pressed || val > 0.05, value: val });
+  }
+  const axes: number[] = [];
+  for (let i = 0; i < 4; i++) {
+    const na = Number(nativePad.axes[i] ?? 0) || 0;
+    const ba = Number(browserPad.axes[i] ?? 0) || 0;
+    axes.push(Math.abs(na) >= Math.abs(ba) ? na : ba);
+  }
+  const merged: any = {
+    id: nativePad.id,
+    index: nativePad.index,
+    connected: true,
+    timestamp: performance.now(),
+    mapping: 'standard',
+    axes,
+    buttons,
+    hapticActuators: (browserPad as any).hapticActuators ?? [],
+    vibrationActuator: (browserPad as any).vibrationActuator ?? null,
+    battery: (nativePad as any).battery ?? (browserPad as any).battery,
+  };
+  return merged as Gamepad;
 }
 
 export function startNativeGamepadBridge(): void {
@@ -97,7 +145,7 @@ export function startNativeGamepadBridge(): void {
 
 /**
  * Unified physical gamepads list across Browser Gamepad API + Windows Native HID/XInput Bluetooth bridge.
- * Eliminates the Chromium/WebView2 bug where Bluetooth-paired DualSense/DS4/HID controllers are invisible.
+ * Never lets a frozen Chromium/WebView2 Bluetooth DualSense object shadow live native Windows HID input!
  */
 export function getPhysicalGamepads(): Gamepad[] {
   const browserPads: Gamepad[] = [];
@@ -109,8 +157,10 @@ export function getPhysicalGamepads(): Gamepad[] {
     }
   } catch {}
 
-  if (browserPads.length > 0) {
-    return browserPads;
+  if (cachedNativePads.length > 0) {
+    if (browserPads.length === 0) return cachedNativePads;
+    // Prefer live native Windows HID/XInput as primary and OR-combine browser input on top
+    return cachedNativePads.map((np, i) => (browserPads[i] ? mergeNativeAndBrowserPad(np, browserPads[i]) : np));
   }
-  return cachedNativePads;
+  return browserPads;
 }

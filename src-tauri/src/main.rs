@@ -627,6 +627,371 @@ extern "system" {
     fn XInputGetState(dw_user_index: u32, p_state: *mut XInputStateRaw) -> u32;
 }
 
+#[cfg(windows)]
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct WinGuid {
+    data1: u32,
+    data2: u16,
+    data3: u16,
+    data4: [u8; 8],
+}
+
+#[cfg(windows)]
+#[repr(C)]
+struct SpDeviceInterfaceData {
+    cb_size: u32,
+    interface_class_guid: WinGuid,
+    flags: u32,
+    reserved: usize,
+}
+
+#[cfg(windows)]
+#[repr(C)]
+struct HidAttributes {
+    size: u32,
+    vendor_id: u16,
+    product_id: u16,
+    version_number: u16,
+}
+
+#[cfg(windows)]
+#[repr(C)]
+struct HidpCaps {
+    usage: u16,
+    usage_page: u16,
+    input_report_byte_length: u16,
+    output_report_byte_length: u16,
+    feature_report_byte_length: u16,
+    reserved: [u16; 17],
+    number_link_collection_nodes: u16,
+    number_input_button_caps: u16,
+    number_input_value_caps: u16,
+    number_input_data_indices: u16,
+    number_output_button_caps: u16,
+    number_output_value_caps: u16,
+    number_output_data_indices: u16,
+    number_feature_button_caps: u16,
+    number_feature_value_caps: u16,
+    number_feature_data_indices: u16,
+}
+
+#[cfg(windows)]
+#[repr(C)]
+struct WinOverlapped {
+    internal: usize,
+    internal_high: usize,
+    offset: u32,
+    offset_high: u32,
+    h_event: *mut std::ffi::c_void,
+}
+
+#[cfg(windows)]
+#[link(name = "hid")]
+extern "system" {
+    fn HidD_GetHidGuid(hid_guid: *mut WinGuid);
+    fn HidD_GetAttributes(hid_device_object: *mut std::ffi::c_void, attributes: *mut HidAttributes) -> u8;
+    fn HidD_GetPreparsedData(hid_device_object: *mut std::ffi::c_void, preparsed_data: *mut *mut std::ffi::c_void) -> u8;
+    fn HidD_FreePreparsedData(preparsed_data: *mut std::ffi::c_void) -> u8;
+    fn HidP_GetCaps(preparsed_data: *mut std::ffi::c_void, capabilities: *mut HidpCaps) -> i32;
+}
+
+#[cfg(windows)]
+#[link(name = "setupapi")]
+extern "system" {
+    fn SetupDiGetClassDevsW(class_guid: *const WinGuid, enumerator: *const u16, hwnd_parent: *mut std::ffi::c_void, flags: u32) -> *mut std::ffi::c_void;
+    fn SetupDiEnumDeviceInterfaces(device_info_set: *mut std::ffi::c_void, device_info_data: *mut std::ffi::c_void, interface_class_guid: *const WinGuid, member_index: u32, device_interface_data: *mut SpDeviceInterfaceData) -> i32;
+    fn SetupDiGetDeviceInterfaceDetailW(device_info_set: *mut std::ffi::c_void, device_interface_data: *mut SpDeviceInterfaceData, device_interface_detail_data: *mut u8, device_interface_detail_data_size: u32, required_size: *mut u32, device_info_data: *mut std::ffi::c_void) -> i32;
+    fn SetupDiDestroyDeviceInfoList(device_info_set: *mut std::ffi::c_void) -> i32;
+}
+
+#[cfg(windows)]
+#[link(name = "kernel32")]
+extern "system" {
+    fn CreateFileW(file_name: *const u16, desired_access: u32, share_mode: u32, security_attributes: *mut std::ffi::c_void, creation_disposition: u32, flags_and_attributes: u32, template_file: *mut std::ffi::c_void) -> *mut std::ffi::c_void;
+    fn ReadFile(file: *mut std::ffi::c_void, buffer: *mut u8, number_of_bytes_to_read: u32, number_of_bytes_read: *mut u32, overlapped: *mut WinOverlapped) -> i32;
+    fn CloseHandle(object: *mut std::ffi::c_void) -> i32;
+    fn CreateEventW(security_attributes: *mut std::ffi::c_void, manual_reset: i32, initial_state: i32, name: *const u16) -> *mut std::ffi::c_void;
+    fn WaitForSingleObject(handle: *mut std::ffi::c_void, dw_milliseconds: u32) -> u32;
+    fn GetOverlappedResult(file: *mut std::ffi::c_void, overlapped: *mut WinOverlapped, number_of_bytes_transferred: *mut u32, wait: i32) -> i32;
+    fn CancelIo(file: *mut std::ffi::c_void) -> i32;
+    fn GetLastError() -> u32;
+}
+
+#[cfg(windows)]
+#[derive(Clone)]
+struct SonyHidPadSnapshot {
+    id: String,
+    buttons: Vec<f32>,
+    axes: Vec<f32>,
+    battery_level: Option<f32>,
+    charging: bool,
+    wireless: bool,
+}
+
+#[cfg(windows)]
+static SONY_HID_PAD: std::sync::OnceLock<Mutex<Option<SonyHidPadSnapshot>>> = std::sync::OnceLock::new();
+
+#[cfg(windows)]
+static SONY_HID_THREAD_STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(windows)]
+fn decode_hat_nibble(n: u8) -> (bool, bool, bool, bool) {
+    match n & 0x0F {
+        0 => (true, false, false, false),
+        1 => (true, false, false, true),
+        2 => (false, false, false, true),
+        3 => (false, true, false, true),
+        4 => (false, true, false, false),
+        5 => (false, true, true, false),
+        6 => (false, false, true, false),
+        7 => (true, false, true, false),
+        _ => (false, false, false, false),
+    }
+}
+
+#[cfg(windows)]
+fn u8_to_axis(v: u8) -> f32 {
+    let f = (v as f32 / 127.5) - 1.0;
+    if f.abs() < 0.04 { 0.0 } else { f.clamp(-1.0, 1.0) }
+}
+
+#[cfg(windows)]
+fn decode_sony_hid_report(pid: u16, input_len: usize, buf: &[u8], n: usize) -> Option<SonyHidPadSnapshot> {
+    if n < 10 { return None; }
+    let is_ds5 = pid == 0x0CE6 || pid == 0x0DF2;
+    let is_bt = input_len >= 78 || buf[0] == 0x31 || buf[0] == 0x11;
+    let rep = buf[0];
+
+    let (lx, ly, rx, ry, b0, b1, b2, l2_a, r2_a, bat_byte): (f32, f32, f32, f32, u8, u8, u8, f32, f32, Option<u8>) = if is_ds5 {
+        if rep == 0x31 && n >= 12 {
+            (
+                u8_to_axis(buf[2]), u8_to_axis(buf[3]), u8_to_axis(buf[4]), u8_to_axis(buf[5]),
+                buf[9], buf[10], buf[11], buf[6] as f32 / 255.0, buf[7] as f32 / 255.0,
+                if n >= 55 { Some(buf[54]) } else { None },
+            )
+        } else if rep == 0x01 && !is_bt && n >= 11 {
+            (
+                u8_to_axis(buf[1]), u8_to_axis(buf[2]), u8_to_axis(buf[3]), u8_to_axis(buf[4]),
+                buf[8], buf[9], buf[10], buf[5] as f32 / 255.0, buf[6] as f32 / 255.0,
+                if n >= 54 { Some(buf[53]) } else { None },
+            )
+        } else if rep == 0x01 && n >= 10 {
+            // DualSense Bluetooth Basic Report 0x01
+            (
+                u8_to_axis(buf[1]), u8_to_axis(buf[2]), u8_to_axis(buf[3]), u8_to_axis(buf[4]),
+                buf[5], buf[6], buf[7], buf[8] as f32 / 255.0, buf[9] as f32 / 255.0,
+                None,
+            )
+        } else {
+            return None;
+        }
+    } else {
+        // DualShock 4
+        if rep == 0x11 && n >= 12 {
+            (
+                u8_to_axis(buf[3]), u8_to_axis(buf[4]), u8_to_axis(buf[5]), u8_to_axis(buf[6]),
+                buf[7], buf[8], buf[9], buf[10] as f32 / 255.0, buf[11] as f32 / 255.0,
+                if n >= 33 { Some(buf[32]) } else { None },
+            )
+        } else if rep == 0x01 && n >= 10 {
+            (
+                u8_to_axis(buf[1]), u8_to_axis(buf[2]), u8_to_axis(buf[3]), u8_to_axis(buf[4]),
+                buf[5], buf[6], buf[7], buf[8] as f32 / 255.0, buf[9] as f32 / 255.0,
+                if !is_bt && n >= 31 { Some(buf[30]) } else { None },
+            )
+        } else {
+            return None;
+        }
+    };
+
+    let (up, down, left, right) = decode_hat_nibble(b0 & 0x0F);
+    let bf = |v: bool| -> f32 { if v { 1.0 } else { 0.0 } };
+    let sq = (b0 & 0x10) != 0;
+    let cr = (b0 & 0x20) != 0;
+    let ci = (b0 & 0x40) != 0;
+    let tr = (b0 & 0x80) != 0;
+    let l1 = (b1 & 0x01) != 0;
+    let r1 = (b1 & 0x02) != 0;
+    let l2 = (b1 & 0x04) != 0;
+    let r2 = (b1 & 0x08) != 0;
+    let create = (b1 & 0x10) != 0;
+    let options = (b1 & 0x20) != 0;
+    let l3 = (b1 & 0x40) != 0;
+    let r3 = (b1 & 0x80) != 0;
+    let ps_btn = (b2 & 0x01) != 0 || (b2 & 0x02) != 0;
+
+    let (battery_level, charging) = if let Some(raw) = bat_byte {
+        let lvl = (((raw & 0x0F).min(9) + 1) as f32 / 10.0).clamp(0.05, 1.0);
+        let chg = (raw & 0x10) != 0;
+        (Some(lvl), chg)
+    } else {
+        (None, !is_bt)
+    };
+
+    let label = if is_ds5 {
+        if is_bt { "DualSense Wireless Controller (Bluetooth HID)" } else { "DualSense Wireless Controller (USB HID)" }
+    } else {
+        if is_bt { "DualShock 4 Wireless Controller (Bluetooth HID)" } else { "DualShock 4 Wireless Controller (USB HID)" }
+    };
+
+    Some(SonyHidPadSnapshot {
+        id: label.to_string(),
+        buttons: vec![
+            bf(cr), bf(ci), bf(sq), bf(tr),
+            bf(l1), bf(r1), l2_a.max(bf(l2)), r2_a.max(bf(r2)),
+            bf(create), bf(options), bf(l3), bf(r3),
+            bf(up), bf(down), bf(left), bf(right),
+            bf(ps_btn),
+        ],
+        axes: vec![lx, ly, rx, ry],
+        battery_level,
+        charging,
+        wireless: is_bt,
+    })
+}
+
+#[cfg(windows)]
+fn open_first_sony_hid_device() -> Option<(*mut std::ffi::c_void, u16, usize)> {
+    const DIGCF_PRESENT: u32 = 0x0000_0002;
+    const DIGCF_DEVICEINTERFACE: u32 = 0x0000_0010;
+    const GENERIC_READ: u32 = 0x8000_0000;
+    const FILE_SHARE_RW: u32 = 0x0000_0001 | 0x0000_0002;
+    const OPEN_EXISTING: u32 = 3;
+    const FILE_FLAG_OVERLAPPED: u32 = 0x4000_0000;
+    let invalid = (-1isize) as *mut std::ffi::c_void;
+
+    unsafe {
+        let mut guid = WinGuid { data1: 0, data2: 0, data3: 0, data4: [0; 8] };
+        HidD_GetHidGuid(&mut guid);
+        let dev_info = SetupDiGetClassDevsW(&guid, std::ptr::null(), std::ptr::null_mut(), DIGCF_PRESENT | DIGCF_DEVICEINTERFACE);
+        if dev_info.is_null() || dev_info == invalid {
+            return None;
+        }
+        let mut found = None;
+        let mut idx = 0u32;
+        loop {
+            let mut iface = SpDeviceInterfaceData {
+                cb_size: std::mem::size_of::<SpDeviceInterfaceData>() as u32,
+                interface_class_guid: guid,
+                flags: 0,
+                reserved: 0,
+            };
+            if SetupDiEnumDeviceInterfaces(dev_info, std::ptr::null_mut(), &guid, idx, &mut iface) == 0 {
+                break;
+            }
+            idx += 1;
+            let mut req_size = 0u32;
+            SetupDiGetDeviceInterfaceDetailW(dev_info, &mut iface, std::ptr::null_mut(), 0, &mut req_size, std::ptr::null_mut());
+            if req_size < 8 || req_size > 4096 {
+                continue;
+            }
+            let mut detail_buf = vec![0u8; req_size as usize];
+            let cb_detail: u32 = if cfg!(target_pointer_width = "64") { 8 } else { 6 };
+            detail_buf[0..4].copy_from_slice(&cb_detail.to_le_bytes());
+            if SetupDiGetDeviceInterfaceDetailW(dev_info, &mut iface, detail_buf.as_mut_ptr(), req_size, std::ptr::null_mut(), std::ptr::null_mut()) == 0 {
+                continue;
+            }
+            let path_u16: Vec<u16> = detail_buf[4..]
+                .chunks_exact(2)
+                .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                .take_while(|&ch| ch != 0)
+                .chain(std::iter::once(0u16))
+                .collect();
+            let h = CreateFileW(path_u16.as_ptr(), GENERIC_READ, FILE_SHARE_RW, std::ptr::null_mut(), OPEN_EXISTING, FILE_FLAG_OVERLAPPED, std::ptr::null_mut());
+            if h.is_null() || h == invalid {
+                continue;
+            }
+            let mut attrs = HidAttributes { size: std::mem::size_of::<HidAttributes>() as u32, vendor_id: 0, product_id: 0, version_number: 0 };
+            if HidD_GetAttributes(h, &mut attrs) != 0
+                && attrs.vendor_id == 0x054C
+                && matches!(attrs.product_id, 0x0CE6 | 0x0DF2 | 0x05C4 | 0x09CC)
+            {
+                let mut pp: *mut std::ffi::c_void = std::ptr::null_mut();
+                let mut in_len = 78usize;
+                let mut is_gamepad = true;
+                if HidD_GetPreparsedData(h, &mut pp) != 0 && !pp.is_null() {
+                    let mut caps: HidpCaps = std::mem::zeroed();
+                    if HidP_GetCaps(pp, &mut caps) >= 0 {
+                        is_gamepad = caps.usage_page == 0x01 && (caps.usage == 0x05 || caps.usage == 0x04);
+                        if caps.input_report_byte_length >= 10 {
+                            in_len = caps.input_report_byte_length as usize;
+                        }
+                    }
+                    HidD_FreePreparsedData(pp);
+                }
+                if is_gamepad {
+                    found = Some((h, attrs.product_id, in_len));
+                    break;
+                }
+            }
+            CloseHandle(h);
+        }
+        SetupDiDestroyDeviceInfoList(dev_info);
+        found
+    }
+}
+
+#[cfg(windows)]
+fn ensure_sony_hid_reader_started() {
+    let store = SONY_HID_PAD.get_or_init(|| Mutex::new(None));
+    if SONY_HID_THREAD_STARTED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    let _ = std::thread::Builder::new().name("mrtcade-sony-hid".to_string()).spawn(move || {
+        loop {
+            let Some((handle, pid, input_len)) = open_first_sony_hid_device() else {
+                if let Ok(mut g) = store.lock() { *g = None; }
+                std::thread::sleep(std::time::Duration::from_millis(900));
+                continue;
+            };
+            let evt = unsafe { CreateEventW(std::ptr::null_mut(), 1, 0, std::ptr::null()) };
+            let mut buf = vec![0u8; input_len.max(78)];
+            let mut consecutive_errs = 0u32;
+            loop {
+                let mut ov = WinOverlapped { internal: 0, internal_high: 0, offset: 0, offset_high: 0, h_event: evt };
+                let mut read_bytes = 0u32;
+                let ok = unsafe { ReadFile(handle, buf.as_mut_ptr(), buf.len() as u32, &mut read_bytes, &mut ov) };
+                let got_data = if ok != 0 {
+                    true
+                } else {
+                    let err = unsafe { GetLastError() };
+                    if err == 997 {
+                        // ERROR_IO_PENDING
+                        let wr = unsafe { WaitForSingleObject(evt, 80) };
+                        if wr == 0 {
+                            unsafe { GetOverlappedResult(handle, &mut ov, &mut read_bytes, 0) != 0 }
+                        } else {
+                            unsafe { CancelIo(handle); }
+                            continue;
+                        }
+                    } else {
+                        false
+                    }
+                };
+                if got_data && read_bytes >= 10 {
+                    consecutive_errs = 0;
+                    if let Some(snap) = decode_sony_hid_report(pid, input_len, &buf, read_bytes as usize) {
+                        if let Ok(mut g) = store.lock() { *g = Some(snap); }
+                    }
+                } else {
+                    consecutive_errs += 1;
+                    if consecutive_errs >= 3 {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+            }
+            unsafe {
+                if !evt.is_null() { CloseHandle(evt); }
+                CloseHandle(handle);
+            }
+            if let Ok(mut g) = store.lock() { *g = None; }
+            std::thread::sleep(std::time::Duration::from_millis(600));
+        }
+    });
+}
+
 fn norm_u16_axis(val: u32, min: u32, max: u32) -> f32 {
     let span = if max > min { (max - min) as f32 } else { 65535.0 };
     let v = ((val as f32 - min as f32) / span) * 2.0 - 1.0;
@@ -648,8 +1013,31 @@ fn decode_pov_deg(pov: u32) -> (bool, bool, bool, bool) {
 fn poll_native_gamepads() -> serde_json::Value {
     #[cfg(windows)]
     {
+        ensure_sony_hid_reader_started();
         let mut pads: Vec<serde_json::Value> = Vec::new();
         let mut xinput_count = 0usize;
+        let mut sony_hid_active = false;
+
+        // 0. Direct Windows HID Sony DualSense / DualShock 4 (Bluetooth + USB, zero drivers needed!)
+        if let Some(store) = SONY_HID_PAD.get() {
+            if let Ok(g) = store.lock() {
+                if let Some(snap) = g.as_ref() {
+                    sony_hid_active = true;
+                    let bat_json = if let Some(lvl) = snap.battery_level {
+                        serde_json::json!({ "level": lvl, "charging": snap.charging, "wireless": snap.wireless })
+                    } else {
+                        serde_json::json!({ "level": serde_json::Value::Null, "charging": snap.charging, "wireless": snap.wireless })
+                    };
+                    pads.push(serde_json::json!({
+                        "index": pads.len(),
+                        "id": snap.id,
+                        "buttons": snap.buttons,
+                        "axes": snap.axes,
+                        "battery": bat_json
+                    }));
+                }
+            }
+        }
 
         // 1. XInput (Xbox Bluetooth/USB & virtual XInput adapters)
         for slot in 0u32..4 {
@@ -744,6 +1132,9 @@ fn poll_native_gamepads() -> serde_json::Value {
                 String::new()
             };
             let is_sony = vid == 0x054C || raw_name.to_lowercase().contains("dualsense") || raw_name.to_lowercase().contains("wireless controller");
+            if sony_hid_active && is_sony {
+                continue;
+            }
             let label = if vid == 0x054C && (pid == 0x0CE6 || pid == 0x0DF2) {
                 "DualSense Wireless Controller (Bluetooth HID)".to_string()
             } else if vid == 0x054C && (pid == 0x05C4 || pid == 0x09CC) {

@@ -1639,6 +1639,362 @@ namespace MrtcadeHost
         [DllImport("winmm.dll", EntryPoint = "joyGetDevCapsW", CharSet = CharSet.Unicode)]
         private static extern uint JoyGetDevCapsWNative(uint uJoyID, out JoyCapsWNative pjc, uint cbjc);
 
+        [StructLayout(LayoutKind.Sequential)]
+        private struct SpDeviceInterfaceDataNative
+        {
+            public uint cbSize;
+            public Guid InterfaceClassGuid;
+            public uint Flags;
+            public IntPtr Reserved;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct HidAttributesNative
+        {
+            public uint Size;
+            public ushort VendorID;
+            public ushort ProductID;
+            public ushort VersionNumber;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct HidpCapsNative
+        {
+            public ushort Usage;
+            public ushort UsagePage;
+            public ushort InputReportByteLength;
+            public ushort OutputReportByteLength;
+            public ushort FeatureReportByteLength;
+            [MarshalAs(UnmanagedType.ByValArray, SizeConst = 17)]
+            public ushort[] Reserved;
+            public ushort NumberLinkCollectionNodes;
+            public ushort NumberInputButtonCaps;
+            public ushort NumberInputValueCaps;
+            public ushort NumberInputDataIndices;
+            public ushort NumberOutputButtonCaps;
+            public ushort NumberOutputValueCaps;
+            public ushort NumberOutputDataIndices;
+            public ushort NumberFeatureButtonCaps;
+            public ushort NumberFeatureValueCaps;
+            public ushort NumberFeatureDataIndices;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct NativeOverlappedEx
+        {
+            public IntPtr InternalLow;
+            public IntPtr InternalHigh;
+            public int OffsetLow;
+            public int OffsetHigh;
+            public IntPtr EventHandle;
+        }
+
+        [DllImport("hid.dll", SetLastError = true)]
+        private static extern void HidD_GetHidGuid(out Guid hidGuid);
+
+        [DllImport("hid.dll", SetLastError = true)]
+        private static extern bool HidD_GetAttributes(IntPtr hidDeviceObject, ref HidAttributesNative attributes);
+
+        [DllImport("hid.dll", SetLastError = true)]
+        private static extern bool HidD_GetPreparsedData(IntPtr hidDeviceObject, out IntPtr preparsedData);
+
+        [DllImport("hid.dll", SetLastError = true)]
+        private static extern bool HidD_FreePreparsedData(IntPtr preparsedData);
+
+        [DllImport("hid.dll", SetLastError = true)]
+        private static extern int HidP_GetCaps(IntPtr preparsedData, out HidpCapsNative capabilities);
+
+        [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern IntPtr SetupDiGetClassDevs(ref Guid classGuid, string enumerator, IntPtr hwndParent, uint flags);
+
+        [DllImport("setupapi.dll", SetLastError = true)]
+        private static extern bool SetupDiEnumDeviceInterfaces(IntPtr deviceInfoSet, IntPtr deviceInfoData, ref Guid interfaceClassGuid, uint memberIndex, ref SpDeviceInterfaceDataNative deviceInterfaceData);
+
+        [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern bool SetupDiGetDeviceInterfaceDetail(IntPtr deviceInfoSet, ref SpDeviceInterfaceDataNative deviceInterfaceData, IntPtr detailData, uint detailDataSize, out uint requiredSize, IntPtr deviceInfoData);
+
+        [DllImport("setupapi.dll", SetLastError = true)]
+        private static extern bool SetupDiDestroyDeviceInfoList(IntPtr deviceInfoSet);
+
+        [DllImport("kernel32.dll", EntryPoint = "CreateFileW", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern IntPtr CreateHidFile(string lpFileName, uint dwDesiredAccess, uint dwShareMode, IntPtr lpSecurityAttributes, uint dwCreationDisposition, uint dwFlagsAndAttributes, IntPtr hTemplateFile);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool ReadFile(IntPtr hFile, byte[] lpBuffer, uint nNumberOfBytesToRead, out uint lpNumberOfBytesRead, ref NativeOverlappedEx lpOverlapped);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool CloseHandle(IntPtr hObject);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern IntPtr CreateEvent(IntPtr lpEventAttributes, bool bManualReset, bool bInitialState, string lpName);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern uint WaitForSingleObject(IntPtr hHandle, uint dwMilliseconds);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool GetOverlappedResult(IntPtr hFile, ref NativeOverlappedEx lpOverlapped, out uint lpNumberOfBytesTransferred, bool bWait);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool CancelIo(IntPtr hFile);
+
+        private sealed class SonyHidState
+        {
+            public string Id;
+            public double[] Buttons;
+            public double[] Axes;
+            public double? BatteryLevel;
+            public bool Charging;
+            public bool Wireless;
+        }
+
+        private static readonly object _sonyHidLock = new object();
+        private static SonyHidState _sonyHidState = null;
+        private static bool _sonyHidThreadStarted = false;
+
+        private static double U8Axis(byte v)
+        {
+            double f = ((double)v / 127.5) - 1.0;
+            if (Math.Abs(f) < 0.04) return 0.0;
+            if (f < -1.0) return -1.0;
+            if (f > 1.0) return 1.0;
+            return f;
+        }
+
+        private static SonyHidState DecodeSonyHidReport(ushort pid, int inputLen, byte[] buf, int n)
+        {
+            if (n < 10) return null;
+            bool isDs5 = (pid == 0x0CE6 || pid == 0x0DF2);
+            byte rep = buf[0];
+            bool isBt = (inputLen >= 78 || rep == 0x31 || rep == 0x11);
+
+            double lx, ly, rx, ry, l2a, r2a;
+            byte b0, b1, b2;
+            int batByte = -1;
+
+            if (isDs5)
+            {
+                if (rep == 0x31 && n >= 12)
+                {
+                    lx = U8Axis(buf[2]); ly = U8Axis(buf[3]); rx = U8Axis(buf[4]); ry = U8Axis(buf[5]);
+                    l2a = buf[6] / 255.0; r2a = buf[7] / 255.0;
+                    b0 = buf[9]; b1 = buf[10]; b2 = buf[11];
+                    if (n >= 55) batByte = buf[54];
+                }
+                else if (rep == 0x01 && !isBt && n >= 11)
+                {
+                    lx = U8Axis(buf[1]); ly = U8Axis(buf[2]); rx = U8Axis(buf[3]); ry = U8Axis(buf[4]);
+                    l2a = buf[5] / 255.0; r2a = buf[6] / 255.0;
+                    b0 = buf[8]; b1 = buf[9]; b2 = buf[10];
+                    if (n >= 54) batByte = buf[53];
+                }
+                else if (rep == 0x01 && n >= 10)
+                {
+                    lx = U8Axis(buf[1]); ly = U8Axis(buf[2]); rx = U8Axis(buf[3]); ry = U8Axis(buf[4]);
+                    b0 = buf[5]; b1 = buf[6]; b2 = buf[7];
+                    l2a = buf[8] / 255.0; r2a = buf[9] / 255.0;
+                }
+                else return null;
+            }
+            else
+            {
+                if (rep == 0x11 && n >= 12)
+                {
+                    lx = U8Axis(buf[3]); ly = U8Axis(buf[4]); rx = U8Axis(buf[5]); ry = U8Axis(buf[6]);
+                    b0 = buf[7]; b1 = buf[8]; b2 = buf[9];
+                    l2a = buf[10] / 255.0; r2a = buf[11] / 255.0;
+                    if (n >= 33) batByte = buf[32];
+                }
+                else if (rep == 0x01 && n >= 10)
+                {
+                    lx = U8Axis(buf[1]); ly = U8Axis(buf[2]); rx = U8Axis(buf[3]); ry = U8Axis(buf[4]);
+                    b0 = buf[5]; b1 = buf[6]; b2 = buf[7];
+                    l2a = buf[8] / 255.0; r2a = buf[9] / 255.0;
+                    if (!isBt && n >= 31) batByte = buf[30];
+                }
+                else return null;
+            }
+
+            int hat = b0 & 0x0F;
+            double up = (hat == 0 || hat == 1 || hat == 7) ? 1.0 : 0.0;
+            double rt = (hat == 1 || hat == 2 || hat == 3) ? 1.0 : 0.0;
+            double dn = (hat == 3 || hat == 4 || hat == 5) ? 1.0 : 0.0;
+            double lf = (hat == 5 || hat == 6 || hat == 7) ? 1.0 : 0.0;
+
+            double sq = (b0 & 0x10) != 0 ? 1.0 : 0.0;
+            double cr = (b0 & 0x20) != 0 ? 1.0 : 0.0;
+            double ci = (b0 & 0x40) != 0 ? 1.0 : 0.0;
+            double tr = (b0 & 0x80) != 0 ? 1.0 : 0.0;
+            double l1 = (b1 & 0x01) != 0 ? 1.0 : 0.0;
+            double r1 = (b1 & 0x02) != 0 ? 1.0 : 0.0;
+            double l2 = Math.Max(l2a, (b1 & 0x04) != 0 ? 1.0 : 0.0);
+            double r2 = Math.Max(r2a, (b1 & 0x08) != 0 ? 1.0 : 0.0);
+            double create = (b1 & 0x10) != 0 ? 1.0 : 0.0;
+            double options = (b1 & 0x20) != 0 ? 1.0 : 0.0;
+            double l3 = (b1 & 0x40) != 0 ? 1.0 : 0.0;
+            double r3 = (b1 & 0x80) != 0 ? 1.0 : 0.0;
+            double psBtn = ((b2 & 0x01) != 0 || (b2 & 0x02) != 0) ? 1.0 : 0.0;
+
+            double? batLvl = null;
+            bool chg = !isBt;
+            if (batByte >= 0)
+            {
+                int rawN = Math.Min(9, batByte & 0x0F);
+                batLvl = Math.Max(0.05, Math.Min(1.0, (rawN + 1) / 10.0));
+                chg = (batByte & 0x10) != 0;
+            }
+
+            SonyHidState st = new SonyHidState();
+            st.Id = isDs5
+                ? (isBt ? "DualSense Wireless Controller (Bluetooth HID)" : "DualSense Wireless Controller (USB HID)")
+                : (isBt ? "DualShock 4 Wireless Controller (Bluetooth HID)" : "DualShock 4 Wireless Controller (USB HID)");
+            st.Buttons = new double[] { cr, ci, sq, tr, l1, r1, l2, r2, create, options, l3, r3, up, dn, lf, rt, psBtn };
+            st.Axes = new double[] { lx, ly, rx, ry };
+            st.BatteryLevel = batLvl;
+            st.Charging = chg;
+            st.Wireless = isBt;
+            return st;
+        }
+
+        private static bool OpenFirstSonyHid(out IntPtr handle, out ushort pid, out int inputLen)
+        {
+            handle = IntPtr.Zero;
+            pid = 0;
+            inputLen = 78;
+            IntPtr invalid = new IntPtr(-1);
+            Guid hidGuid;
+            HidD_GetHidGuid(out hidGuid);
+            IntPtr devInfo = SetupDiGetClassDevs(ref hidGuid, null, IntPtr.Zero, 0x00000012);
+            if (devInfo == IntPtr.Zero || devInfo == invalid) return false;
+            try
+            {
+                for (uint idx = 0; idx < 256; idx++)
+                {
+                    SpDeviceInterfaceDataNative iface = new SpDeviceInterfaceDataNative();
+                    iface.cbSize = (uint)Marshal.SizeOf(typeof(SpDeviceInterfaceDataNative));
+                    if (!SetupDiEnumDeviceInterfaces(devInfo, IntPtr.Zero, ref hidGuid, idx, ref iface)) break;
+                    uint reqSize;
+                    SetupDiGetDeviceInterfaceDetail(devInfo, ref iface, IntPtr.Zero, 0, out reqSize, IntPtr.Zero);
+                    if (reqSize < 8 || reqSize > 4096) continue;
+                    IntPtr detailMem = Marshal.AllocHGlobal((int)reqSize);
+                    try
+                    {
+                        Marshal.WriteInt32(detailMem, IntPtr.Size == 8 ? 8 : 6);
+                        uint dummy;
+                        if (!SetupDiGetDeviceInterfaceDetail(devInfo, ref iface, detailMem, reqSize, out dummy, IntPtr.Zero)) continue;
+                        string devPath = Marshal.PtrToStringUni(new IntPtr(detailMem.ToInt64() + 4));
+                        if (string.IsNullOrEmpty(devPath)) continue;
+                        IntPtr h = CreateHidFile(devPath, 0x80000000u, 0x00000003u, IntPtr.Zero, 3u, 0x40000000u, IntPtr.Zero);
+                        if (h == IntPtr.Zero || h == invalid) continue;
+                        HidAttributesNative attrs = new HidAttributesNative();
+                        attrs.Size = (uint)Marshal.SizeOf(typeof(HidAttributesNative));
+                        bool matched = false;
+                        if (HidD_GetAttributes(h, ref attrs) && attrs.VendorID == 0x054C &&
+                            (attrs.ProductID == 0x0CE6 || attrs.ProductID == 0x0DF2 || attrs.ProductID == 0x05C4 || attrs.ProductID == 0x09CC))
+                        {
+                            IntPtr pp;
+                            bool isPad = true;
+                            int inL = 78;
+                            if (HidD_GetPreparsedData(h, out pp) && pp != IntPtr.Zero)
+                            {
+                                try
+                                {
+                                    HidpCapsNative caps;
+                                    if (HidP_GetCaps(pp, out caps) >= 0)
+                                    {
+                                        isPad = caps.UsagePage == 0x01 && (caps.Usage == 0x05 || caps.Usage == 0x04);
+                                        if (caps.InputReportByteLength >= 10) inL = caps.InputReportByteLength;
+                                    }
+                                }
+                                finally { HidD_FreePreparsedData(pp); }
+                            }
+                            if (isPad)
+                            {
+                                handle = h;
+                                pid = attrs.ProductID;
+                                inputLen = inL;
+                                matched = true;
+                            }
+                        }
+                        if (matched) return true;
+                        CloseHandle(h);
+                    }
+                    finally { Marshal.FreeHGlobal(detailMem); }
+                }
+            }
+            finally { SetupDiDestroyDeviceInfoList(devInfo); }
+            return false;
+        }
+
+        private static void EnsureSonyHidThread()
+        {
+            lock (_sonyHidLock)
+            {
+                if (_sonyHidThreadStarted) return;
+                _sonyHidThreadStarted = true;
+            }
+            Thread t = new Thread(delegate()
+            {
+                while (true)
+                {
+                    IntPtr h;
+                    ushort pid;
+                    int inLen;
+                    if (!OpenFirstSonyHid(out h, out pid, out inLen))
+                    {
+                        lock (_sonyHidLock) { _sonyHidState = null; }
+                        Thread.Sleep(900);
+                        continue;
+                    }
+                    IntPtr evt = CreateEvent(IntPtr.Zero, true, false, null);
+                    byte[] buf = new byte[Math.Max(78, inLen)];
+                    int errs = 0;
+                    try
+                    {
+                        while (true)
+                        {
+                            NativeOverlappedEx ov = new NativeOverlappedEx();
+                            ov.EventHandle = evt;
+                            uint readBytes = 0;
+                            bool ok = ReadFile(h, buf, (uint)buf.Length, out readBytes, ref ov);
+                            bool got = ok;
+                            if (!ok)
+                            {
+                                int le = Marshal.GetLastWin32Error();
+                                if (le == 997)
+                                {
+                                    uint wr = WaitForSingleObject(evt, 80);
+                                    if (wr == 0) got = GetOverlappedResult(h, ref ov, out readBytes, false);
+                                    else { CancelIo(h); continue; }
+                                }
+                            }
+                            if (got && readBytes >= 10)
+                            {
+                                errs = 0;
+                                SonyHidState st = DecodeSonyHidReport(pid, inLen, buf, (int)readBytes);
+                                if (st != null) { lock (_sonyHidLock) { _sonyHidState = st; } }
+                            }
+                            else
+                            {
+                                errs++;
+                                if (errs >= 3) break;
+                                Thread.Sleep(20);
+                            }
+                        }
+                    }
+                    catch { }
+                    finally
+                    {
+                        if (evt != IntPtr.Zero) CloseHandle(evt);
+                        CloseHandle(h);
+                        lock (_sonyHidLock) { _sonyHidState = null; }
+                    }
+                    Thread.Sleep(600);
+                }
+            });
+            t.IsBackground = true;
+            t.Start();
+        }
+
         private static double NormJoyAxis(uint val, uint min, uint max)
         {
             double span = max > min ? (double)(max - min) : 65535.0;
@@ -1650,11 +2006,33 @@ namespace MrtcadeHost
 
         private static string BuildNativeGamepadsJson()
         {
+            try { EnsureSonyHidThread(); } catch { }
             StringBuilder sb = new StringBuilder();
             sb.Append("{\"ok\":true,\"pads\":[");
             int padCount = 0;
             int xinputCount = 0;
+            bool sonyHidActive = false;
             System.Globalization.CultureInfo inv = System.Globalization.CultureInfo.InvariantCulture;
+
+            try
+            {
+                SonyHidState sony = null;
+                lock (_sonyHidLock) { sony = _sonyHidState; }
+                if (sony != null && sony.Buttons != null && sony.Axes != null)
+                {
+                    sonyHidActive = true;
+                    sb.Append("{\"index\":0,\"id\":\"").Append(JsonEsc(sony.Id)).Append("\",\"buttons\":[");
+                    for (int b = 0; b < sony.Buttons.Length; b++) { if (b > 0) sb.Append(','); sb.Append(sony.Buttons[b].ToString("0.###", inv)); }
+                    sb.Append("],\"axes\":[");
+                    for (int a = 0; a < sony.Axes.Length; a++) { if (a > 0) sb.Append(','); sb.Append(sony.Axes[a].ToString("0.###", inv)); }
+                    sb.Append("],\"battery\":{\"level\":");
+                    sb.Append(sony.BatteryLevel.HasValue ? sony.BatteryLevel.Value.ToString("0.###", inv) : "null");
+                    sb.Append(",\"charging\":").Append(sony.Charging ? "true" : "false");
+                    sb.Append(",\"wireless\":").Append(sony.Wireless ? "true" : "false").Append("}}");
+                    padCount++;
+                }
+            }
+            catch { }
 
             try
             {
@@ -1706,6 +2084,7 @@ namespace MrtcadeHost
 
                     string pname = capsOk && !string.IsNullOrEmpty(caps.szPname) ? caps.szPname.Trim() : "";
                     bool isSony = vid == 0x054C || pname.ToLowerInvariant().IndexOf("dualsense") >= 0 || pname.ToLowerInvariant().IndexOf("wireless controller") >= 0;
+                    if (sonyHidActive && isSony) continue;
                     string label = (vid == 0x054C && (pid == 0x0CE6 || pid == 0x0DF2))
                         ? "DualSense Wireless Controller (Bluetooth HID)"
                         : (vid == 0x054C && (pid == 0x05C4 || pid == 0x09CC))

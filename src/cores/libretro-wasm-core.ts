@@ -461,13 +461,42 @@ export class LibretroWasmCore implements EmulatorCore {
     }
   }
 
+  private async withManualMainLoopPump<T>(fn: () => Promise<T>, timeoutMs = 5500): Promise<T> {
+    if (!this.usingManualMainLoop) {
+      return await fn();
+    }
+    const ml = this.emscriptenBrowser?.mainLoop;
+    let pumpId: number | null = null;
+    if (ml && typeof ml.runIter === 'function' && typeof ml.func === 'function') {
+      pumpId = window.setInterval(() => {
+        if (this.destroyed) return;
+        try {
+          if (!ml.paused && typeof ml.pause === 'function') ml.pause();
+          ml.runIter(ml.func);
+        } catch {}
+      }, 16);
+    }
+    let timerId: number | null = null;
+    try {
+      return await Promise.race<T>([
+        fn(),
+        new Promise<T>((_, reject) => {
+          timerId = window.setTimeout(() => reject(new Error('Libretro savestate timeout')), timeoutMs);
+        }),
+      ]);
+    } finally {
+      if (pumpId !== null) clearInterval(pumpId);
+      if (timerId !== null) clearTimeout(timerId);
+    }
+  }
+
   public async saveStateAsync(): Promise<Uint8Array> {
     if (this.supportsFastRollback) {
       const sync = this.saveStateSync();
       if (sync.byteLength > 0) return sync;
     }
     if (!this.nostalgist) return new Uint8Array(0);
-    const { state } = await this.nostalgist.saveState();
+    const { state } = await this.withManualMainLoopPump(() => this.nostalgist!.saveState(), 5500);
     const bytes = new Uint8Array(await state.arrayBuffer());
     if (bytes.byteLength > 0) {
       this.lastKnownStateChecksum = computeFnv1a(bytes, 0, bytes.byteLength, Math.max(1, Math.floor(bytes.byteLength / 4096)));
@@ -483,7 +512,7 @@ export class LibretroWasmCore implements EmulatorCore {
     }
     if (!this.nostalgist) return;
     const blob = new Blob([state as unknown as BlobPart], { type: 'application/octet-stream' });
-    await this.nostalgist.loadState(blob);
+    await this.withManualMainLoopPump(() => this.nostalgist!.loadState(blob), 5500);
     this.lastKnownStateChecksum = computeFnv1a(state, 0, state.byteLength, Math.max(1, Math.floor(state.byteLength / 4096)));
   }
 

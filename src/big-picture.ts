@@ -151,6 +151,7 @@ export class BigPictureController {
   private focusedIndex = 0;
   private visibleEntries: BpEntry[] = [];
   private saveWidgetSeq = 0;
+  private coverHydrateSeq = 0;
 
   // Background trailer & theme song player state (Steam MP4/HLS + YouTube trailer + OST theme)
   private bgVideoDebounce: number | null = null;
@@ -1641,6 +1642,51 @@ export class BigPictureController {
     });
 
     this.syncFocusVisuals(true);
+    this.hydrateMissingCovers(shelf);
+  }
+
+  private hydrateMissingCovers(shelf: HTMLElement): void {
+    const seq = ++this.coverHydrateSeq;
+    const srv = (this.bridge.getSettings().serverUrl || '').trim() || 'https://mrtcade.online';
+    const queue = this.visibleEntries
+      .map((entry, idx) => ({ entry, idx }))
+      .filter(({ entry }) => (entry.kind === 'local' || entry.kind === 'server') && !entry.coverUrl);
+    if (queue.length === 0) return;
+
+    let cursor = 0;
+    const worker = async () => {
+      while (cursor < queue.length && seq === this.coverHydrateSeq && this.active) {
+        const item = queue[cursor++];
+        const coverUrl = await mediaBackup.resolveCoverArt(srv, {
+          hash: item.entry.hash || (item.entry.steamAppId ? `STEAM_${item.entry.steamAppId}` : ''),
+          title: item.entry.title,
+          system: item.entry.steamAppId ? 'steam' : item.entry.consoleKey,
+          steamAppId: item.entry.steamAppId,
+        });
+        if (!coverUrl || seq !== this.coverHydrateSeq || !this.active) continue;
+        item.entry.coverUrl = coverUrl;
+        const card = shelf.querySelector<HTMLElement>(`.bp-card[data-idx="${item.idx}"]`);
+        const art = card?.querySelector<HTMLElement>('.bp-card-art');
+        if (art && !art.querySelector('img')) {
+          const img = document.createElement('img');
+          img.src = coverUrl;
+          img.alt = item.entry.title;
+          img.loading = 'lazy';
+          img.onerror = () => img.remove();
+          art.querySelector('.bp-card-glyph')?.remove();
+          art.prepend(img);
+        }
+        if (item.idx === this.focusedIndex) {
+          const backdrop = this.el('bp-backdrop');
+          if (backdrop) {
+            backdrop.style.backgroundImage = `url("${coverUrl.replace(/"/g, '\\"')}")`;
+            backdrop.classList.add('has-art');
+          }
+        }
+      }
+    };
+    const concurrency = Math.min(3, queue.length);
+    for (let i = 0; i < concurrency; i++) void worker();
   }
 
   private moveFocus(delta: number): void {
@@ -1821,7 +1867,7 @@ export class BigPictureController {
     }
     if (!sysHandled && sysEl) sysEl.classList.add('hidden');
 
-    // 3. Web Gamepad API battery fallback (if controller connected & XInput didn't report)
+    // 3. Web Gamepad API + Native HID battery fallback
     if (!padHandled) {
       const pads = getPhysicalGamepads();
       const first = pads[0] as any;
@@ -1829,6 +1875,10 @@ export class BigPictureController {
         const rawBat = first.battery;
         if (rawBat && typeof rawBat.level === 'number') {
           renderBat(padEl, true, Math.round(rawBat.level * 100), Boolean(rawBat.charging), svgIcon('gamepad', 'i', 14), false);
+        } else if (rawBat && rawBat.wireless) {
+          renderBat(padEl, true, 100, false, svgIcon('gamepad', 'i', 14), false);
+          const sp = padEl?.querySelector('span:last-child');
+          if (sp) sp.textContent = 'BT';
         } else {
           renderBat(padEl, true, 100, false, svgIcon('gamepad', 'i', 14), true);
         }

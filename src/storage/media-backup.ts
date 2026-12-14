@@ -18,6 +18,7 @@ export interface SavedGameMedia {
   videoStartSec?: number;
   description?: string;
   autoResolvedAt?: number;
+  coverCheckedAt?: number;
   autoVer?: number;
   updatedAt: number;
 }
@@ -145,10 +146,13 @@ class MediaBackupStore {
       videoStartSec?: number;
       description?: string;
       autoResolvedAt?: number;
+      coverCheckedAt?: number;
       autoVer?: number;
     }
   ): void {
-    const hasUseful = Boolean(meta.videoId || meta.mp4Url || meta.themeVideoId || meta.coverUrl || meta.backdropUrl || meta.description);
+    const hasUseful = Boolean(
+      meta.videoId || meta.mp4Url || meta.themeVideoId || meta.coverUrl || meta.backdropUrl || meta.description || meta.coverCheckedAt
+    );
     if (!hasUseful) return;
 
     const entry: SavedGameMedia = {
@@ -164,6 +168,7 @@ class MediaBackupStore {
       videoStartSec: Number(meta.videoStartSec || 0) || 0,
       description: meta.description || undefined,
       autoResolvedAt: meta.autoResolvedAt || undefined,
+      coverCheckedAt: meta.coverCheckedAt || undefined,
       autoVer: meta.autoVer || undefined,
       updatedAt: Date.now(),
     };
@@ -231,6 +236,61 @@ class MediaBackupStore {
   }
 
   private autoInFlight = new Map<string, Promise<SavedGameMedia | null>>();
+  private coverInFlight = new Map<string, Promise<string>>();
+
+  /**
+   * Resolves box art / cover image via open-source APIs (Libretro Thumbnails CDN, Steam Store, Wikipedia)
+   * and caches the URL into media-cache.json.
+   */
+  public async resolveCoverArt(
+    serverBaseUrl: string,
+    opts: { hash?: string; title: string; system?: string; steamAppId?: string }
+  ): Promise<string> {
+    const title = String(opts.title || '').trim();
+    const steamAppId = String(opts.steamAppId || '').replace(/[^0-9]/g, '');
+    if (!title && !steamAppId) return '';
+
+    const existing = this.lookup(opts.hash, title);
+    if (existing?.coverUrl) return existing.coverUrl;
+    if (existing?.coverCheckedAt && Date.now() - existing.coverCheckedAt < 7 * 24 * 60 * 60 * 1000) {
+      return '';
+    }
+
+    const inflightKey = steamAppId ? `cov:steam:${steamAppId}` : `cov:${(opts.system || 'any').toLowerCase()}:${normKey(title)}`;
+    if (this.coverInFlight.has(inflightKey)) {
+      return this.coverInFlight.get(inflightKey)!;
+    }
+
+    const base = (serverBaseUrl || 'https://mrtcade.online').replace(/\/+$/, '');
+    const work = (async (): Promise<string> => {
+      try {
+        const qs = new URLSearchParams();
+        if (title) qs.set('title', title);
+        if (opts.system) qs.set('system', opts.system);
+        if (steamAppId) qs.set('steamAppId', steamAppId);
+        const res = await fetch(`${base}/api/media/cover?${qs.toString()}`);
+        if (!res.ok) return '';
+        const data = await res.json();
+        const coverUrl = String(data?.coverUrl || '').trim();
+        this.record(opts.hash || (steamAppId ? `STEAM_${steamAppId}` : ''), {
+          ...(existing || {}),
+          title: existing?.title || title,
+          coverUrl: coverUrl || existing?.coverUrl || undefined,
+          coverCheckedAt: Date.now(),
+        });
+        return coverUrl;
+      } catch {
+        return '';
+      }
+    })();
+
+    this.coverInFlight.set(inflightKey, work);
+    try {
+      return await work;
+    } finally {
+      this.coverInFlight.delete(inflightKey);
+    }
+  }
 
   /**
    * Automatically resolves official Steam MP4/WebM trailers, retro gameplay trailers,
@@ -291,8 +351,10 @@ class MediaBackupStore {
           videoStartSec: Number(data.trailerStartSec ?? existing?.videoStartSec ?? 0) || 0,
           themeVideoId: themeIds[0] || existing?.themeVideoId || undefined,
           themeVideoIds: themeIds.length ? themeIds : existing?.themeVideoIds,
+          coverUrl: existing?.coverUrl || data.coverUrl || undefined,
           backdropUrl: data.backdropUrl || existing?.backdropUrl || undefined,
           autoResolvedAt: Date.now(),
+          coverCheckedAt: data.coverUrl ? Date.now() : existing?.coverCheckedAt,
           autoVer: 4,
           updatedAt: Date.now(),
         };
