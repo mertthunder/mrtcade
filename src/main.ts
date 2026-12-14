@@ -76,7 +76,9 @@ import {
   trackedAudioContexts,
 } from './audio-tracker';
 import { BigPictureController } from './big-picture';
-import { AccountClient, type MrtcadeTrophy, type MrtcadeUser } from './account/account-client';
+import { AccountClient, type FriendPeer, type MrtcadeTrophy, type MrtcadeUser, type PublicPlayerProfile } from './account/account-client';
+import { P2PFriendChatManager } from './network/p2p-friend-chat';
+import { SettingsGamepadNavigator } from './ui/settings-gamepad';
 import { svgIcon, avatarIconName } from './ui/icons';
 import {
   createStarterIntroTemplate,
@@ -250,6 +252,11 @@ class Mrtcade {
   private account = new AccountClient('https://mrtcade.online');
   private accountUser: MrtcadeUser | null = null;
   private accountTrophies: MrtcadeTrophy[] = [];
+  private latestFriendsList: FriendPeer[] = [];
+  private p2pChat = new P2PFriendChatManager();
+  private activeChatPeer: { id: string; username: string; avatarDataUrl: string } | null = null;
+  private desktopSettingsPadNav = new SettingsGamepadNavigator();
+  private desktopPadPrev = new Set<number>();
   private appAuthMode: 'login' | 'register' = 'login';
   private appOtpChallengeId = '';
 
@@ -4745,7 +4752,10 @@ class Mrtcade {
   }
 
   private bindLanguageSwitch(): void {
-    $('btn-profile-pill').addEventListener('click', () => this.openSettings('profile'));
+    $('btn-profile-pill').addEventListener('click', () => {
+      if (this.accountUser) void this.openSteamProfile(this.accountUser.id);
+      else this.openSettings('profile');
+    });
   }
 
   private applyLanguage(): void {
@@ -5372,6 +5382,31 @@ class Mrtcade {
     window.addEventListener('gamepaddisconnected', update);
     window.setInterval(update, 1500);
     update();
+
+    // Full gamepad navigation inside Desktop <dialog id="settings"> (when Big Picture is not active)
+    const pollDesktopSettingsPad = (now: number) => {
+      if (this.dialog.open && !this.bigPicture?.isActive()) {
+        const rawPads = navigator.getGamepads ? Array.from(navigator.getGamepads()).filter((g): g is Gamepad => !!g && g.connected) : [];
+        const preferred = this.settings.padIndex >= 0 ? rawPads.find((g) => g.index === this.settings.padIndex) : undefined;
+        const pad = preferred ?? rawPads[0];
+        if (pad) {
+          const res = this.desktopSettingsPadNav.step(pad, this.desktopPadPrev, now, false);
+          if (res.shouldCloseSettings) {
+            this.dialog.close();
+            this.desktopSettingsPadNav.reset();
+          }
+          this.desktopPadPrev.clear();
+          pad.buttons.forEach((b, idx) => {
+            if (b.pressed) this.desktopPadPrev.add(idx);
+          });
+        }
+      } else if (this.desktopPadPrev.size > 0) {
+        this.desktopPadPrev.clear();
+        this.desktopSettingsPadNav.clearHighlight();
+      }
+      requestAnimationFrame(pollDesktopSettingsPad);
+    };
+    requestAnimationFrame(pollDesktopSettingsPad);
   }
 
   private syncDiscordPresence(details: string, state: string, resetTimer = false): void {
@@ -6921,6 +6956,13 @@ class Mrtcade {
         this.bigPicture.openEmbeddedSettings('station');
         this.renderStationPanel();
       },
+      openFriendsDrawer: () => {
+        this.openFriendsDrawer();
+      },
+      openOwnProfile: () => {
+        if (this.accountUser) void this.openSteamProfile(this.accountUser.id);
+        else this.bigPicture.openEmbeddedSettings('profile');
+      },
       getStationAllSystems: () => this.station.getAllSystems(),
       getStationCustomSystems: () => this.station.state.customSystems,
       getStationGames: () => this.station.state.games,
@@ -7005,10 +7047,11 @@ class Mrtcade {
   // Unified mrtcade.online Account, Email 2FA, Friends & PlayStation Settings
   // =========================================================================
   private bindAccountAndFriends(): void {
-    document.getElementById('btn-friends-top')?.addEventListener('click', () => this.openSettings('friends'));
+    document.getElementById('btn-friends-top')?.addEventListener('click', () => this.openFriendsDrawer());
     document.getElementById('btn-fr-go-login')?.addEventListener('click', () => this.showTab('profile'));
-    document.getElementById('btn-app-open-friends')?.addEventListener('click', () => this.showTab('friends'));
+    document.getElementById('btn-app-open-friends')?.addEventListener('click', () => this.openFriendsDrawer());
     document.getElementById('btn-app-fr-refresh')?.addEventListener('click', () => void this.renderAppFriendsPanel());
+    this.bindFriendsDrawerAndSteamProfile();
 
     // Console-style ArrowUp / ArrowDown navigation on Settings Rail (works in both Desktop & Embedded Big Picture)
     this.psDlg.addEventListener('keydown', (e) => {
@@ -7101,8 +7144,12 @@ class Mrtcade {
       await this.account.logout();
       this.accountUser = null;
       this.accountTrophies = [];
+      this.latestFriendsList = [];
+      this.activeChatPeer = null;
+      this.p2pChat.disconnect();
       this.roomSignaler.setAuthToken('');
       this.renderAccountUi();
+      void this.renderFriendsDrawer();
       this.setStatus(tr(this.settings.lang, 'accLoggedOut'));
     });
 
@@ -7137,6 +7184,7 @@ class Mrtcade {
     this.accountTrophies = me.trophies || [];
 
     if (this.accountUser) {
+      this.p2pChat.connect(this.resolveSignalingServerUrl(), tok, this.accountUser.id, this.accountUser.username);
       if (syncProfileToLocal || this.settings.nick === 'Oyuncu') {
         this.settings.nick = this.accountUser.username;
         if (this.accountUser.avatarDataUrl) this.settings.profilePhoto = this.accountUser.avatarDataUrl;
@@ -7145,22 +7193,653 @@ class Mrtcade {
         this.syncSettingInputs();
       }
       const sum = me.friendsSummary;
-      const topBadge = document.getElementById('top-friends-badge');
-      const railBadge = document.getElementById('ps-friends-pill');
-      const count = sum ? (sum.incoming > 0 ? sum.incoming : sum.online) : 0;
-      if (topBadge) {
-        topBadge.textContent = String(count);
-        topBadge.classList.toggle('hidden', count <= 0);
-      }
-      if (railBadge) {
-        railBadge.textContent = String(count);
-        railBadge.classList.toggle('hidden', count <= 0);
-      }
+      const unread = this.p2pChat.getTotalUnread();
+      const count = unread > 0 ? unread : sum ? (sum.incoming > 0 ? sum.incoming : sum.online) : 0;
+      this.updateFriendsBadgeCount(count);
     } else {
-      document.getElementById('top-friends-badge')?.classList.add('hidden');
-      document.getElementById('ps-friends-pill')?.classList.add('hidden');
+      this.p2pChat.disconnect();
+      this.updateFriendsBadgeCount(0);
     }
     this.renderAccountUi();
+    if (!document.getElementById('friends-drawer-wrap')?.classList.contains('hidden')) {
+      void this.renderFriendsDrawer();
+    }
+  }
+
+  private getCurrentHostRoomCode(): string {
+    if (this.role !== 'host') return '';
+    const raw = (document.getElementById('txt-host-offer') as HTMLInputElement | null)?.value?.trim() || '';
+    return raw.length >= 4 && raw.length <= 24 && !raw.includes(':') ? raw : '';
+  }
+
+  private updateFriendsBadgeCount(count: number): void {
+    for (const id of ['top-friends-badge', 'bp-friends-badge', 'ps-friends-pill']) {
+      const el = document.getElementById(id);
+      if (!el) continue;
+      el.textContent = String(count);
+      el.classList.toggle('hidden', count <= 0);
+    }
+  }
+
+  // =========================================================================
+  // Right-Side Slide-Over Friends Drawer + Zero-Server P2P Chat + Steam Profile
+  // =========================================================================
+  private bindFriendsDrawerAndSteamProfile(): void {
+    const closeDrawer = () => {
+      document.getElementById('friends-drawer-wrap')?.classList.add('hidden');
+      this.p2pChat.setActivePeer('');
+    };
+    const closeProfile = () => {
+      document.getElementById('steam-profile-modal')?.classList.add('hidden');
+      document.getElementById('spf-edit-form')?.classList.add('hidden');
+    };
+
+    document.getElementById('friends-drawer-backdrop')?.addEventListener('click', closeDrawer);
+    document.getElementById('frd-btn-close')?.addEventListener('click', closeDrawer);
+    document.getElementById('frd-btn-refresh')?.addEventListener('click', () => void this.renderFriendsDrawer());
+    document.getElementById('frd-btn-login')?.addEventListener('click', () => {
+      closeDrawer();
+      if (this.bigPicture?.isActive()) this.bigPicture.openEmbeddedSettings('profile');
+      else this.openSettings('profile');
+    });
+    document.getElementById('frd-btn-my-profile')?.addEventListener('click', () => {
+      if (this.accountUser) void this.openSteamProfile(this.accountUser.id);
+      else {
+        closeDrawer();
+        this.openSettings('profile');
+      }
+    });
+
+    // Global shortcut Ctrl+Shift+F for Friends Drawer + Esc to close modals
+    window.addEventListener('keydown', (e) => {
+      if (e.ctrlKey && e.shiftKey && e.code === 'KeyF') {
+        e.preventDefault();
+        const wrap = document.getElementById('friends-drawer-wrap');
+        if (wrap?.classList.contains('hidden')) this.openFriendsDrawer();
+        else closeDrawer();
+      } else if (e.code === 'Escape') {
+        if (!document.getElementById('steam-profile-modal')?.classList.contains('hidden')) {
+          e.preventDefault();
+          closeProfile();
+        } else if (!document.getElementById('friends-drawer-wrap')?.classList.contains('hidden')) {
+          e.preventDefault();
+          closeDrawer();
+        }
+      }
+    });
+
+    // Add friend inside drawer
+    document.getElementById('frd-add-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const lang = this.settings.lang;
+      const inp = document.getElementById('frd-add-input') as HTMLInputElement | null;
+      const st = document.getElementById('frd-add-status');
+      const target = (inp?.value || '').trim();
+      if (!target) return;
+      try {
+        const res = await this.account.sendFriendRequest(target);
+        if (inp) inp.value = '';
+        if (st) st.textContent = res.status === 'accepted' ? tr(lang, 'frAdded') : tr(lang, 'frReqSent');
+        await this.renderFriendsDrawer();
+      } catch (err: any) {
+        if (st) st.textContent = String(err?.message || tr(lang, 'frSendFailed'));
+      }
+    });
+
+    // Inline P2P Chat controls
+    document.getElementById('frd-chat-back')?.addEventListener('click', () => {
+      this.activeChatPeer = null;
+      this.p2pChat.setActivePeer('');
+      document.getElementById('frd-chat-view')?.classList.add('hidden');
+      document.getElementById('frd-list-view')?.classList.remove('hidden');
+      void this.renderFriendsDrawer();
+    });
+    document.getElementById('frd-chat-profile')?.addEventListener('click', () => {
+      if (this.activeChatPeer) void this.openSteamProfile(this.activeChatPeer.id);
+    });
+    document.getElementById('frd-chat-send-invite')?.addEventListener('click', () => {
+      const code = this.getCurrentHostRoomCode();
+      if (!this.activeChatPeer || !code) return;
+      const game = this.currentRom ? this.currentRom.name.replace(/\.[^.]+$/, '') : 'mrtcade Room';
+      void this.p2pChat.sendRoomInvite(
+        this.activeChatPeer.id,
+        this.activeChatPeer.username,
+        this.activeChatPeer.avatarDataUrl,
+        code,
+        game
+      );
+    });
+    let typingStopTimer: number | null = null;
+    const chatInput = document.getElementById('frd-chat-input') as HTMLInputElement | null;
+    chatInput?.addEventListener('input', () => {
+      if (!this.activeChatPeer) return;
+      this.p2pChat.sendTyping(this.activeChatPeer.id, true);
+      if (typingStopTimer !== null) clearTimeout(typingStopTimer);
+      typingStopTimer = window.setTimeout(() => {
+        if (this.activeChatPeer) this.p2pChat.sendTyping(this.activeChatPeer.id, false);
+      }, 1500);
+    });
+    document.getElementById('frd-chat-form')?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      if (!this.activeChatPeer || !chatInput) return;
+      const txt = chatInput.value.trim();
+      if (!txt) return;
+      chatInput.value = '';
+      this.p2pChat.sendTyping(this.activeChatPeer.id, false);
+      void this.p2pChat.sendMessage(
+        this.activeChatPeer.id,
+        this.activeChatPeer.username,
+        this.activeChatPeer.avatarDataUrl,
+        txt
+      );
+    });
+
+    this.p2pChat.subscribe(() => {
+      const unread = this.p2pChat.getTotalUnread();
+      if (unread > 0) this.updateFriendsBadgeCount(unread);
+      if (this.activeChatPeer && !document.getElementById('frd-chat-view')?.classList.contains('hidden')) {
+        this.renderP2PChatView();
+      } else if (!document.getElementById('friends-drawer-wrap')?.classList.contains('hidden')) {
+        void this.renderFriendsDrawer();
+      }
+    });
+
+    this.p2pChat.setOnIncomingMessage((_peerId, peerName, text) => {
+      this.setStatus(`${peerName}: ${text.slice(0, 64)}`, 'info');
+    });
+
+    // Steam-Style Profile Modal controls
+    document.getElementById('spf-backdrop')?.addEventListener('click', closeProfile);
+    document.getElementById('spf-close')?.addEventListener('click', closeProfile);
+    document.getElementById('spf-edit-cancel')?.addEventListener('click', () => {
+      document.getElementById('spf-edit-form')?.classList.add('hidden');
+    });
+    document.getElementById('spf-btn-pp')?.addEventListener('click', () => {
+      (document.getElementById('pp-file-input') as HTMLInputElement | null)?.click();
+    });
+    document.getElementById('spf-edit-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const msgEl = document.getElementById('spf-edit-msg');
+      const statusText = (document.getElementById('spf-edit-status') as HTMLInputElement | null)?.value.trim() || '';
+      const favoriteConsole = (document.getElementById('spf-edit-console') as HTMLSelectElement | null)?.value || '';
+      const bannerTheme = (document.getElementById('spf-edit-banner') as HTMLSelectElement | null)?.value || 'classic';
+      const bio = (document.getElementById('spf-edit-bio') as HTMLTextAreaElement | null)?.value.trim() || '';
+      try {
+        const updated = await this.account.updateProfile({
+          statusText,
+          favoriteConsole,
+          bannerTheme,
+          bio,
+          avatarDataUrl: this.settings.profilePhoto || this.accountUser?.avatarDataUrl || '',
+        });
+        this.accountUser = updated;
+        if (msgEl) msgEl.textContent = tr(this.settings.lang, 'profSaved');
+        document.getElementById('spf-edit-form')?.classList.add('hidden');
+        void this.openSteamProfile(updated.id);
+      } catch (err: any) {
+        if (msgEl) msgEl.textContent = String(err?.message || 'Error');
+      }
+    });
+  }
+
+  private openFriendsDrawer(): void {
+    const wrap = document.getElementById('friends-drawer-wrap');
+    if (!wrap) return;
+    wrap.classList.remove('hidden');
+    this.activeChatPeer = null;
+    this.p2pChat.setActivePeer('');
+    document.getElementById('frd-chat-view')?.classList.add('hidden');
+    document.getElementById('frd-list-view')?.classList.toggle('hidden', !this.accountUser);
+    document.getElementById('frd-guest-box')?.classList.toggle('hidden', Boolean(this.accountUser));
+    void this.renderFriendsDrawer();
+  }
+
+  private setAvatarNode(el: HTMLElement | null, photo: string, name: string): void {
+    if (!el) return;
+    if (photo) {
+      el.innerHTML = `<img src="${photo}" alt="" />`;
+    } else {
+      el.textContent = (name || 'P').slice(0, 2).toUpperCase();
+    }
+  }
+
+  private async renderFriendsDrawer(): Promise<void> {
+    const lang = this.settings.lang;
+    const selfName = document.getElementById('frd-self-name');
+    const selfSub = document.getElementById('frd-self-sub');
+    const selfAv = document.getElementById('frd-self-av');
+    const myName = this.accountUser?.username || this.settings.nick || 'Player';
+    const myAv = this.accountUser?.avatarDataUrl || this.settings.profilePhoto || '';
+    if (selfName) selfName.textContent = myName;
+    if (selfSub) {
+      selfSub.textContent = this.currentRom
+        ? this.currentRom.name.replace(/\.[^.]+$/, '')
+        : this.accountUser?.statusText || (this.accountUser ? tr(lang, 'hubOnlineWord') : tr(lang, 'accGuest'));
+    }
+    this.setAvatarNode(selfAv, myAv, myName);
+
+    const guestBox = document.getElementById('frd-guest-box');
+    const listView = document.getElementById('frd-list-view');
+    const chatView = document.getElementById('frd-chat-view');
+    if (!this.accountUser) {
+      guestBox?.classList.remove('hidden');
+      listView?.classList.add('hidden');
+      chatView?.classList.add('hidden');
+      return;
+    }
+    guestBox?.classList.add('hidden');
+    if (!this.activeChatPeer) {
+      listView?.classList.remove('hidden');
+      chatView?.classList.add('hidden');
+    }
+
+    const snap = await this.account.fetchFriends();
+    this.latestFriendsList = snap.friends;
+    const onlineCount = snap.friends.filter((f) => f.online).length;
+    const countPill = document.getElementById('frd-online-count');
+    if (countPill) countPill.textContent = `${onlineCount}/${snap.friends.length}`;
+
+    // Incoming requests
+    const incSec = document.getElementById('frd-incoming-sec');
+    const incList = document.getElementById('frd-incoming-list');
+    if (incSec && incList) {
+      incSec.classList.toggle('hidden', snap.incoming.length === 0);
+      incList.innerHTML = '';
+      for (const req of snap.incoming) {
+        const row = document.createElement('div');
+        row.className = 'frd-row';
+        const left = document.createElement('div');
+        left.className = 'frd-row-left';
+        const av = document.createElement('span');
+        av.className = 'frd-av sm';
+        this.setAvatarNode(av, req.avatarDataUrl, req.username);
+        const info = document.createElement('div');
+        info.className = 'frd-row-info';
+        info.innerHTML = `<strong>${req.username}</strong><small>${tr(lang, 'frIncomingTitle')}</small>`;
+        left.append(av, info);
+        left.addEventListener('click', () => void this.openSteamProfile(req.id));
+        const acts = document.createElement('div');
+        acts.className = 'frd-row-acts';
+        const acc = document.createElement('button');
+        acc.type = 'button';
+        acc.className = 'btn btn-sm btn-accent';
+        acc.textContent = tr(lang, 'frAcceptBtn');
+        acc.addEventListener('click', async () => {
+          await this.account.acceptFriend(req.id);
+          await this.renderFriendsDrawer();
+          await this.refreshAccountState(false);
+        });
+        const dec = document.createElement('button');
+        dec.type = 'button';
+        dec.className = 'btn btn-sm btn-ghost';
+        dec.textContent = tr(lang, 'frDeclineBtn');
+        dec.addEventListener('click', async () => {
+          await this.account.removeFriend(req.id);
+          await this.renderFriendsDrawer();
+          await this.refreshAccountState(false);
+        });
+        acts.append(acc, dec);
+        row.append(left, acts);
+        incList.appendChild(row);
+      }
+    }
+
+    // Friends list (online first)
+    const fList = document.getElementById('frd-friends-list');
+    if (fList) {
+      fList.innerHTML = '';
+      const sorted = [...this.latestFriendsList].sort((a, b) => Number(b.online) - Number(a.online) || a.username.localeCompare(b.username));
+      if (!sorted.length) {
+        fList.innerHTML = `<div class="hint" style="padding:8px 2px;">${tr(lang, 'frEmptyList')}</div>`;
+      } else {
+        for (const f of sorted) {
+          const chatViewData = this.p2pChat.getSessionView(f.id, f.username, f.avatarDataUrl);
+          const row = document.createElement('div');
+          row.className = 'frd-row';
+
+          const left = document.createElement('div');
+          left.className = 'frd-row-left';
+          const avWrap = document.createElement('div');
+          avWrap.className = 'frd-av-wrap';
+          const av = document.createElement('span');
+          av.className = 'frd-av';
+          this.setAvatarNode(av, f.avatarDataUrl, f.username);
+          const dot = document.createElement('i');
+          dot.className = 'frd-dot' + (f.roomCode ? ' room' : f.online ? ' on' : '');
+          avWrap.append(av, dot);
+
+          const info = document.createElement('div');
+          info.className = 'frd-row-info';
+          const stText = f.roomCode
+            ? `${tr(lang, 'frInRoom')}: ${f.roomGame || f.roomCode}`
+            : f.online
+              ? tr(lang, 'hubOnlineWord')
+              : tr(lang, 'connOffline');
+          info.innerHTML = `<strong>${f.username}</strong><small>${stText}</small>`;
+          left.append(avWrap, info);
+          left.addEventListener('click', () => void this.openSteamProfile(f.id));
+
+          const acts = document.createElement('div');
+          acts.className = 'frd-row-acts';
+          if (chatViewData.unread > 0) {
+            const u = document.createElement('span');
+            u.className = 'frd-unread-dot';
+            u.textContent = String(chatViewData.unread);
+            acts.appendChild(u);
+          }
+          if (f.roomCode) {
+            const joinBtn = document.createElement('button');
+            joinBtn.type = 'button';
+            joinBtn.className = 'btn btn-sm btn-accent';
+            joinBtn.textContent = tr(lang, 'lobbyJoinBtn');
+            joinBtn.addEventListener('click', () => {
+              document.getElementById('friends-drawer-wrap')?.classList.add('hidden');
+              if (this.bigPicture?.isActive()) this.bigPicture.exit();
+              this.setView('play');
+              this.setPanelMode('guest');
+              $<HTMLInputElement>('txt-guest-offer-input').value = f.roomCode || '';
+              void this.joinWithCode();
+            });
+            acts.appendChild(joinBtn);
+          }
+          const chatBtn = document.createElement('button');
+          chatBtn.type = 'button';
+          chatBtn.className = 'btn btn-sm';
+          chatBtn.textContent = tr(lang, 'p2pChatBtn');
+          chatBtn.addEventListener('click', () => {
+            this.openP2PChatWithFriend(f.id, f.username, f.avatarDataUrl);
+          });
+          acts.appendChild(chatBtn);
+
+          row.append(left, acts);
+          fList.appendChild(row);
+        }
+      }
+    }
+  }
+
+  private openP2PChatWithFriend(peerId: string, username: string, avatarDataUrl = ''): void {
+    this.activeChatPeer = { id: peerId, username, avatarDataUrl };
+    this.p2pChat.setActivePeer(peerId);
+    document.getElementById('friends-drawer-wrap')?.classList.remove('hidden');
+    document.getElementById('frd-guest-box')?.classList.add('hidden');
+    document.getElementById('frd-list-view')?.classList.add('hidden');
+    document.getElementById('frd-chat-view')?.classList.remove('hidden');
+    void this.p2pChat.connectToFriend(peerId, username, avatarDataUrl);
+    this.renderP2PChatView();
+    (document.getElementById('frd-chat-input') as HTMLInputElement | null)?.focus();
+  }
+
+  private renderP2PChatView(): void {
+    if (!this.activeChatPeer) return;
+    const lang = this.settings.lang;
+    const view = this.p2pChat.getSessionView(
+      this.activeChatPeer.id,
+      this.activeChatPeer.username,
+      this.activeChatPeer.avatarDataUrl
+    );
+    const nameEl = document.getElementById('frd-chat-name');
+    const avEl = document.getElementById('frd-chat-av');
+    const stEl = document.getElementById('frd-chat-state');
+    const logEl = document.getElementById('frd-chat-log');
+    const typEl = document.getElementById('frd-chat-typing');
+    const invBtn = document.getElementById('frd-chat-send-invite');
+
+    if (nameEl) nameEl.textContent = view.peerName;
+    this.setAvatarNode(avEl, view.peerAvatar, view.peerName);
+    if (stEl) {
+      stEl.className = `frd-p2p-pill ${view.state}`;
+      stEl.textContent =
+        view.state === 'connected'
+          ? tr(lang, 'p2pStateConnected')
+          : view.state === 'connecting'
+            ? tr(lang, 'p2pStateConnecting')
+            : view.state === 'offline'
+              ? tr(lang, 'p2pStateOffline')
+              : tr(lang, 'p2pStateReady');
+    }
+    invBtn?.classList.toggle('hidden', !this.getCurrentHostRoomCode());
+    if (typEl) {
+      typEl.classList.toggle('hidden', !view.typing);
+      typEl.textContent = `${view.peerName}…`;
+    }
+    if (logEl) {
+      logEl.innerHTML = '';
+      if (!view.messages.length) {
+        logEl.innerHTML = `<div class="hint" style="text-align:center;margin-top:24px;">${tr(lang, 'p2pEmptyLog')}</div>`;
+      } else {
+        for (const m of view.messages) {
+          const b = document.createElement('div');
+          b.className = `frd-msg ${m.from === 'me' ? 'me' : ''}`;
+          const tStr = new Date(m.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+          if (m.inviteRoomCode) {
+            const p = document.createElement('div');
+            p.textContent = `${tr(lang, 'p2pInviteLabel')}: ${m.inviteGame || m.inviteRoomCode}`;
+            b.appendChild(p);
+            const jBtn = document.createElement('button');
+            jBtn.type = 'button';
+            jBtn.className = 'btn btn-sm btn-accent frd-msg-inv';
+            jBtn.textContent = `${tr(lang, 'lobbyJoinBtn')} (${m.inviteRoomCode})`;
+            jBtn.addEventListener('click', () => {
+              document.getElementById('friends-drawer-wrap')?.classList.add('hidden');
+              if (this.bigPicture?.isActive()) this.bigPicture.exit();
+              this.setView('play');
+              this.setPanelMode('guest');
+              $<HTMLInputElement>('txt-guest-offer-input').value = m.inviteRoomCode!;
+              void this.joinWithCode();
+            });
+            b.appendChild(jBtn);
+          } else {
+            const p = document.createElement('div');
+            p.textContent = m.text;
+            b.appendChild(p);
+          }
+          const sm = document.createElement('small');
+          sm.textContent = tStr;
+          b.appendChild(sm);
+          logEl.appendChild(b);
+        }
+        logEl.scrollTop = logEl.scrollHeight;
+      }
+    }
+  }
+
+  private async openSteamProfile(userId: string): Promise<void> {
+    const modal = document.getElementById('steam-profile-modal');
+    if (!modal) return;
+    modal.classList.remove('hidden');
+    document.getElementById('spf-edit-form')?.classList.add('hidden');
+
+    const profile = await this.account.fetchPublicProfile(userId);
+    if (!profile) {
+      modal.classList.add('hidden');
+      return;
+    }
+    this.renderSteamProfile(profile);
+  }
+
+  private renderSteamProfile(p: PublicPlayerProfile): void {
+    const lang = this.settings.lang;
+    const isSelf = p.friendshipStatus === 'self' || (this.accountUser && this.accountUser.id === p.id);
+    const card = document.getElementById('spf-card');
+    if (card) card.dataset.banner = p.bannerTheme || 'classic';
+
+    this.setAvatarNode(document.getElementById('spf-avatar'), p.avatarDataUrl, p.username);
+    const dot = document.getElementById('spf-status-dot');
+    if (dot) dot.className = 'spf-dot' + (p.roomCode ? ' room' : p.online || isSelf ? ' on' : '');
+
+    const uEl = document.getElementById('spf-username');
+    if (uEl) uEl.textContent = p.username;
+    const roleEl = document.getElementById('spf-role-pill');
+    if (roleEl) {
+      roleEl.textContent = p.role || 'member';
+      roleEl.classList.toggle('hidden', !p.role || p.role === 'member');
+    }
+
+    const unlockedTrophies = (p.trophies || []).filter((t) => t.unlocked).length;
+    const roomsPlayed = p.stats?.roomsPlayed || 0;
+    const friendCount = p.stats?.friendCount || 0;
+    const threads = p.stats?.forumThreads || 0;
+    const xp = unlockedTrophies * 120 + roomsPlayed * 35 + friendCount * 25 + threads * 40;
+    const level = 1 + Math.floor(xp / 250);
+    const pct = Math.round(((xp % 250) / 250) * 100);
+
+    const lvlEl = document.getElementById('spf-level-badge');
+    if (lvlEl) lvlEl.textContent = `LVL ${level}`;
+    const xpLbl = document.getElementById('spf-xp-lbl');
+    if (xpLbl) xpLbl.textContent = `${xp} XP · ${pct}%`;
+    const xpFill = document.getElementById('spf-xp-fill');
+    if (xpFill) xpFill.style.width = `${Math.max(4, pct)}%`;
+    const sinceEl = document.getElementById('spf-member-since');
+    if (sinceEl && p.createdAt) {
+      sinceEl.textContent = new Date(p.createdAt).toLocaleDateString();
+    }
+
+    const stLine = document.getElementById('spf-status-line');
+    if (stLine) {
+      if (p.roomCode) stLine.textContent = `${tr(lang, 'frInRoom')}: ${p.roomGame || p.roomCode}`;
+      else if (p.statusText) stLine.textContent = p.statusText;
+      else stLine.textContent = p.online || isSelf ? tr(lang, 'hubOnlineWord') : tr(lang, 'connOffline');
+    }
+
+    const bioEl = document.getElementById('spf-bio');
+    if (bioEl) bioEl.textContent = p.bio || '';
+
+    const badgesEl = document.getElementById('spf-badges');
+    if (badgesEl) {
+      badgesEl.innerHTML = '';
+      if (p.favoriteConsole) {
+        const fav = document.createElement('span');
+        fav.className = 'ps-status-tag';
+        fav.textContent = `${tr(lang, 'profFavTag')}: ${p.favoriteConsole.toUpperCase()}`;
+        badgesEl.appendChild(fav);
+      }
+      for (const b of p.customBadges || []) {
+        const sp = document.createElement('span');
+        sp.className = 'ps-status-tag';
+        sp.textContent = b.label;
+        badgesEl.appendChild(sp);
+      }
+    }
+
+    // Action buttons
+    const actsEl = document.getElementById('spf-actions');
+    if (actsEl) {
+      actsEl.innerHTML = '';
+      if (isSelf) {
+        const editBtn = document.createElement('button');
+        editBtn.type = 'button';
+        editBtn.className = 'btn btn-sm btn-accent';
+        editBtn.textContent = tr(lang, 'profEditBtn');
+        editBtn.addEventListener('click', () => {
+          const form = document.getElementById('spf-edit-form');
+          form?.classList.toggle('hidden');
+          const stInp = document.getElementById('spf-edit-status') as HTMLInputElement | null;
+          const conSel = document.getElementById('spf-edit-console') as HTMLSelectElement | null;
+          const banSel = document.getElementById('spf-edit-banner') as HTMLSelectElement | null;
+          const bioInp = document.getElementById('spf-edit-bio') as HTMLTextAreaElement | null;
+          if (stInp) stInp.value = p.statusText || '';
+          if (conSel) conSel.value = p.favoriteConsole || '';
+          if (banSel) banSel.value = p.bannerTheme || 'classic';
+          if (bioInp) bioInp.value = p.bio || '';
+        });
+        actsEl.appendChild(editBtn);
+      } else {
+        if (p.friendshipStatus === 'friends') {
+          const chatBtn = document.createElement('button');
+          chatBtn.type = 'button';
+          chatBtn.className = 'btn btn-sm btn-accent';
+          chatBtn.textContent = tr(lang, 'p2pChatBtn');
+          chatBtn.addEventListener('click', () => {
+            document.getElementById('steam-profile-modal')?.classList.add('hidden');
+            this.openP2PChatWithFriend(p.id, p.username, p.avatarDataUrl);
+          });
+          actsEl.appendChild(chatBtn);
+          if (p.roomCode) {
+            const jBtn = document.createElement('button');
+            jBtn.type = 'button';
+            jBtn.className = 'btn btn-sm';
+            jBtn.textContent = tr(lang, 'lobbyJoinBtn');
+            jBtn.addEventListener('click', () => {
+              document.getElementById('steam-profile-modal')?.classList.add('hidden');
+              document.getElementById('friends-drawer-wrap')?.classList.add('hidden');
+              if (this.bigPicture?.isActive()) this.bigPicture.exit();
+              this.setView('play');
+              this.setPanelMode('guest');
+              $<HTMLInputElement>('txt-guest-offer-input').value = p.roomCode!;
+              void this.joinWithCode();
+            });
+            actsEl.appendChild(jBtn);
+          }
+        } else if (p.friendshipStatus === 'none' && this.accountUser) {
+          const addBtn = document.createElement('button');
+          addBtn.type = 'button';
+          addBtn.className = 'btn btn-sm btn-accent';
+          addBtn.textContent = tr(lang, 'frAddTitle');
+          addBtn.addEventListener('click', async () => {
+            await this.account.sendFriendRequest(p.username);
+            void this.openSteamProfile(p.id);
+          });
+          actsEl.appendChild(addBtn);
+        }
+      }
+    }
+
+    // 4-Stat Ribbon
+    const statsEl = document.getElementById('spf-stats');
+    if (statsEl) {
+      statsEl.innerHTML = `
+        <div class="spf-stat"><b>${level}</b><span>${tr(lang, 'profStatLevel')}</span></div>
+        <div class="spf-stat"><b>${unlockedTrophies}/${(p.trophies || []).length}</b><span>${tr(lang, 'profStatTrophies')}</span></div>
+        <div class="spf-stat"><b>${roomsPlayed}</b><span>${tr(lang, 'profStatRooms')}</span></div>
+        <div class="spf-stat"><b>${friendCount}</b><span>${tr(lang, 'tabFriends')}</span></div>
+      `;
+    }
+
+    // Trophy Showcase
+    const trEl = document.getElementById('spf-trophies');
+    if (trEl) {
+      trEl.innerHTML = '';
+      for (const t of p.trophies || []) {
+        const div = document.createElement('div');
+        div.className = `spf-trophy ${t.unlocked ? '' : 'locked'}`;
+        div.innerHTML = `<span class="spf-trophy-ico">${svgIcon('star-fill', 'i', 16)}</span><div><strong>${t.name}</strong><small>${t.desc}</small></div>`;
+        trEl.appendChild(div);
+      }
+    }
+
+    // Recent Activity & Games
+    const recEl = document.getElementById('spf-recent');
+    if (recEl) {
+      recEl.innerHTML = '';
+      if (isSelf) {
+        const localGames = [...this.cachedHubGames].slice(0, 5);
+        const stGames = this.station.state.games
+          .filter((g) => (this.station.state.playtimeSec[g.id] || 0) > 0)
+          .slice(0, 4);
+        if (!localGames.length && !stGames.length) {
+          recEl.innerHTML = `<div class="hint">${tr(lang, 'frEmptyHistory')}</div>`;
+        } else {
+          for (const g of localGames) {
+            const row = document.createElement('div');
+            row.className = 'spf-rec-row';
+            row.innerHTML = `<span>${g.displayTitle || g.name.replace(/\.[^.]+$/, '')}</span><small>${g.consoleType.toUpperCase()} · ${this.formatPlayTime(g.playTimeSec)}</small>`;
+            recEl.appendChild(row);
+          }
+          for (const g of stGames) {
+            const row = document.createElement('div');
+            row.className = 'spf-rec-row';
+            row.innerHTML = `<span>${g.title}</span><small>${g.system.toUpperCase()} · ${formatPlaytime(this.station.state.playtimeSec[g.id] || 0)}</small>`;
+            recEl.appendChild(row);
+          }
+        }
+      } else {
+        const infoRow = document.createElement('div');
+        infoRow.className = 'spf-rec-row';
+        infoRow.innerHTML = `<span>${p.roomGame || (p.favoriteConsole ? p.favoriteConsole.toUpperCase() : 'mrtcade')}</span><small>${roomsPlayed} ${tr(lang, 'profStatRooms')}</small>`;
+        recEl.appendChild(infoRow);
+      }
+    }
   }
 
   private renderAccountUi(): void {

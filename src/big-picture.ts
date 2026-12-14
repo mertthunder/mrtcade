@@ -10,6 +10,7 @@ import type { CachedRomMeta, SaveStateSlotMeta } from './storage/rom-cache';
 import { mediaBackup } from './storage/media-backup';
 import type { AppSettings, BezelMode, VideoFilterMode } from './settings';
 import { svgIcon, avatarIconName } from './ui/icons';
+import { SettingsGamepadNavigator } from './ui/settings-gamepad';
 import {
   BUILTIN_INTROS,
   getAllIntroOptions,
@@ -81,6 +82,8 @@ export interface BigPictureHostBridge {
   openDesktopSettings: () => void;
   openStorageSettings: () => void;
   openStationSettings: () => void;
+  openFriendsDrawer: () => void;
+  openOwnProfile: () => void;
   getStationAllSystems: () => StationSystemDef[];
   getStationCustomSystems: () => CustomStationSystem[];
   getStationGames: () => StationScannedGame[];
@@ -155,6 +158,7 @@ export class BigPictureController {
   private desiredVideoStart = 0;
 
   private prevPadButtons = new Set<number>();
+  private settingsPadNav = new SettingsGamepadNavigator();
   private lastStickMoveMs = 0;
   private lastLaunchAt = 0;
   private padStyle: 'kb' | 'xbox' | 'ps' = 'kb';
@@ -327,6 +331,14 @@ export class BigPictureController {
     this.el('bp-online-pill')?.addEventListener('click', () => {
       this.playSfx('tab');
       this.setTab('lobby');
+    });
+    this.el('bp-friends-btn')?.addEventListener('click', () => {
+      this.playSfx('select');
+      this.bridge.openFriendsDrawer();
+    });
+    this.el('bp-prof-btn')?.addEventListener('click', () => {
+      this.playSfx('select');
+      this.bridge.openOwnProfile();
     });
     this.el('bp-vid-mute')?.addEventListener('click', () => {
       const s = this.bridge.getSettings();
@@ -1462,6 +1474,7 @@ export class BigPictureController {
 
     if (this.activeTab === 'settings') {
       this.stopBgVideo();
+      this.settingsPadNav.reset();
       document.querySelector('.bp-hero')?.classList.add('hidden');
       document.querySelector('.bp-shelf-bar')?.classList.add('hidden');
       document.querySelector('.bp-shelf-wrap')?.classList.add('hidden');
@@ -2106,20 +2119,24 @@ export class BigPictureController {
               this.finishBoot(true);
             }
           } else if (this.activeTab === 'settings') {
-            if (justPressed(5)) this.cycleTab(1);
-            if (justPressed(4)) this.cycleTab(-1);
-            if (justPressed(1)) {
-              this.playSfx('back');
+            const res = this.settingsPadNav.step(pad, this.prevPadButtons, now, true);
+            if (res.sfx) this.playSfx(res.sfx);
+            if (res.cycleBpTab) {
+              this.cycleTab(res.cycleBpTab);
+            } else if (res.shouldCloseSettings) {
               this.setTab('home');
             }
-            if (justPressed(13) || justPressed(12)) {
-              const tabs = Array.from(document.querySelectorAll<HTMLButtonElement>('#bp-settings-host .ps-rail [data-tab]'));
-              const cur = tabs.findIndex((t) => t.classList.contains('active'));
-              if (tabs.length && cur >= 0) {
-                const next = (cur + (justPressed(13) ? 1 : -1) + tabs.length) % tabs.length;
-                tabs[next]?.click();
-                tabs[next]?.focus();
-                this.playSfx('move');
+          } else if (
+            !document.getElementById('friends-drawer-wrap')?.classList.contains('hidden') ||
+            !document.getElementById('steam-profile-modal')?.classList.contains('hidden')
+          ) {
+            // Allow B / Circle to close Friends Drawer or Profile Modal cleanly from controller
+            if (justPressed(1)) {
+              this.playSfx('back');
+              if (!document.getElementById('steam-profile-modal')?.classList.contains('hidden')) {
+                document.getElementById('spf-close')?.click();
+              } else {
+                document.getElementById('frd-btn-close')?.click();
               }
             }
           } else {

@@ -6,9 +6,38 @@ export interface MrtcadeUser {
   emailVerified: boolean;
   twoFactorEnabled: boolean;
   avatarDataUrl: string;
+  bio?: string;
+  bannerTheme?: string;
+  favoriteConsole?: string;
+  statusText?: string;
   customBadges?: { id: string; label: string; color: string }[];
   manualTrophies?: string[];
   createdAt: number;
+}
+
+export interface PublicPlayerProfile {
+  id: string;
+  username: string;
+  role: string;
+  avatarDataUrl: string;
+  bio?: string;
+  bannerTheme?: string;
+  favoriteConsole?: string;
+  statusText?: string;
+  customBadges?: { id: string; label: string; color: string }[];
+  createdAt: number;
+  online: boolean;
+  roomCode: string | null;
+  roomGame: string | null;
+  stats: {
+    roomsPlayed: number;
+    forumThreads: number;
+    forumReplies: number;
+    consolesPlayed: number;
+    friendCount: number;
+  };
+  trophies: MrtcadeTrophy[];
+  friendshipStatus: 'self' | 'friends' | 'incoming' | 'outgoing' | 'none' | 'admin';
 }
 
 export interface MrtcadeTrophy {
@@ -182,9 +211,24 @@ export class AccountClient {
     username?: string;
     avatarDataUrl?: string;
     twoFactorEnabled?: boolean;
+    bio?: string;
+    bannerTheme?: string;
+    favoriteConsole?: string;
+    statusText?: string;
   }): Promise<MrtcadeUser> {
     const res = await this.api<{ ok: boolean; user: MrtcadeUser }>('/api/user/profile', 'POST', patch);
     return res.user;
+  }
+
+  public async fetchPublicProfile(userId: string): Promise<PublicPlayerProfile | null> {
+    try {
+      const res = await this.api<{ ok: boolean; profile: PublicPlayerProfile }>(
+        `/api/users/${encodeURIComponent(userId)}/profile`
+      );
+      return res?.ok ? res.profile : null;
+    } catch {
+      return null;
+    }
   }
 
   public async fetchFriends(): Promise<FriendsSnapshot> {

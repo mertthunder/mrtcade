@@ -1453,15 +1453,20 @@
               <span class="bp-online-dot"></span>
               <span id="bp-online-txt">0 çevrimiçi</span>
             </button>
+            <button id="bp-friends-btn" class="bp-chip bp-friends-chip" type="button" data-i18n-title="tabFriends" title="Friends">
+              <svg class="i" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+              <span data-i18n="tabFriends">Friends</span>
+              <em id="bp-friends-badge" class="fr-top-count hidden">0</em>
+            </button>
             <button id="bp-vid-mute" class="bp-chip bp-vid-mute hidden" type="button" title="Background video sound"><svg class="i" viewBox="0 0 24 24"><path d="M11 5L6 9H3v6h3l5 4V5z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M18.5 5.5a9 9 0 0 1 0 13"/></svg></button>
             <span id="bp-pad-bat" class="bp-chip bp-bat-pill hidden" title="Gamepad battery"></span>
             <span id="bp-sys-bat" class="bp-chip bp-bat-pill hidden" title="Device battery"></span>
             <span id="bp-pad-label" class="bp-chip">Klavye + Fare</span>
             <span id="bp-clock" class="bp-clock">16:45</span>
-            <div class="bp-prof">
+            <button id="bp-prof-btn" class="bp-prof" type="button" data-i18n-title="profViewOwn" title="View Profile">
               <span id="bp-avatar" class="avatar-badge"></span>
               <span id="bp-nick">Oyuncu</span>
-            </div>
+            </button>
             <button id="bp-btn-exit" class="bp-exit-btn" type="button" title="Exit to Desktop (Esc)"><svg class="i" viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></svg><span id="bp-exit-txt">Masaüstü</span></button>
           </div>
         </header>
@@ -1613,6 +1618,189 @@
           <div class="bp-ov-hint"><kbd>Shift+Tab</kbd> / <kbd>Esc</kbd> kapat</div>
         </div>
       </aside>
+    </div>
+
+    <!-- Right-Side Slide-Over Friends & Zero-Server P2P Chat Drawer (Desktop + Big Picture) -->
+    <div id="friends-drawer-wrap" class="frd-wrap hidden" role="dialog" aria-label="Friends">
+      <div id="friends-drawer-backdrop" class="frd-backdrop"></div>
+      <aside id="friends-drawer" class="frd-panel">
+        <div class="frd-head">
+          <div class="frd-head-left">
+            <svg class="i" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+            <strong data-i18n="tabFriends">Friends</strong>
+            <span id="frd-online-count" class="frd-count-pill">0</span>
+          </div>
+          <div class="frd-head-acts">
+            <button id="frd-btn-refresh" class="btn btn-ghost icon-btn" type="button" data-i18n-title="refreshBtn" title="Refresh">
+              <svg class="i" viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 0 2.4-5.7"/><path d="M4 4v4h4"/></svg>
+            </button>
+            <button id="frd-btn-close" class="btn btn-ghost icon-btn" type="button" title="Close (Esc)">
+              <svg class="i" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
+            </button>
+          </div>
+        </div>
+
+        <!-- Own mini profile header -->
+        <div id="frd-self-card" class="frd-self-card">
+          <div class="frd-self-left">
+            <span id="frd-self-av" class="frd-av"></span>
+            <div class="frd-self-meta">
+              <strong id="frd-self-name">Player</strong>
+              <span id="frd-self-sub" class="hint" style="margin:0;">Online</span>
+            </div>
+          </div>
+          <button id="frd-btn-my-profile" class="btn btn-sm" type="button" data-i18n="profBtnView">Profile</button>
+        </div>
+
+        <!-- Guest prompt -->
+        <div id="frd-guest-box" class="frd-guest-box hidden">
+          <p class="hint" data-i18n="frSignInHint">Sign in to your mrtcade.online account to add friends, view Steam-style profiles, and chat peer-to-peer.</p>
+          <button id="frd-btn-login" class="btn btn-accent" type="button" data-i18n="frGoLogin">Sign In →</button>
+        </div>
+
+        <!-- Main Friends List View -->
+        <div id="frd-list-view" class="frd-body">
+          <form id="frd-add-form" class="frd-add-form">
+            <input id="frd-add-input" class="text-input" type="text" data-i18n-ph="frTargetPh" placeholder="Username or email…" required />
+            <button class="btn btn-sm btn-accent" type="submit" data-i18n="frSendBtn">Add</button>
+          </form>
+          <div id="frd-add-status" class="hint" style="margin:0 14px 6px;"></div>
+
+          <div id="frd-incoming-sec" class="frd-sec hidden">
+            <div class="frd-sec-lbl" data-i18n="frIncomingTitle">Incoming Requests</div>
+            <div id="frd-incoming-list" class="frd-items"></div>
+          </div>
+
+          <div class="frd-sec">
+            <div class="frd-sec-lbl" data-i18n="frListTitle">Friends List</div>
+            <div id="frd-friends-list" class="frd-items"></div>
+          </div>
+        </div>
+
+        <!-- Inline Zero-Server-Storage WebRTC P2P Direct Chat View -->
+        <div id="frd-chat-view" class="frd-chat-view hidden">
+          <div class="frd-chat-bar">
+            <button id="frd-chat-back" class="btn btn-ghost btn-sm" type="button">←</button>
+            <span id="frd-chat-av" class="frd-av sm"></span>
+            <div class="frd-chat-peer">
+              <strong id="frd-chat-name">Friend</strong>
+              <span id="frd-chat-state" class="frd-p2p-pill">P2P</span>
+            </div>
+            <button id="frd-chat-profile" class="btn btn-ghost btn-sm" type="button" data-i18n="profBtnView">Profile</button>
+          </div>
+          <div class="frd-p2p-notice" data-i18n="p2pChatNotice">Direct P2P WebRTC · Zero messages stored on server</div>
+          <div id="frd-chat-log" class="frd-chat-log"></div>
+          <div id="frd-chat-typing" class="frd-chat-typing hidden"></div>
+          <div class="frd-chat-tools">
+            <button id="frd-chat-send-invite" class="btn btn-sm btn-ghost hidden" type="button" data-i18n="p2pSendRoomInvite">Send Current Room Invite</button>
+          </div>
+          <form id="frd-chat-form" class="frd-chat-form">
+            <input id="frd-chat-input" class="text-input" type="text" maxlength="600" autocomplete="off" data-i18n-ph="p2pChatPh" placeholder="Message directly via P2P…" />
+            <button class="btn btn-sm btn-accent" type="submit" data-i18n="frSendBtn">Send</button>
+          </form>
+        </div>
+      </aside>
+    </div>
+
+    <!-- Steam-Style Player Profile Modal (Own Profile + Friends) -->
+    <div id="steam-profile-modal" class="spf-wrap hidden" role="dialog" aria-label="Player Profile">
+      <div id="spf-backdrop" class="spf-backdrop"></div>
+      <div class="spf-card" id="spf-card" data-banner="classic">
+        <div class="spf-banner">
+          <button id="spf-close" class="btn btn-ghost icon-btn spf-close-btn" type="button" title="Close (Esc)">
+            <svg class="i" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
+          </button>
+          <div class="spf-head">
+            <div class="spf-avatar-frame" id="spf-av-frame">
+              <span id="spf-avatar" class="spf-avatar"></span>
+              <i id="spf-status-dot" class="spf-dot"></i>
+            </div>
+            <div class="spf-ident">
+              <div class="spf-name-row">
+                <h2 id="spf-username">Player</h2>
+                <span id="spf-level-badge" class="spf-level" title="Player Level">LVL 1</span>
+                <span id="spf-role-pill" class="spf-role hidden">MEMBER</span>
+              </div>
+              <div id="spf-status-line" class="spf-status-line">Online</div>
+              <p id="spf-bio" class="spf-bio"></p>
+              <div id="spf-badges" class="spf-badges"></div>
+            </div>
+            <div class="spf-actions" id="spf-actions"></div>
+          </div>
+          <div class="spf-xp-row">
+            <span id="spf-xp-lbl" class="mono">0 XP</span>
+            <div class="spf-xp-bar"><i id="spf-xp-fill"></i></div>
+            <span id="spf-member-since" class="mono"></span>
+          </div>
+        </div>
+
+        <div class="spf-body">
+          <div class="spf-stats" id="spf-stats"></div>
+
+          <!-- Inline Edit Profile Panel (Only shown when viewing own profile & toggling Edit) -->
+          <form id="spf-edit-form" class="spf-edit-form hidden">
+            <div class="spf-edit-grid">
+              <div>
+                <label class="hint" for="spf-edit-status" data-i18n="profLblStatus">Custom Status</label>
+                <input id="spf-edit-status" class="text-input" type="text" maxlength="64" data-i18n-ph="profStatusPh" placeholder="e.g. Ready for 2P Contra!" />
+              </div>
+              <div>
+                <label class="hint" for="spf-edit-console" data-i18n="profLblFavCon">Favorite Console</label>
+                <select id="spf-edit-console">
+                  <option value="">—</option>
+                  <option value="nes">NES</option>
+                  <option value="snes">SNES</option>
+                  <option value="gba">GBA</option>
+                  <option value="sega">SEGA</option>
+                  <option value="ps1">PS1</option>
+                  <option value="ps2">PS2</option>
+                  <option value="ps3">PS3</option>
+                  <option value="psp">PSP</option>
+                  <option value="gc">GameCube</option>
+                  <option value="wii">Wii</option>
+                  <option value="switch">Switch</option>
+                  <option value="flash">Flash</option>
+                  <option value="pc">PC / Steam</option>
+                </select>
+              </div>
+              <div>
+                <label class="hint" for="spf-edit-banner" data-i18n="profLblBanner">Banner Theme</label>
+                <select id="spf-edit-banner">
+                  <option value="classic">Classic Charcoal</option>
+                  <option value="ember">Signal Ember</option>
+                  <option value="midnight">Midnight Cobalt</option>
+                  <option value="cyber">Cyber Violet</option>
+                  <option value="emerald">Emerald Arcade</option>
+                  <option value="gold">Trophy Gold</option>
+                  <option value="crimson">Crimson Neon</option>
+                </select>
+              </div>
+            </div>
+            <div style="margin-top:8px;">
+              <label class="hint" for="spf-edit-bio" data-i18n="profLblBio">About / Bio</label>
+              <textarea id="spf-edit-bio" class="text-input" rows="2" maxlength="220" data-i18n-ph="profBioPh" placeholder="Tell other players what you like to play…"></textarea>
+            </div>
+            <div class="spf-edit-foot">
+              <button id="spf-btn-pp" class="btn btn-sm" type="button" data-i18n="btnChangePp">Change Profile Photo</button>
+              <div style="display:flex;gap:8px;">
+                <button id="spf-edit-cancel" class="btn btn-sm btn-ghost" type="button" data-i18n="accBackBtn">Cancel</button>
+                <button class="btn btn-sm btn-accent" type="submit" data-i18n="profSaveBtn">Save Profile</button>
+              </div>
+            </div>
+            <div id="spf-edit-msg" class="hint" style="margin-top:6px;"></div>
+          </form>
+
+          <div class="spf-section">
+            <h4 data-i18n="profTrophiesTitle">Trophy Showcase</h4>
+            <div id="spf-trophies" class="spf-trophies"></div>
+          </div>
+
+          <div class="spf-section">
+            <h4 data-i18n="profRecentTitle">Recent Activity &amp; Games</h4>
+            <div id="spf-recent" class="spf-recent"></div>
+          </div>
+        </div>
+      </div>
     </div>
 
     <script type="module" src="/src/main.ts"></script>
