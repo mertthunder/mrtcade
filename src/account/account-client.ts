@@ -4,6 +4,13 @@ export interface FavoriteGameShowcase {
   note: string;
 }
 
+export interface AvatarFrameGenConfig {
+  style: string;
+  c1: string;
+  c2: string;
+  speed: number;
+}
+
 export interface MrtcadeUser {
   id: string;
   email: string;
@@ -17,6 +24,7 @@ export interface MrtcadeUser {
   bannerTheme?: string;
   profileBg?: string;
   avatarFrame?: string;
+  avatarFrameGen?: AvatarFrameGenConfig | null;
   profileAccent?: string;
   customBgUrl?: string;
   customBannerUrl?: string;
@@ -39,6 +47,7 @@ export interface PublicPlayerProfile {
   bannerTheme?: string;
   profileBg?: string;
   avatarFrame?: string;
+  avatarFrameGen?: AvatarFrameGenConfig | null;
   profileAccent?: string;
   customBgUrl?: string;
   customBannerUrl?: string;
@@ -263,6 +272,7 @@ export class AccountClient {
     bannerTheme?: string;
     profileBg?: string;
     avatarFrame?: string;
+    avatarFrameGen?: AvatarFrameGenConfig | null;
     profileAccent?: string;
     customBgUrl?: string;
     customBannerUrl?: string;

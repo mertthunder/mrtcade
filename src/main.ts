@@ -79,6 +79,8 @@ import { BigPictureController } from './big-picture';
 import { AccountClient, type FriendPeer, type MrtcadeTrophy, type MrtcadeUser, type PublicPlayerProfile } from './account/account-client';
 import { P2PFriendChatManager } from './network/p2p-friend-chat';
 import { SettingsGamepadNavigator } from './ui/settings-gamepad';
+import { ProfileFxEngine, randomizeOutlineGen } from './ui/profile-fx';
+import type { AvatarFrameGenConfig } from './account/account-client';
 import { svgIcon, avatarIconName } from './ui/icons';
 import {
   createStarterIntroTemplate,
@@ -257,6 +259,7 @@ class Mrtcade {
   private activeChatPeer: { id: string; username: string; avatarDataUrl: string } | null = null;
   private desktopSettingsPadNav = new SettingsGamepadNavigator();
   private desktopPadPrev = new Set<number>();
+  private profileFx = new ProfileFxEngine();
   private appAuthMode: 'login' | 'register' = 'login';
   private appOtpChallengeId = '';
 
@@ -7230,6 +7233,7 @@ class Mrtcade {
       this.p2pChat.setActivePeer('');
     };
     const closeProfile = () => {
+      this.profileFx.stop();
       document.getElementById('steam-profile-modal')?.classList.add('hidden');
       document.getElementById('spf-edit-form')?.classList.add('hidden');
     };
@@ -7359,6 +7363,13 @@ class Mrtcade {
       (document.getElementById('pp-file-input') as HTMLInputElement | null)?.click();
     });
 
+    const readGenConfig = (): AvatarFrameGenConfig => ({
+      style: (document.getElementById('spf-gen-style') as HTMLSelectElement | null)?.value || 'orbit-stars',
+      c1: (document.getElementById('spf-gen-c1') as HTMLInputElement | null)?.value || '#ff6b2c',
+      c2: (document.getElementById('spf-gen-c2') as HTMLInputElement | null)?.value || '#22d3ee',
+      speed: Number((document.getElementById('spf-gen-speed') as HTMLInputElement | null)?.value || 1) || 1,
+    });
+
     const previewLiveCosmetics = () => {
       const banner = (document.getElementById('spf-edit-banner') as HTMLSelectElement | null)?.value || 'classic';
       const bg = (document.getElementById('spf-edit-bg') as HTMLSelectElement | null)?.value || 'none';
@@ -7366,13 +7377,36 @@ class Mrtcade {
       const accent = (document.getElementById('spf-edit-accent') as HTMLSelectElement | null)?.value || 'default';
       const customBgUrl = (document.getElementById('spf-edit-bg-url') as HTMLInputElement | null)?.value.trim() || '';
       const customBannerUrl = (document.getElementById('spf-edit-banner-url') as HTMLInputElement | null)?.value.trim() || '';
-      this.applySteamProfileVisuals({ bannerTheme: banner, profileBg: bg, avatarFrame: frame, profileAccent: accent, customBgUrl, customBannerUrl });
+      document.getElementById('spf-outline-gen-box')?.classList.toggle('hidden', frame !== 'custom-gen');
+      this.applySteamProfileVisuals({
+        bannerTheme: banner,
+        profileBg: bg,
+        avatarFrame: frame,
+        avatarFrameGen: readGenConfig(),
+        profileAccent: accent,
+        customBgUrl,
+        customBannerUrl,
+      });
     };
-    ['spf-edit-banner', 'spf-edit-bg', 'spf-edit-frame', 'spf-edit-accent'].forEach((id) => {
+    ['spf-edit-banner', 'spf-edit-bg', 'spf-edit-frame', 'spf-edit-accent', 'spf-gen-style'].forEach((id) => {
       document.getElementById(id)?.addEventListener('change', previewLiveCosmetics);
     });
-    ['spf-edit-bg-url', 'spf-edit-banner-url'].forEach((id) => {
+    ['spf-edit-bg-url', 'spf-edit-banner-url', 'spf-gen-c1', 'spf-gen-c2', 'spf-gen-speed'].forEach((id) => {
       document.getElementById(id)?.addEventListener('input', previewLiveCosmetics);
+    });
+    document.getElementById('spf-gen-rand')?.addEventListener('click', () => {
+      const cfg = randomizeOutlineGen();
+      const st = document.getElementById('spf-gen-style') as HTMLSelectElement | null;
+      const c1 = document.getElementById('spf-gen-c1') as HTMLInputElement | null;
+      const c2 = document.getElementById('spf-gen-c2') as HTMLInputElement | null;
+      const sp = document.getElementById('spf-gen-speed') as HTMLInputElement | null;
+      const fr = document.getElementById('spf-edit-frame') as HTMLSelectElement | null;
+      if (fr) fr.value = 'custom-gen';
+      if (st) st.value = cfg.style;
+      if (c1) c1.value = cfg.c1;
+      if (c2) c2.value = cfg.c2;
+      if (sp) sp.value = String(cfg.speed);
+      previewLiveCosmetics();
     });
 
     document.getElementById('spf-edit-form')?.addEventListener('submit', async (e) => {
@@ -7383,6 +7417,7 @@ class Mrtcade {
       const bannerTheme = (document.getElementById('spf-edit-banner') as HTMLSelectElement | null)?.value || 'classic';
       const profileBg = (document.getElementById('spf-edit-bg') as HTMLSelectElement | null)?.value || 'none';
       const avatarFrame = (document.getElementById('spf-edit-frame') as HTMLSelectElement | null)?.value || 'none';
+      const avatarFrameGen = readGenConfig();
       const profileAccent = (document.getElementById('spf-edit-accent') as HTMLSelectElement | null)?.value || 'default';
       const customBgUrl = (document.getElementById('spf-edit-bg-url') as HTMLInputElement | null)?.value.trim() || '';
       const customBannerUrl = (document.getElementById('spf-edit-banner-url') as HTMLInputElement | null)?.value.trim() || '';
@@ -7397,6 +7432,7 @@ class Mrtcade {
           bannerTheme,
           profileBg,
           avatarFrame,
+          avatarFrameGen,
           profileAccent,
           customBgUrl,
           customBannerUrl,
@@ -7694,6 +7730,7 @@ class Mrtcade {
     bannerTheme?: string;
     profileBg?: string;
     avatarFrame?: string;
+    avatarFrameGen?: AvatarFrameGenConfig | null;
     profileAccent?: string;
     customBgUrl?: string;
     customBannerUrl?: string;
@@ -7706,6 +7743,17 @@ class Mrtcade {
     }
     const frameEl = document.getElementById('spf-av-frame');
     if (frameEl) frameEl.dataset.frame = v.avatarFrame || 'none';
+
+    // Drive 60fps Canvas procedural Banner FX (8-bit Sakura Fall, Aurora, Starfield, Cyber Rain, etc.)
+    // & Procedural Avatar Outline FX (Sakura Bloom, Pixel Fire, Electric Arcs, Cyber HUD, Custom Generator)
+    this.profileFx.attach(
+      document.getElementById('spf-banner-canvas') as HTMLCanvasElement | null,
+      document.getElementById('spf-frame-canvas') as HTMLCanvasElement | null,
+    );
+    this.profileFx.configure(v.bannerTheme || 'classic', v.avatarFrame || 'none', v.avatarFrameGen || null);
+    if (!document.getElementById('steam-profile-modal')?.classList.contains('hidden')) {
+      this.profileFx.start();
+    }
 
     const bgArt = document.getElementById('spf-bg-art');
     if (bgArt) {
@@ -7764,6 +7812,7 @@ class Mrtcade {
       bannerTheme: p.bannerTheme,
       profileBg: p.profileBg,
       avatarFrame: p.avatarFrame,
+      avatarFrameGen: p.avatarFrameGen || null,
       profileAccent: p.profileAccent,
       customBgUrl: p.customBgUrl,
       customBannerUrl: p.customBannerUrl,
@@ -7889,6 +7938,16 @@ class Mrtcade {
           if (banSel) banSel.value = p.bannerTheme || 'classic';
           if (bgSel) bgSel.value = p.profileBg || 'none';
           if (frSel) frSel.value = p.avatarFrame || 'none';
+          const genBox = document.getElementById('spf-outline-gen-box');
+          if (genBox) genBox.classList.toggle('hidden', (p.avatarFrame || 'none') !== 'custom-gen');
+          const gStyle = document.getElementById('spf-gen-style') as HTMLSelectElement | null;
+          const gC1 = document.getElementById('spf-gen-c1') as HTMLInputElement | null;
+          const gC2 = document.getElementById('spf-gen-c2') as HTMLInputElement | null;
+          const gSp = document.getElementById('spf-gen-speed') as HTMLInputElement | null;
+          if (gStyle) gStyle.value = p.avatarFrameGen?.style || 'orbit-stars';
+          if (gC1) gC1.value = p.avatarFrameGen?.c1 || '#ff6b2c';
+          if (gC2) gC2.value = p.avatarFrameGen?.c2 || '#22d3ee';
+          if (gSp) gSp.value = String(p.avatarFrameGen?.speed || 1);
           if (bgUrlInp) { bgUrlInp.value = p.customBgUrl || ''; bgUrlInp.disabled = !isSupporter; }
           if (banUrlInp) { banUrlInp.value = p.customBannerUrl || ''; banUrlInp.disabled = !isSupporter; }
           if (urlRow) urlRow.style.opacity = isSupporter ? '1' : '0.5';
@@ -7902,7 +7961,7 @@ class Mrtcade {
           // Disable supporter-exclusive select options if not supporter
           const suppBanners = new Set(['gold', 'aurora', 'sakura', 'holo-prism', 'custom']);
           const suppBgs = new Set(['sakura-breeze', 'cyber-rain', 'aurora-waves', 'golden-vault', 'custom']);
-          const suppFrames = new Set(['ember-halo', 'holo-prism', 'gold-crown', 'sakura-ring']);
+          const suppFrames = new Set(['ember-halo', 'holo-prism', 'gold-crown', 'sakura-ring', 'sakura-bloom', 'cyber-circuit', 'pixel-fire', 'electric-arc']);
           if (banSel) Array.from(banSel.options).forEach((o) => { o.disabled = !isSupporter && suppBanners.has(o.value); });
           if (bgSel) Array.from(bgSel.options).forEach((o) => { o.disabled = !isSupporter && suppBgs.has(o.value); });
           if (frSel) Array.from(frSel.options).forEach((o) => { o.disabled = !isSupporter && suppFrames.has(o.value); });

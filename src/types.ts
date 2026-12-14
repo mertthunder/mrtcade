@@ -4,7 +4,18 @@ export type PlayerRole = 'host' | 'guest';
 export type MouseAuthority = 'host' | 'guest';
 export type SyncHandshakeKind = 'savestate' | 'seed';
 export type NetworkPrivacyMode = 'relay-fake-ip' | 'direct-p2p';
-export type BuiltInThemeId = 'classic' | 'dualshock-gray' | 'metal-tactical';
+export type BuiltInThemeId =
+  | 'classic'
+  | 'dualshock-gray'
+  | 'metal-tactical'
+  | 'ember'
+  | 'midnight'
+  | 'cyber'
+  | 'emerald'
+  | 'crimson'
+  | 'sakura'
+  | 'aurora'
+  | 'gold';
 
 /**
  * 16-bit Standard Retro / Libretro Joypad Bitmask

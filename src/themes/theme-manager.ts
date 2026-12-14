@@ -14,7 +14,7 @@ export interface ThemeMeta {
 export const BUILTIN_THEMES: ThemeMeta[] = [
   {
     id: 'classic',
-    name: 'Classic',
+    name: 'Classic Charcoal',
     description: 'Matte charcoal canvas, warm cream ink, and signal orange.',
     author: 'mrtcade',
     builtIn: true,
@@ -22,14 +22,70 @@ export const BUILTIN_THEMES: ThemeMeta[] = [
   {
     id: 'dualshock-gray',
     name: 'DualShock Gray (PS1)',
-    description: '1994 PlayStation 1 mat gri konsol kasası ve koyu CRT ekran.',
+    description: '1994 PlayStation 1 matte gray console shell and dark CRT display.',
     author: 'mrtcade',
     builtIn: true,
   },
   {
     id: 'metal-tactical',
     name: 'Metal Tactical (Codec)',
-    description: 'MGS1 Codec esintili zümrüt-siyah fosfor yeşili ve kehribar CRT.',
+    description: 'MGS1 Codec emerald-black phosphor green and amber CRT.',
+    author: 'mrtcade',
+    builtIn: true,
+  },
+  {
+    id: 'ember',
+    name: 'Signal Ember',
+    description: 'Volcanic dark obsidian with glowing amber-orange ember accents.',
+    author: 'mrtcade',
+    builtIn: true,
+  },
+  {
+    id: 'midnight',
+    name: 'Midnight Cobalt',
+    description: 'Abyssal midnight navy surfaces with crisp electric sapphire highlights.',
+    author: 'mrtcade',
+    builtIn: true,
+  },
+  {
+    id: 'cyber',
+    name: 'Cyber Synthwave',
+    description: 'Deep neon obsidian violet paired with electric cyan and magenta.',
+    author: 'mrtcade',
+    builtIn: true,
+  },
+  {
+    id: 'emerald',
+    name: 'Emerald Arcade',
+    description: 'Dark cabinet slate with vibrant arcade emerald glow.',
+    author: 'mrtcade',
+    builtIn: true,
+  },
+  {
+    id: 'crimson',
+    name: 'Crimson Neon',
+    description: 'Stealth carbon obsidian with razor ruby-crimson highlights.',
+    author: 'mrtcade',
+    builtIn: true,
+  },
+  {
+    id: 'sakura',
+    name: 'Sakura Twilight',
+    description: 'Deep twilight plum canvas with warm cherry blossom rose accents.',
+    author: 'mrtcade',
+    builtIn: true,
+  },
+  {
+    id: 'aurora',
+    name: 'Aurora Borealis',
+    description: 'Polar night slate illuminated by northern lights teal and violet.',
+    author: 'mrtcade',
+    builtIn: true,
+  },
+  {
+    id: 'gold',
+    name: 'Trophy Gold',
+    description: 'Luxury matte onyx paired with brushed championship gold.',
     author: 'mrtcade',
     builtIn: true,
   },
@@ -165,7 +221,19 @@ export function applyTheme(themeId: string): void {
   const root = document.documentElement;
   let styleEl = document.getElementById('mrt-custom-theme-style') as HTMLStyleElement | null;
 
-  const builtInIds: BuiltInThemeId[] = ['classic', 'dualshock-gray', 'metal-tactical'];
+  const builtInIds: BuiltInThemeId[] = [
+    'classic',
+    'dualshock-gray',
+    'metal-tactical',
+    'ember',
+    'midnight',
+    'cyber',
+    'emerald',
+    'crimson',
+    'sakura',
+    'aurora',
+    'gold',
+  ];
   if ((builtInIds as string[]).includes(themeId)) {
     root.dataset.theme = themeId;
     if (styleEl) styleEl.textContent = '';

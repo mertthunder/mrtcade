@@ -1721,6 +1721,7 @@
         <!-- Animated Header Banner -->
         <div class="spf-banner" id="spf-banner">
           <div class="spf-banner-art" id="spf-banner-art" aria-hidden="true"></div>
+          <canvas id="spf-banner-canvas" class="spf-banner-canvas" aria-hidden="true"></canvas>
           <div class="spf-banner-fx" aria-hidden="true"></div>
           <button id="spf-close" class="btn btn-ghost icon-btn spf-close-btn" type="button" title="Close (Esc)">
             <svg class="i" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
@@ -1728,6 +1729,7 @@
           <div class="spf-head">
             <div class="spf-avatar-frame" id="spf-av-frame" data-frame="none">
               <span class="spf-frame-ring" aria-hidden="true"></span>
+              <canvas id="spf-frame-canvas" class="spf-frame-canvas" width="144" height="144" aria-hidden="true"></canvas>
               <span id="spf-avatar" class="spf-avatar"></span>
               <i id="spf-status-dot" class="spf-dot"></i>
             </div>
@@ -1808,15 +1810,15 @@
                 <label class="hint" for="spf-edit-banner" data-i18n="profLblBanner">Animated Banner</label>
                 <select id="spf-edit-banner">
                   <option value="classic">Classic Carbon</option>
-                  <option value="ember">Signal Ember Wave</option>
-                  <option value="midnight">Midnight Cobalt Pulse</option>
-                  <option value="cyber">Cyber Synth Horizon</option>
+                  <option value="ember">Signal Ember Sparks</option>
+                  <option value="midnight">Midnight Starfield &amp; Meteors</option>
+                  <option value="cyber">Cyber Synthwave Rain</option>
                   <option value="emerald">Emerald Arcade Matrix</option>
-                  <option value="crimson">Crimson Neon Sweep</option>
-                  <option value="gold">Trophy Gold Shimmer [Supporter]</option>
-                  <option value="aurora">Aurora Borealis [Supporter]</option>
-                  <option value="sakura">Sakura Dawn [Supporter]</option>
-                  <option value="holo-prism">Holographic Prism [Supporter]</option>
+                  <option value="crimson">Crimson Plasma Sparks</option>
+                  <option value="sakura">8-Bit Sakura Fall [Supporter]</option>
+                  <option value="aurora">Liquid Aurora Ribbons [Supporter]</option>
+                  <option value="gold">Trophy Gold Glints [Supporter]</option>
+                  <option value="holo-prism">Holographic Prism Shards [Supporter]</option>
                   <option value="custom">Custom Banner Image / GIF [Supporter]</option>
                 </select>
               </div>
@@ -1835,16 +1837,56 @@
                 </select>
               </div>
               <div>
-                <label class="hint" for="spf-edit-frame" data-i18n="profLblAvatarFrame">Animated Avatar Frame</label>
+                <label class="hint" for="spf-edit-frame" data-i18n="profLblAvatarFrame">Animated Avatar Outline</label>
                 <select id="spf-edit-frame">
                   <option value="none">Clean Border</option>
                   <option value="neon-pulse">Neon Signal Pulse</option>
                   <option value="crt-scan">Retro CRT Scanline</option>
+                  <option value="starlight-orbit">Starlight Orbit (Animated)</option>
+                  <option value="custom-gen">Procedural Outline Generator (Custom)</option>
+                  <option value="sakura-bloom">8-Bit Sakura Bloom [Supporter]</option>
+                  <option value="pixel-fire">8-Bit Pixel Fire [Supporter]</option>
+                  <option value="electric-arc">Plasma Electric Arcs [Supporter]</option>
+                  <option value="cyber-circuit">Cyber Circuit HUD [Supporter]</option>
                   <option value="ember-halo">Spinning Ember Halo [Supporter]</option>
                   <option value="holo-prism">Holographic RGB Prism [Supporter]</option>
                   <option value="gold-crown">Supporter Gold Aura [Supporter]</option>
                   <option value="sakura-ring">Sakura Petal Glow [Supporter]</option>
                 </select>
+              </div>
+            </div>
+
+            <!-- Procedural PFP Outline Generator Studio -->
+            <div id="spf-outline-gen-box" class="spf-gen-box hidden">
+              <div class="spf-gen-head">
+                <span class="hint" data-i18n="profGenTitle">Procedural PFP Outline Generator</span>
+                <button id="spf-gen-rand" class="btn btn-sm btn-accent" type="button" data-i18n="profGenRandBtn">Randomize Outline</button>
+              </div>
+              <div class="spf-gen-grid">
+                <div>
+                  <label class="hint" for="spf-gen-style" data-i18n="profGenStyle">Effect Style</label>
+                  <select id="spf-gen-style">
+                    <option value="orbit-stars">Orbiting Starlight</option>
+                    <option value="sakura-petals">8-Bit Sakura Petals</option>
+                    <option value="pixel-fire">8-Bit Pixel Flames</option>
+                    <option value="electric-arcs">Plasma Electric Arcs</option>
+                    <option value="cyber-brackets">Cyber HUD Brackets</option>
+                    <option value="holo-spin">Dual Energy Spin</option>
+                    <option value="neon-rings">Neon Pulse Rings</option>
+                  </select>
+                </div>
+                <div>
+                  <label class="hint" for="spf-gen-c1" data-i18n="profGenColor1">Color 1</label>
+                  <input id="spf-gen-c1" class="spf-color-inp" type="color" value="#ff6b2c" />
+                </div>
+                <div>
+                  <label class="hint" for="spf-gen-c2" data-i18n="profGenColor2">Color 2</label>
+                  <input id="spf-gen-c2" class="spf-color-inp" type="color" value="#22d3ee" />
+                </div>
+                <div>
+                  <label class="hint" for="spf-gen-speed" data-i18n="profGenSpeed">Speed</label>
+                  <input id="spf-gen-speed" type="range" min="0.5" max="2.5" step="0.1" value="1.0" />
+                </div>
               </div>
             </div>
 

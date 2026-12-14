@@ -6,6 +6,12 @@ import type { AppLang } from './i18n';
  */
 export const I18N_EXTENDED: Record<AppLang, Record<string, string>> = {
   tr: {
+    profGenTitle: 'Prosedürel PFP Çerçeve Oluşturucu',
+    profGenRandBtn: 'Rastgele Oluştur',
+    profGenStyle: 'Efekt Stili',
+    profGenColor1: 'Renk 1',
+    profGenColor2: 'Renk 2',
+    profGenSpeed: 'Hız',
     profSupporterTag: 'DESTEKÇİ',
     profCustomizeTitle: 'Profil & Vitrin Özelleştirme',
     profLblAccent: 'Profil Vurgu Rengi',
@@ -273,6 +279,12 @@ export const I18N_EXTENDED: Record<AppLang, Record<string, string>> = {
   },
 
   en: {
+    profGenTitle: 'Procedural PFP Outline Generator',
+    profGenRandBtn: 'Randomize Outline',
+    profGenStyle: 'Effect Style',
+    profGenColor1: 'Color 1',
+    profGenColor2: 'Color 2',
+    profGenSpeed: 'Speed',
     profSupporterTag: 'SUPPORTER',
     profCustomizeTitle: 'Customize Profile & Showcase',
     profLblAccent: 'Profile Accent',
@@ -540,6 +552,12 @@ export const I18N_EXTENDED: Record<AppLang, Record<string, string>> = {
   },
 
   de: {
+    profGenTitle: 'Prozeduraler PFP-Rahmen-Generator',
+    profGenRandBtn: 'Zufälliger Rahmen',
+    profGenStyle: 'Effektstil',
+    profGenColor1: 'Farbe 1',
+    profGenColor2: 'Farbe 2',
+    profGenSpeed: 'Geschwindigkeit',
     profSupporterTag: 'UNTERSTÜTZER',
     profCustomizeTitle: 'Profil & Vitrine anpassen',
     profLblAccent: 'Profil-Akzentfarbe',
@@ -932,6 +950,12 @@ export const I18N_EXTENDED: Record<AppLang, Record<string, string>> = {
   },
 
   es: {
+    profGenTitle: 'Generador procedural de marcos PFP',
+    profGenRandBtn: 'Generar aleatorio',
+    profGenStyle: 'Estilo de efecto',
+    profGenColor1: 'Color 1',
+    profGenColor2: 'Color 2',
+    profGenSpeed: 'Velocidad',
     profSupporterTag: 'COLABORADOR',
     profCustomizeTitle: 'Personalizar perfil y vitrina',
     profLblAccent: 'Color de acento',
@@ -1324,6 +1348,12 @@ export const I18N_EXTENDED: Record<AppLang, Record<string, string>> = {
   },
 
   fr: {
+    profGenTitle: 'Générateur de contour PFP procédural',
+    profGenRandBtn: 'Contour aléatoire',
+    profGenStyle: 'Style d’effet',
+    profGenColor1: 'Couleur 1',
+    profGenColor2: 'Couleur 2',
+    profGenSpeed: 'Vitesse',
     profSupporterTag: 'SOUTIEN',
     profCustomizeTitle: 'Personnaliser le profil et la vitrine',
     profLblAccent: 'Couleur d’accent',
@@ -1716,6 +1746,12 @@ export const I18N_EXTENDED: Record<AppLang, Record<string, string>> = {
   },
 
   ru: {
+    profGenTitle: 'Процедурный генератор рамок PFP',
+    profGenRandBtn: 'Случайная рамка',
+    profGenStyle: 'Стиль эффекта',
+    profGenColor1: 'Цвет 1',
+    profGenColor2: 'Цвет 2',
+    profGenSpeed: 'Скорость',
     profSupporterTag: 'СПОНСОР',
     profCustomizeTitle: 'Настройка профиля и витрины',
     profLblAccent: 'Акцентный цвет',
@@ -2108,6 +2144,12 @@ export const I18N_EXTENDED: Record<AppLang, Record<string, string>> = {
   },
 
   zh: {
+    profGenTitle: '程序化头像边框生成器',
+    profGenRandBtn: '随机生成边框',
+    profGenStyle: '特效样式',
+    profGenColor1: '颜色 1',
+    profGenColor2: '颜色 2',
+    profGenSpeed: '速度',
     profSupporterTag: '支持者',
     profCustomizeTitle: '自定义个人资料与展柜',
     profLblAccent: '主题强调色',
@@ -2500,6 +2542,12 @@ export const I18N_EXTENDED: Record<AppLang, Record<string, string>> = {
   },
 
   ko: {
+    profGenTitle: '절차적 PFP 테두리 생성기',
+    profGenRandBtn: '랜덤 생성',
+    profGenStyle: '효과 스타일',
+    profGenColor1: '색상 1',
+    profGenColor2: '색상 2',
+    profGenSpeed: '속도',
     profSupporterTag: '서포터',
     profCustomizeTitle: '프로필 및 전시대 꾸미기',
     profLblAccent: '프로필 강조 색상',
@@ -2892,6 +2940,12 @@ export const I18N_EXTENDED: Record<AppLang, Record<string, string>> = {
   },
 
   ja: {
+    profGenTitle: 'プロシージャル PFP 枠ジェネレーター',
+    profGenRandBtn: 'ランダム生成',
+    profGenStyle: 'エフェクト種類',
+    profGenColor1: 'カラー 1',
+    profGenColor2: 'カラー 2',
+    profGenSpeed: '速度',
     profSupporterTag: 'サポーター',
     profCustomizeTitle: 'プロフィール・ショーケース編集',
     profLblAccent: 'アクセントカラー',
