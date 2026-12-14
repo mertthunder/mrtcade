@@ -7348,27 +7348,59 @@ class Mrtcade {
       this.setStatus(`${peerName}: ${text.slice(0, 64)}`, 'info');
     });
 
-    // Steam-Style Profile Modal controls
+    // Steam-Style Profile Modal controls & live cosmetic preview
     document.getElementById('spf-backdrop')?.addEventListener('click', closeProfile);
     document.getElementById('spf-close')?.addEventListener('click', closeProfile);
     document.getElementById('spf-edit-cancel')?.addEventListener('click', () => {
       document.getElementById('spf-edit-form')?.classList.add('hidden');
+      if (this.accountUser) void this.openSteamProfile(this.accountUser.id);
     });
     document.getElementById('spf-btn-pp')?.addEventListener('click', () => {
       (document.getElementById('pp-file-input') as HTMLInputElement | null)?.click();
     });
+
+    const previewLiveCosmetics = () => {
+      const banner = (document.getElementById('spf-edit-banner') as HTMLSelectElement | null)?.value || 'classic';
+      const bg = (document.getElementById('spf-edit-bg') as HTMLSelectElement | null)?.value || 'none';
+      const frame = (document.getElementById('spf-edit-frame') as HTMLSelectElement | null)?.value || 'none';
+      const accent = (document.getElementById('spf-edit-accent') as HTMLSelectElement | null)?.value || 'default';
+      const customBgUrl = (document.getElementById('spf-edit-bg-url') as HTMLInputElement | null)?.value.trim() || '';
+      const customBannerUrl = (document.getElementById('spf-edit-banner-url') as HTMLInputElement | null)?.value.trim() || '';
+      this.applySteamProfileVisuals({ bannerTheme: banner, profileBg: bg, avatarFrame: frame, profileAccent: accent, customBgUrl, customBannerUrl });
+    };
+    ['spf-edit-banner', 'spf-edit-bg', 'spf-edit-frame', 'spf-edit-accent'].forEach((id) => {
+      document.getElementById(id)?.addEventListener('change', previewLiveCosmetics);
+    });
+    ['spf-edit-bg-url', 'spf-edit-banner-url'].forEach((id) => {
+      document.getElementById(id)?.addEventListener('input', previewLiveCosmetics);
+    });
+
     document.getElementById('spf-edit-form')?.addEventListener('submit', async (e) => {
       e.preventDefault();
       const msgEl = document.getElementById('spf-edit-msg');
       const statusText = (document.getElementById('spf-edit-status') as HTMLInputElement | null)?.value.trim() || '';
       const favoriteConsole = (document.getElementById('spf-edit-console') as HTMLSelectElement | null)?.value || '';
       const bannerTheme = (document.getElementById('spf-edit-banner') as HTMLSelectElement | null)?.value || 'classic';
+      const profileBg = (document.getElementById('spf-edit-bg') as HTMLSelectElement | null)?.value || 'none';
+      const avatarFrame = (document.getElementById('spf-edit-frame') as HTMLSelectElement | null)?.value || 'none';
+      const profileAccent = (document.getElementById('spf-edit-accent') as HTMLSelectElement | null)?.value || 'default';
+      const customBgUrl = (document.getElementById('spf-edit-bg-url') as HTMLInputElement | null)?.value.trim() || '';
+      const customBannerUrl = (document.getElementById('spf-edit-banner-url') as HTMLInputElement | null)?.value.trim() || '';
+      const favTitle = (document.getElementById('spf-edit-favtitle') as HTMLInputElement | null)?.value.trim() || '';
+      const favCon = (document.getElementById('spf-edit-favcon') as HTMLInputElement | null)?.value.trim() || '';
+      const favNote = (document.getElementById('spf-edit-favnote') as HTMLInputElement | null)?.value.trim() || '';
       const bio = (document.getElementById('spf-edit-bio') as HTMLTextAreaElement | null)?.value.trim() || '';
       try {
         const updated = await this.account.updateProfile({
           statusText,
           favoriteConsole,
           bannerTheme,
+          profileBg,
+          avatarFrame,
+          profileAccent,
+          customBgUrl,
+          customBannerUrl,
+          favoriteGame: { title: favTitle, console: favCon, note: favNote },
           bio,
           avatarDataUrl: this.settings.profilePhoto || this.accountUser?.avatarDataUrl || '',
         });
@@ -7658,11 +7690,84 @@ class Mrtcade {
     this.renderSteamProfile(profile);
   }
 
+  private applySteamProfileVisuals(v: {
+    bannerTheme?: string;
+    profileBg?: string;
+    avatarFrame?: string;
+    profileAccent?: string;
+    customBgUrl?: string;
+    customBannerUrl?: string;
+  }): void {
+    const card = document.getElementById('spf-card');
+    if (card) {
+      card.dataset.banner = v.bannerTheme || 'classic';
+      card.dataset.bg = v.profileBg || 'none';
+      card.dataset.accent = v.profileAccent || 'default';
+    }
+    const frameEl = document.getElementById('spf-av-frame');
+    if (frameEl) frameEl.dataset.frame = v.avatarFrame || 'none';
+
+    const bgArt = document.getElementById('spf-bg-art');
+    if (bgArt) {
+      const safeBg = v.profileBg === 'custom' && /^https?:\/\//i.test(v.customBgUrl || '') ? v.customBgUrl! : '';
+      if (safeBg) {
+        bgArt.style.backgroundImage = `url("${safeBg.replace(/"/g, '')}")`;
+        bgArt.classList.add('active');
+      } else {
+        bgArt.style.backgroundImage = '';
+        bgArt.classList.remove('active');
+      }
+    }
+    const banArt = document.getElementById('spf-banner-art');
+    if (banArt) {
+      const safeBan = v.bannerTheme === 'custom' && /^https?:\/\//i.test(v.customBannerUrl || '') ? v.customBannerUrl! : '';
+      if (safeBan) {
+        banArt.style.backgroundImage = `url("${safeBan.replace(/"/g, '')}")`;
+        banArt.classList.add('active');
+      } else {
+        banArt.style.backgroundImage = '';
+        banArt.classList.remove('active');
+      }
+    }
+
+    // Spawn lightweight animated CSS particle elements for special animated backgrounds
+    const ptHost = document.getElementById('spf-bg-particles');
+    if (ptHost) {
+      ptHost.innerHTML = '';
+      const bg = v.profileBg || 'none';
+      let kind = '';
+      let count = 0;
+      if (bg === 'sakura-breeze') { kind = 'sakura'; count = 18; }
+      else if (bg === 'ember-drift') { kind = 'ember'; count = 18; }
+      else if (bg === 'cyber-rain') { kind = 'rain'; count = 20; }
+      else if (bg === 'golden-vault') { kind = 'gold'; count = 18; }
+      for (let i = 0; i < count; i++) {
+        const p = document.createElement('span');
+        p.className = `spf-pt ${kind}`;
+        p.style.left = `${(i * 19 + (i % 3) * 7) % 98}%`;
+        p.style.top = kind === 'ember' || kind === 'gold' ? '100%' : '-12%';
+        const dur = kind === 'rain' ? 1.8 + (i % 5) * 0.45 : 5.5 + (i % 6) * 1.4;
+        const delay = -((i * 0.9) % dur);
+        p.style.animationDuration = `${dur.toFixed(2)}s`;
+        p.style.animationDelay = `${delay.toFixed(2)}s`;
+        ptHost.appendChild(p);
+      }
+    }
+  }
+
   private renderSteamProfile(p: PublicPlayerProfile): void {
     const lang = this.settings.lang;
     const isSelf = p.friendshipStatus === 'self' || (this.accountUser && this.accountUser.id === p.id);
-    const card = document.getElementById('spf-card');
-    if (card) card.dataset.banner = p.bannerTheme || 'classic';
+    const isSupporter = Boolean(p.isSupporter || p.role === 'admin' || p.role === 'vip' || p.role === 'moderator');
+
+    this.applySteamProfileVisuals({
+      bannerTheme: p.bannerTheme,
+      profileBg: p.profileBg,
+      avatarFrame: p.avatarFrame,
+      profileAccent: p.profileAccent,
+      customBgUrl: p.customBgUrl,
+      customBannerUrl: p.customBannerUrl,
+    });
 
     this.setAvatarNode(document.getElementById('spf-avatar'), p.avatarDataUrl, p.username);
     const dot = document.getElementById('spf-status-dot');
@@ -7670,6 +7775,8 @@ class Mrtcade {
 
     const uEl = document.getElementById('spf-username');
     if (uEl) uEl.textContent = p.username;
+    const suppPill = document.getElementById('spf-supporter-pill');
+    if (suppPill) suppPill.classList.toggle('hidden', !isSupporter);
     const roleEl = document.getElementById('spf-role-pill');
     if (roleEl) {
       roleEl.textContent = p.role || 'member';
@@ -7677,22 +7784,24 @@ class Mrtcade {
     }
 
     const unlockedTrophies = (p.trophies || []).filter((t) => t.unlocked).length;
+    const totalTrophies = (p.trophies || []).length;
     const roomsPlayed = p.stats?.roomsPlayed || 0;
     const friendCount = p.stats?.friendCount || 0;
     const threads = p.stats?.forumThreads || 0;
-    const xp = unlockedTrophies * 120 + roomsPlayed * 35 + friendCount * 25 + threads * 40;
+    const consolesPlayed = p.stats?.consolesPlayed || 0;
+    const xp = unlockedTrophies * 120 + roomsPlayed * 35 + friendCount * 25 + threads * 40 + (isSupporter ? 250 : 0);
     const level = 1 + Math.floor(xp / 250);
     const pct = Math.round(((xp % 250) / 250) * 100);
 
-    const lvlEl = document.getElementById('spf-level-badge');
-    if (lvlEl) lvlEl.textContent = `LVL ${level}`;
+    const lvlCircle = document.getElementById('spf-level-circle');
+    if (lvlCircle) lvlCircle.textContent = String(level);
     const xpLbl = document.getElementById('spf-xp-lbl');
     if (xpLbl) xpLbl.textContent = `${xp} XP · ${pct}%`;
     const xpFill = document.getElementById('spf-xp-fill');
     if (xpFill) xpFill.style.width = `${Math.max(4, pct)}%`;
     const sinceEl = document.getElementById('spf-member-since');
     if (sinceEl && p.createdAt) {
-      sinceEl.textContent = new Date(p.createdAt).toLocaleDateString();
+      sinceEl.textContent = `${tr(lang, 'profMemberSince')}: ${new Date(p.createdAt).toLocaleDateString()}`;
     }
 
     const stLine = document.getElementById('spf-status-line');
@@ -7702,23 +7811,49 @@ class Mrtcade {
       else stLine.textContent = p.online || isSelf ? tr(lang, 'hubOnlineWord') : tr(lang, 'connOffline');
     }
 
-    const bioEl = document.getElementById('spf-bio');
-    if (bioEl) bioEl.textContent = p.bio || '';
+    // Meta chips (favorite console, last seen, supporter)
+    const metaEl = document.getElementById('spf-meta-row');
+    if (metaEl) {
+      metaEl.innerHTML = '';
+      if (p.favoriteConsole) {
+        const ch = document.createElement('span');
+        ch.className = 'spf-meta-chip';
+        ch.textContent = `${tr(lang, 'profFavTag')}: ${p.favoriteConsole.toUpperCase()}`;
+        metaEl.appendChild(ch);
+      }
+      if (!p.online && !isSelf && p.lastLoginAt) {
+        const ls = document.createElement('span');
+        ls.className = 'spf-meta-chip';
+        ls.textContent = `${tr(lang, 'profLastOnline')}: ${new Date(p.lastLoginAt).toLocaleDateString()}`;
+        metaEl.appendChild(ls);
+      }
+    }
 
+    // Badges in header & sidebar
     const badgesEl = document.getElementById('spf-badges');
+    const sideBadgesSec = document.getElementById('spf-side-badges-sec');
+    const sideBadgesEl = document.getElementById('spf-side-badges');
+    const allBadges = [
+      ...(isSupporter ? [{ id: '_supp', label: tr(lang, 'profSupporterTag'), color: 'gold' }] : []),
+      ...(p.customBadges || []),
+    ];
     if (badgesEl) {
       badgesEl.innerHTML = '';
-      if (p.favoriteConsole) {
-        const fav = document.createElement('span');
-        fav.className = 'ps-status-tag';
-        fav.textContent = `${tr(lang, 'profFavTag')}: ${p.favoriteConsole.toUpperCase()}`;
-        badgesEl.appendChild(fav);
-      }
-      for (const b of p.customBadges || []) {
+      for (const b of allBadges.slice(0, 4)) {
         const sp = document.createElement('span');
         sp.className = 'ps-status-tag';
         sp.textContent = b.label;
         badgesEl.appendChild(sp);
+      }
+    }
+    if (sideBadgesSec && sideBadgesEl) {
+      sideBadgesSec.classList.toggle('hidden', allBadges.length === 0);
+      sideBadgesEl.innerHTML = '';
+      for (const b of allBadges) {
+        const sp = document.createElement('span');
+        sp.className = 'ps-status-tag';
+        sp.textContent = b.label;
+        sideBadgesEl.appendChild(sp);
       }
     }
 
@@ -7736,12 +7871,41 @@ class Mrtcade {
           form?.classList.toggle('hidden');
           const stInp = document.getElementById('spf-edit-status') as HTMLInputElement | null;
           const conSel = document.getElementById('spf-edit-console') as HTMLSelectElement | null;
+          const accSel = document.getElementById('spf-edit-accent') as HTMLSelectElement | null;
           const banSel = document.getElementById('spf-edit-banner') as HTMLSelectElement | null;
+          const bgSel = document.getElementById('spf-edit-bg') as HTMLSelectElement | null;
+          const frSel = document.getElementById('spf-edit-frame') as HTMLSelectElement | null;
+          const bgUrlInp = document.getElementById('spf-edit-bg-url') as HTMLInputElement | null;
+          const banUrlInp = document.getElementById('spf-edit-banner-url') as HTMLInputElement | null;
+          const favTitle = document.getElementById('spf-edit-favtitle') as HTMLInputElement | null;
+          const favCon = document.getElementById('spf-edit-favcon') as HTMLInputElement | null;
+          const favNote = document.getElementById('spf-edit-favnote') as HTMLInputElement | null;
           const bioInp = document.getElementById('spf-edit-bio') as HTMLTextAreaElement | null;
+          const suppHint = document.getElementById('spf-supporter-hint');
+          const urlRow = document.getElementById('spf-custom-urls-row');
           if (stInp) stInp.value = p.statusText || '';
           if (conSel) conSel.value = p.favoriteConsole || '';
+          if (accSel) accSel.value = p.profileAccent || 'default';
           if (banSel) banSel.value = p.bannerTheme || 'classic';
+          if (bgSel) bgSel.value = p.profileBg || 'none';
+          if (frSel) frSel.value = p.avatarFrame || 'none';
+          if (bgUrlInp) { bgUrlInp.value = p.customBgUrl || ''; bgUrlInp.disabled = !isSupporter; }
+          if (banUrlInp) { banUrlInp.value = p.customBannerUrl || ''; banUrlInp.disabled = !isSupporter; }
+          if (urlRow) urlRow.style.opacity = isSupporter ? '1' : '0.5';
+          if (favTitle) favTitle.value = p.favoriteGame?.title || '';
+          if (favCon) favCon.value = p.favoriteGame?.console || '';
+          if (favNote) favNote.value = p.favoriteGame?.note || '';
           if (bioInp) bioInp.value = p.bio || '';
+          if (suppHint) {
+            suppHint.textContent = isSupporter ? tr(lang, 'profSupporterUnlocked') : tr(lang, 'profSupporterLocked');
+          }
+          // Disable supporter-exclusive select options if not supporter
+          const suppBanners = new Set(['gold', 'aurora', 'sakura', 'holo-prism', 'custom']);
+          const suppBgs = new Set(['sakura-breeze', 'cyber-rain', 'aurora-waves', 'golden-vault', 'custom']);
+          const suppFrames = new Set(['ember-halo', 'holo-prism', 'gold-crown', 'sakura-ring']);
+          if (banSel) Array.from(banSel.options).forEach((o) => { o.disabled = !isSupporter && suppBanners.has(o.value); });
+          if (bgSel) Array.from(bgSel.options).forEach((o) => { o.disabled = !isSupporter && suppBgs.has(o.value); });
+          if (frSel) Array.from(frSel.options).forEach((o) => { o.disabled = !isSupporter && suppFrames.has(o.value); });
         });
         actsEl.appendChild(editBtn);
       } else {
@@ -7785,59 +7949,193 @@ class Mrtcade {
       }
     }
 
-    // 4-Stat Ribbon
-    const statsEl = document.getElementById('spf-stats');
-    if (statsEl) {
-      statsEl.innerHTML = `
-        <div class="spf-stat"><b>${level}</b><span>${tr(lang, 'profStatLevel')}</span></div>
-        <div class="spf-stat"><b>${unlockedTrophies}/${(p.trophies || []).length}</b><span>${tr(lang, 'profStatTrophies')}</span></div>
-        <div class="spf-stat"><b>${roomsPlayed}</b><span>${tr(lang, 'profStatRooms')}</span></div>
-        <div class="spf-stat"><b>${friendCount}</b><span>${tr(lang, 'tabFriends')}</span></div>
-      `;
+    // Left Column: Bio Showcase
+    const bioSec = document.getElementById('spf-bio-sec');
+    const bioEl = document.getElementById('spf-bio');
+    if (bioSec && bioEl) {
+      bioEl.textContent = p.bio || '';
+      bioSec.classList.toggle('hidden', !p.bio);
     }
 
-    // Trophy Showcase
+    // Left Column: Favorite Game Showcase
+    const favSec = document.getElementById('spf-favgame-sec');
+    const favBody = document.getElementById('spf-favgame-body');
+    if (favSec && favBody) {
+      const fg = p.favoriteGame;
+      const hasFav = Boolean(fg && fg.title);
+      favSec.classList.toggle('hidden', !hasFav);
+      if (hasFav && fg) {
+        favBody.innerHTML = '';
+        const badge = document.createElement('div');
+        badge.className = 'spf-favgame-badge';
+        badge.textContent = (fg.console || p.favoriteConsole || 'RETRO').slice(0, 5);
+        const info = document.createElement('div');
+        info.className = 'spf-favgame-info';
+        const t = document.createElement('strong');
+        t.textContent = fg.title;
+        info.appendChild(t);
+        if (fg.note) {
+          const n = document.createElement('p');
+          n.textContent = fg.note;
+          info.appendChild(n);
+        }
+        favBody.append(badge, info);
+      }
+    }
+
+    // Left Column: Trophy Showcase + Progress Bar
+    const progEl = document.getElementById('spf-trophy-prog');
+    const fillEl = document.getElementById('spf-trophy-fill');
+    if (progEl) progEl.textContent = `${unlockedTrophies} / ${totalTrophies}`;
+    if (fillEl) fillEl.style.width = `${totalTrophies > 0 ? Math.round((unlockedTrophies / totalTrophies) * 100) : 0}%`;
     const trEl = document.getElementById('spf-trophies');
     if (trEl) {
       trEl.innerHTML = '';
-      for (const t of p.trophies || []) {
+      const sorted = [...(p.trophies || [])].sort((a, b) => Number(b.unlocked) - Number(a.unlocked));
+      for (const t of sorted) {
         const div = document.createElement('div');
-        div.className = `spf-trophy ${t.unlocked ? '' : 'locked'}`;
+        div.className = `spf-trophy tier-${t.tier || 'bronze'} ${t.unlocked ? '' : 'locked'}`;
         div.innerHTML = `<span class="spf-trophy-ico">${svgIcon('star-fill', 'i', 16)}</span><div><strong>${t.name}</strong><small>${t.desc}</small></div>`;
         trEl.appendChild(div);
       }
     }
 
-    // Recent Activity & Games
+    // Left Column: Recent Activity & Rooms (server history for ALL players + local games for self)
     const recEl = document.getElementById('spf-recent');
+    const recCount = document.getElementById('spf-recent-count');
     if (recEl) {
       recEl.innerHTML = '';
-      if (isSelf) {
-        const localGames = [...this.cachedHubGames].slice(0, 5);
-        const stGames = this.station.state.games
-          .filter((g) => (this.station.state.playtimeSec[g.id] || 0) > 0)
-          .slice(0, 4);
-        if (!localGames.length && !stGames.length) {
-          recEl.innerHTML = `<div class="hint">${tr(lang, 'frEmptyHistory')}</div>`;
-        } else {
-          for (const g of localGames) {
-            const row = document.createElement('div');
-            row.className = 'spf-rec-row';
-            row.innerHTML = `<span>${g.displayTitle || g.name.replace(/\.[^.]+$/, '')}</span><small>${g.consoleType.toUpperCase()} · ${this.formatPlayTime(g.playTimeSec)}</small>`;
-            recEl.appendChild(row);
-          }
-          for (const g of stGames) {
-            const row = document.createElement('div');
-            row.className = 'spf-rec-row';
-            row.innerHTML = `<span>${g.title}</span><small>${g.system.toUpperCase()} · ${formatPlaytime(this.station.state.playtimeSec[g.id] || 0)}</small>`;
-            recEl.appendChild(row);
-          }
+      const rows: { title: string; tag: string; meta: string }[] = [];
+      for (const r of p.recentRooms || []) {
+        const mins = Math.max(1, Math.round((r.durationSec || 0) / 60));
+        const when = r.closedAt ? new Date(r.closedAt).toLocaleDateString() : '';
+        rows.push({
+          title: r.romName || r.code || 'Netplay Room',
+          tag: (r.system || 'NET').toUpperCase(),
+          meta: `${mins}m · ${when}`,
+        });
+      }
+      if (isSelf && rows.length < 6) {
+        for (const g of [...this.cachedHubGames].slice(0, 4)) {
+          rows.push({
+            title: g.displayTitle || g.name.replace(/\.[^.]+$/, ''),
+            tag: g.consoleType.toUpperCase(),
+            meta: this.formatPlayTime(g.playTimeSec),
+          });
         }
+        for (const g of this.station.state.games.filter((x) => (this.station.state.playtimeSec[x.id] || 0) > 0).slice(0, 3)) {
+          rows.push({
+            title: g.title,
+            tag: g.system.toUpperCase(),
+            meta: formatPlaytime(this.station.state.playtimeSec[g.id] || 0),
+          });
+        }
+      }
+      if (recCount) recCount.textContent = rows.length ? String(rows.length) : '';
+      if (!rows.length) {
+        recEl.innerHTML = `<div class="hint">${tr(lang, 'frEmptyHistory')}</div>`;
       } else {
-        const infoRow = document.createElement('div');
-        infoRow.className = 'spf-rec-row';
-        infoRow.innerHTML = `<span>${p.roomGame || (p.favoriteConsole ? p.favoriteConsole.toUpperCase() : 'mrtcade')}</span><small>${roomsPlayed} ${tr(lang, 'profStatRooms')}</small>`;
-        recEl.appendChild(infoRow);
+        for (const r of rows.slice(0, 8)) {
+          const row = document.createElement('div');
+          row.className = 'spf-rec-row';
+          const left = document.createElement('span');
+          const tag = document.createElement('span');
+          tag.className = 'spf-rec-tag';
+          tag.textContent = r.tag;
+          left.append(tag, document.createTextNode(r.title));
+          const sm = document.createElement('small');
+          sm.textContent = r.meta;
+          row.append(left, sm);
+          recEl.appendChild(row);
+        }
+      }
+    }
+
+    // Left Column: Community Forum Posts
+    const postsSec = document.getElementById('spf-posts-sec');
+    const postsEl = document.getElementById('spf-posts');
+    const postsCount = document.getElementById('spf-posts-count');
+    const sharedPosts = p.sharedThreads || [];
+    if (postsSec && postsEl) {
+      postsSec.classList.toggle('hidden', sharedPosts.length === 0);
+      if (postsCount) postsCount.textContent = String(sharedPosts.length);
+      postsEl.innerHTML = '';
+      for (const th of sharedPosts.slice(0, 6)) {
+        const row = document.createElement('div');
+        row.className = 'spf-rec-row';
+        const left = document.createElement('span');
+        const tag = document.createElement('span');
+        tag.className = 'spf-rec-tag';
+        tag.textContent = (th.systemTag || th.category || 'FORUM').toUpperCase();
+        left.append(tag, document.createTextNode(th.title));
+        const sm = document.createElement('small');
+        sm.textContent = new Date(th.createdAt).toLocaleDateString();
+        row.append(left, sm);
+        postsEl.appendChild(row);
+      }
+    }
+
+    // Right Sidebar: Live Online / In-Room Status Card
+    const liveCard = document.getElementById('spf-live-card');
+    if (liveCard) {
+      liveCard.innerHTML = '';
+      const st = document.createElement('div');
+      st.className = 'spf-live-state' + (p.roomCode ? ' room' : p.online || isSelf ? ' on' : '');
+      st.textContent = p.roomCode
+        ? `${tr(lang, 'frInRoom')}`
+        : p.online || isSelf
+          ? tr(lang, 'hubOnlineWord')
+          : tr(lang, 'connOffline');
+      const sub = document.createElement('div');
+      sub.className = 'spf-live-sub';
+      sub.textContent = p.roomCode
+        ? `${p.roomGame || p.roomCode}`
+        : p.statusText || (p.lastLoginAt ? `${tr(lang, 'profLastOnline')}: ${new Date(p.lastLoginAt).toLocaleDateString()}` : 'mrtcade.online');
+      liveCard.append(st, sub);
+    }
+
+    // Right Sidebar: 6-Stat Summary Grid
+    const statsEl = document.getElementById('spf-stats');
+    if (statsEl) {
+      statsEl.innerHTML = `
+        <div class="spf-stat"><b>${level}</b><span>${tr(lang, 'profStatLevel')}</span></div>
+        <div class="spf-stat"><b>${unlockedTrophies}/${totalTrophies}</b><span>${tr(lang, 'profStatTrophies')}</span></div>
+        <div class="spf-stat"><b>${roomsPlayed}</b><span>${tr(lang, 'profStatRooms')}</span></div>
+        <div class="spf-stat"><b>${friendCount}</b><span>${tr(lang, 'tabFriends')}</span></div>
+        <div class="spf-stat"><b>${consolesPlayed}</b><span>${tr(lang, 'profStatConsoles')}</span></div>
+        <div class="spf-stat"><b>${threads}</b><span>${tr(lang, 'profStatPosts')}</span></div>
+      `;
+    }
+
+    // Right Sidebar: Clickable Friends Preview Grid (browse friends' Steam profiles!)
+    const frCountEl = document.getElementById('spf-friends-count');
+    if (frCountEl) frCountEl.textContent = String(friendCount);
+    const frPrevEl = document.getElementById('spf-friends-preview');
+    if (frPrevEl) {
+      frPrevEl.innerHTML = '';
+      const list = p.friendsPreview || [];
+      if (!list.length) {
+        frPrevEl.innerHTML = `<div class="hint">${tr(lang, 'frEmptyList')}</div>`;
+      } else {
+        for (const f of list) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'spf-fr-mini';
+          const avWrap = document.createElement('div');
+          avWrap.className = 'frd-av-wrap';
+          const av = document.createElement('span');
+          av.className = 'frd-av sm';
+          this.setAvatarNode(av, f.avatarDataUrl, f.username);
+          const d = document.createElement('i');
+          d.className = 'frd-dot' + (f.online ? ' on' : '');
+          avWrap.append(av, d);
+          const info = document.createElement('div');
+          info.className = 'spf-fr-mini-info';
+          info.innerHTML = `<strong>${f.username}</strong><small>${f.roomGame || (f.online ? tr(lang, 'hubOnlineWord') : tr(lang, 'connOffline'))}</small>`;
+          btn.append(avWrap, info);
+          btn.addEventListener('click', () => void this.openSteamProfile(f.id));
+          frPrevEl.appendChild(btn);
+        }
       }
     }
   }

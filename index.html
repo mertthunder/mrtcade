@@ -1548,6 +1548,10 @@
             <span class="bp-tile-ico">◎</span>
             <span>Oda / Netplay</span>
           </button>
+          <button id="bp-ov-friends" class="bp-ov-tile" type="button">
+            <span class="bp-tile-ico">●</span>
+            <span data-i18n="tabFriends">Friends</span>
+          </button>
           <button id="bp-ov-qsave" class="bp-ov-tile" type="button">
             <span class="bp-tile-ico">↓</span>
             <span>Hızlı Kaydet</span>
@@ -1702,30 +1706,48 @@
       </aside>
     </div>
 
-    <!-- Steam-Style Player Profile Modal (Own Profile + Friends) -->
+    <!-- Full Steam-Style Animated Player Profile Showcase Modal -->
     <div id="steam-profile-modal" class="spf-wrap hidden" role="dialog" aria-label="Player Profile">
       <div id="spf-backdrop" class="spf-backdrop"></div>
-      <div class="spf-card" id="spf-card" data-banner="classic">
-        <div class="spf-banner">
+      <div class="spf-card" id="spf-card" data-banner="classic" data-bg="none" data-accent="default">
+        <!-- Animated Full-Profile Background Layer (Supporter & Free Animated Scenes) -->
+        <div id="spf-bg-layer" class="spf-bg-layer" aria-hidden="true">
+          <div class="spf-bg-art" id="spf-bg-art"></div>
+          <div class="spf-bg-fx"></div>
+          <div class="spf-bg-particles" id="spf-bg-particles"></div>
+          <div class="spf-bg-scrim"></div>
+        </div>
+
+        <!-- Animated Header Banner -->
+        <div class="spf-banner" id="spf-banner">
+          <div class="spf-banner-art" id="spf-banner-art" aria-hidden="true"></div>
+          <div class="spf-banner-fx" aria-hidden="true"></div>
           <button id="spf-close" class="btn btn-ghost icon-btn spf-close-btn" type="button" title="Close (Esc)">
             <svg class="i" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
           </button>
           <div class="spf-head">
-            <div class="spf-avatar-frame" id="spf-av-frame">
+            <div class="spf-avatar-frame" id="spf-av-frame" data-frame="none">
+              <span class="spf-frame-ring" aria-hidden="true"></span>
               <span id="spf-avatar" class="spf-avatar"></span>
               <i id="spf-status-dot" class="spf-dot"></i>
             </div>
             <div class="spf-ident">
               <div class="spf-name-row">
                 <h2 id="spf-username">Player</h2>
-                <span id="spf-level-badge" class="spf-level" title="Player Level">LVL 1</span>
+                <span id="spf-supporter-pill" class="spf-supporter-pill hidden" data-i18n="profSupporterTag">SUPPORTER</span>
                 <span id="spf-role-pill" class="spf-role hidden">MEMBER</span>
               </div>
               <div id="spf-status-line" class="spf-status-line">Online</div>
-              <p id="spf-bio" class="spf-bio"></p>
+              <div id="spf-meta-row" class="spf-meta-row"></div>
               <div id="spf-badges" class="spf-badges"></div>
             </div>
-            <div class="spf-actions" id="spf-actions"></div>
+            <div class="spf-level-col">
+              <div class="spf-level-box">
+                <span class="spf-level-lbl" data-i18n="profStatLevel">Level</span>
+                <div id="spf-level-circle" class="spf-level-circle" data-tier="1">1</div>
+              </div>
+              <div class="spf-actions" id="spf-actions"></div>
+            </div>
           </div>
           <div class="spf-xp-row">
             <span id="spf-xp-lbl" class="mono">0 XP</span>
@@ -1735,10 +1757,13 @@
         </div>
 
         <div class="spf-body">
-          <div class="spf-stats" id="spf-stats"></div>
-
-          <!-- Inline Edit Profile Panel (Only shown when viewing own profile & toggling Edit) -->
+          <!-- Inline Live-Preview Profile Customizer (Own Profile) -->
           <form id="spf-edit-form" class="spf-edit-form hidden">
+            <div class="spf-edit-head">
+              <strong data-i18n="profCustomizeTitle">Customize Profile &amp; Showcase</strong>
+              <span id="spf-supporter-hint" class="spf-supp-note"></span>
+            </div>
+
             <div class="spf-edit-grid">
               <div>
                 <label class="hint" for="spf-edit-status" data-i18n="profLblStatus">Custom Status</label>
@@ -1764,21 +1789,96 @@
                 </select>
               </div>
               <div>
-                <label class="hint" for="spf-edit-banner" data-i18n="profLblBanner">Banner Theme</label>
-                <select id="spf-edit-banner">
-                  <option value="classic">Classic Charcoal</option>
-                  <option value="ember">Signal Ember</option>
-                  <option value="midnight">Midnight Cobalt</option>
-                  <option value="cyber">Cyber Violet</option>
-                  <option value="emerald">Emerald Arcade</option>
+                <label class="hint" for="spf-edit-accent" data-i18n="profLblAccent">Profile Accent</label>
+                <select id="spf-edit-accent">
+                  <option value="default">Signal Default</option>
+                  <option value="orange">Ember Orange</option>
+                  <option value="cyan">Cyber Cyan</option>
+                  <option value="purple">Neon Violet</option>
+                  <option value="emerald">Arcade Emerald</option>
                   <option value="gold">Trophy Gold</option>
-                  <option value="crimson">Crimson Neon</option>
+                  <option value="crimson">Crimson Red</option>
+                  <option value="pink">Sakura Rose</option>
                 </select>
               </div>
             </div>
+
+            <div class="spf-edit-grid" style="margin-top:8px;">
+              <div>
+                <label class="hint" for="spf-edit-banner" data-i18n="profLblBanner">Animated Banner</label>
+                <select id="spf-edit-banner">
+                  <option value="classic">Classic Carbon</option>
+                  <option value="ember">Signal Ember Wave</option>
+                  <option value="midnight">Midnight Cobalt Pulse</option>
+                  <option value="cyber">Cyber Synth Horizon</option>
+                  <option value="emerald">Emerald Arcade Matrix</option>
+                  <option value="crimson">Crimson Neon Sweep</option>
+                  <option value="gold">Trophy Gold Shimmer [Supporter]</option>
+                  <option value="aurora">Aurora Borealis [Supporter]</option>
+                  <option value="sakura">Sakura Dawn [Supporter]</option>
+                  <option value="holo-prism">Holographic Prism [Supporter]</option>
+                  <option value="custom">Custom Banner Image / GIF [Supporter]</option>
+                </select>
+              </div>
+              <div>
+                <label class="hint" for="spf-edit-bg" data-i18n="profLblProfileBg">Animated Profile Background</label>
+                <select id="spf-edit-bg">
+                  <option value="none">Solid Dark</option>
+                  <option value="arcade-grid">Retro Arcade Grid</option>
+                  <option value="starfield">Deep Space Starfield</option>
+                  <option value="ember-drift">Floating Ember Drift</option>
+                  <option value="sakura-breeze">Sakura Breeze Petals [Supporter]</option>
+                  <option value="cyber-rain">Cyber Neon Rain [Supporter]</option>
+                  <option value="aurora-waves">Aurora Borealis Waves [Supporter]</option>
+                  <option value="golden-vault">Golden Vault Shimmer [Supporter]</option>
+                  <option value="custom">Custom Background Image / GIF [Supporter]</option>
+                </select>
+              </div>
+              <div>
+                <label class="hint" for="spf-edit-frame" data-i18n="profLblAvatarFrame">Animated Avatar Frame</label>
+                <select id="spf-edit-frame">
+                  <option value="none">Clean Border</option>
+                  <option value="neon-pulse">Neon Signal Pulse</option>
+                  <option value="crt-scan">Retro CRT Scanline</option>
+                  <option value="ember-halo">Spinning Ember Halo [Supporter]</option>
+                  <option value="holo-prism">Holographic RGB Prism [Supporter]</option>
+                  <option value="gold-crown">Supporter Gold Aura [Supporter]</option>
+                  <option value="sakura-ring">Sakura Petal Glow [Supporter]</option>
+                </select>
+              </div>
+            </div>
+
+            <!-- Supporter Custom Image / GIF URLs -->
+            <div id="spf-custom-urls-row" class="spf-edit-grid2" style="margin-top:8px;">
+              <div>
+                <label class="hint" for="spf-edit-bg-url" data-i18n="profLblCustomBgUrl">Custom Background URL (Image / GIF · Supporter)</label>
+                <input id="spf-edit-bg-url" class="text-input" type="url" maxlength="320" placeholder="https://…/background.gif" />
+              </div>
+              <div>
+                <label class="hint" for="spf-edit-banner-url" data-i18n="profLblCustomBannerUrl">Custom Banner URL (Image / GIF · Supporter)</label>
+                <input id="spf-edit-banner-url" class="text-input" type="url" maxlength="320" placeholder="https://…/banner.gif" />
+              </div>
+            </div>
+
+            <!-- Favorite Game Showcase Editor -->
+            <div class="spf-edit-grid" style="margin-top:8px;">
+              <div>
+                <label class="hint" for="spf-edit-favtitle" data-i18n="profLblFavGame">Favorite Game Showcase</label>
+                <input id="spf-edit-favtitle" class="text-input" type="text" maxlength="64" data-i18n-ph="profFavGamePh" placeholder="e.g. Metal Gear Solid, Contra…" />
+              </div>
+              <div>
+                <label class="hint" for="spf-edit-favcon" data-i18n="profLblFavGameCon">Showcase Console</label>
+                <input id="spf-edit-favcon" class="text-input" type="text" maxlength="16" placeholder="PS1 / NES / GBA" />
+              </div>
+              <div>
+                <label class="hint" for="spf-edit-favnote" data-i18n="profLblFavGameNote">Showcase Quote</label>
+                <input id="spf-edit-favnote" class="text-input" type="text" maxlength="140" data-i18n-ph="profFavGameNotePh" placeholder="Best co-op memories…" />
+              </div>
+            </div>
+
             <div style="margin-top:8px;">
               <label class="hint" for="spf-edit-bio" data-i18n="profLblBio">About / Bio</label>
-              <textarea id="spf-edit-bio" class="text-input" rows="2" maxlength="220" data-i18n-ph="profBioPh" placeholder="Tell other players what you like to play…"></textarea>
+              <textarea id="spf-edit-bio" class="text-input" rows="2" maxlength="260" data-i18n-ph="profBioPh" placeholder="Tell other players what you like to play…"></textarea>
             </div>
             <div class="spf-edit-foot">
               <button id="spf-btn-pp" class="btn btn-sm" type="button" data-i18n="btnChangePp">Change Profile Photo</button>
@@ -1790,14 +1890,68 @@
             <div id="spf-edit-msg" class="hint" style="margin-top:6px;"></div>
           </form>
 
-          <div class="spf-section">
-            <h4 data-i18n="profTrophiesTitle">Trophy Showcase</h4>
-            <div id="spf-trophies" class="spf-trophies"></div>
-          </div>
+          <!-- Authentic 2-Column Steam Profile Showcase Grid -->
+          <div class="spf-layout">
+            <!-- Left Main Column -->
+            <div class="spf-main-col">
+              <div id="spf-bio-sec" class="spf-box hidden">
+                <div class="spf-box-head"><h4 data-i18n="profLblBio">About Me</h4></div>
+                <p id="spf-bio" class="spf-bio-text"></p>
+              </div>
 
-          <div class="spf-section">
-            <h4 data-i18n="profRecentTitle">Recent Activity &amp; Games</h4>
-            <div id="spf-recent" class="spf-recent"></div>
+              <div id="spf-favgame-sec" class="spf-box hidden">
+                <div class="spf-box-head"><h4 data-i18n="profShowcaseTitle">Favorite Game Showcase</h4></div>
+                <div id="spf-favgame-body" class="spf-favgame-card"></div>
+              </div>
+
+              <div class="spf-box">
+                <div class="spf-box-head">
+                  <h4 data-i18n="profTrophiesTitle">Trophy Showcase</h4>
+                  <span id="spf-trophy-prog" class="mono spf-box-meta">0 / 0</span>
+                </div>
+                <div class="spf-trophy-bar"><i id="spf-trophy-fill"></i></div>
+                <div id="spf-trophies" class="spf-trophies"></div>
+              </div>
+
+              <div class="spf-box">
+                <div class="spf-box-head">
+                  <h4 data-i18n="profRecentTitle">Recent Activity &amp; Rooms</h4>
+                  <span id="spf-recent-count" class="mono spf-box-meta"></span>
+                </div>
+                <div id="spf-recent" class="spf-recent"></div>
+              </div>
+
+              <div id="spf-posts-sec" class="spf-box hidden">
+                <div class="spf-box-head">
+                  <h4 data-i18n="profPostsTitle">Community Forum Posts</h4>
+                  <span id="spf-posts-count" class="mono spf-box-meta"></span>
+                </div>
+                <div id="spf-posts" class="spf-posts"></div>
+              </div>
+            </div>
+
+            <!-- Right Steam Sidebar -->
+            <aside class="spf-side-col">
+              <div id="spf-live-card" class="spf-box spf-live-box"></div>
+
+              <div class="spf-box">
+                <div class="spf-box-head"><h4 data-i18n="profStatsTitle">Player Summary</h4></div>
+                <div class="spf-stats" id="spf-stats"></div>
+              </div>
+
+              <div id="spf-side-badges-sec" class="spf-box hidden">
+                <div class="spf-box-head"><h4 data-i18n="profBadgesTitle">Badges &amp; Honors</h4></div>
+                <div id="spf-side-badges" class="spf-side-badges"></div>
+              </div>
+
+              <div class="spf-box">
+                <div class="spf-box-head">
+                  <h4 data-i18n="tabFriends">Friends</h4>
+                  <span id="spf-friends-count" class="mono spf-box-meta">0</span>
+                </div>
+                <div id="spf-friends-preview" class="spf-friends-preview"></div>
+              </div>
+            </aside>
           </div>
         </div>
       </div>

@@ -387,6 +387,11 @@ export class BigPictureController {
       this.bridge.setInputBlocked(next);
       if (!next) this.bridge.focusGame();
     });
+    this.el('bp-ov-friends')?.addEventListener('click', () => {
+      this.playSfx('select');
+      this.setInGameOverlay(false);
+      this.bridge.openFriendsDrawer();
+    });
     this.el('bp-drawer-close')?.addEventListener('click', () => {
       this.playSfx('back');
       closeRoomDrawer();
@@ -466,8 +471,11 @@ export class BigPictureController {
 
       if (!this.active) return;
 
-      // Never hijack keys while a native modal dialog (Save Slots, Settings, Archives, Cmd Palette) is open
+      // Never hijack keys while a native modal dialog, Friends Drawer, or Steam Profile Modal is open
       if (document.querySelector('dialog[open]')) return;
+      const frdOpen = !document.getElementById('friends-drawer-wrap')?.classList.contains('hidden');
+      const spfOpen = !document.getElementById('steam-profile-modal')?.classList.contains('hidden');
+      if (frdOpen || spfOpen) return;
 
       // Boot skip on intentional Space / Enter / Escape after 350ms grace period (ignore F11/F10/modifiers)
       const bootEl = this.el('bp-boot');

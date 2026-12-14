@@ -1,31 +1,53 @@
+export interface FavoriteGameShowcase {
+  title: string;
+  console: string;
+  note: string;
+}
+
 export interface MrtcadeUser {
   id: string;
   email: string;
   username: string;
   role: string;
+  isSupporter?: boolean;
   emailVerified: boolean;
   twoFactorEnabled: boolean;
   avatarDataUrl: string;
   bio?: string;
   bannerTheme?: string;
+  profileBg?: string;
+  avatarFrame?: string;
+  profileAccent?: string;
+  customBgUrl?: string;
+  customBannerUrl?: string;
+  favoriteGame?: FavoriteGameShowcase;
   favoriteConsole?: string;
   statusText?: string;
   customBadges?: { id: string; label: string; color: string }[];
   manualTrophies?: string[];
   createdAt: number;
+  lastLoginAt?: number | null;
 }
 
 export interface PublicPlayerProfile {
   id: string;
   username: string;
   role: string;
+  isSupporter?: boolean;
   avatarDataUrl: string;
   bio?: string;
   bannerTheme?: string;
+  profileBg?: string;
+  avatarFrame?: string;
+  profileAccent?: string;
+  customBgUrl?: string;
+  customBannerUrl?: string;
+  favoriteGame?: FavoriteGameShowcase;
   favoriteConsole?: string;
   statusText?: string;
   customBadges?: { id: string; label: string; color: string }[];
   createdAt: number;
+  lastLoginAt?: number | null;
   online: boolean;
   roomCode: string | null;
   roomGame: string | null;
@@ -37,6 +59,32 @@ export interface PublicPlayerProfile {
     friendCount: number;
   };
   trophies: MrtcadeTrophy[];
+  unlockedTrophies?: number;
+  recentRooms?: {
+    code: string;
+    romName: string;
+    system: string;
+    hostNick: string;
+    guestNick: string;
+    durationSec: number;
+    closedAt: number;
+  }[];
+  friendsPreview?: {
+    id: string;
+    username: string;
+    avatarDataUrl: string;
+    avatarFrame?: string;
+    online: boolean;
+    roomGame?: string | null;
+  }[];
+  sharedThreads?: {
+    id: string;
+    title: string;
+    category?: string;
+    systemTag?: string;
+    createdAt: number;
+    replyCount?: number;
+  }[];
   friendshipStatus: 'self' | 'friends' | 'incoming' | 'outgoing' | 'none' | 'admin';
 }
 
@@ -213,6 +261,12 @@ export class AccountClient {
     twoFactorEnabled?: boolean;
     bio?: string;
     bannerTheme?: string;
+    profileBg?: string;
+    avatarFrame?: string;
+    profileAccent?: string;
+    customBgUrl?: string;
+    customBannerUrl?: string;
+    favoriteGame?: FavoriteGameShowcase;
     favoriteConsole?: string;
     statusText?: string;
   }): Promise<MrtcadeUser> {
