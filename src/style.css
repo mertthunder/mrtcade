@@ -5670,9 +5670,13 @@ body.bp-playing.bp-room-drawer .shell.view-play > .side {
   inset: -8%;
   width: 116%;
   height: 116%;
+  z-index: 1;
   filter: blur(var(--bp-vid-blur, 8px)) brightness(0.46) saturate(1.16);
   transform: scale(1.18);
   pointer-events: none;
+}
+.bp-yt-mount.hidden {
+  display: none !important;
 }
 .bp-yt-mount iframe {
   width: 100%;
@@ -8413,6 +8417,7 @@ button.bp-prof:focus-visible {
   inset: -4%;
   width: 108%;
   height: 108%;
+  z-index: 2;
   object-fit: cover;
   filter: blur(var(--bp-vid-blur, 8px)) saturate(1.18) brightness(0.68);
   pointer-events: none;

@@ -1160,6 +1160,8 @@ const YT_CLEAN_INIT_SCRIPT: &str = r#"
   try {
     if (!/(^|\.)youtube(?:-nocookie)?\.com$/i.test(location.hostname)) return;
     var css = [
+      'body > :not(#player),#player-controls,#player-control-overlay,.ytPlayerControlsContainerHost,',
+      '.player-controls-middle,.player-control-play-pause-icon,player-middle-controls,',
       '.html5-video-player > :not(.html5-video-container),',
       '.ytp-chrome-top,.ytp-chrome-bottom,.ytp-gradient-top,.ytp-gradient-bottom,',
       '.ytp-pause-overlay,.ytp-pause-overlay-container,.ytp-bezel,.ytp-bezel-icon,',

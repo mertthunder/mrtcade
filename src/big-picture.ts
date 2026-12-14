@@ -2055,6 +2055,7 @@ export class BigPictureController {
   ): void {
     const el = this.el<HTMLVideoElement>('bp-bg-mp4');
     if (!el) return;
+    this.el('bp-yt-mount')?.classList.add('hidden');
     if (this.bgHls) {
       try { this.bgHls.destroy(); } catch {}
       this.bgHls = null;
@@ -2184,6 +2185,7 @@ export class BigPictureController {
       this.trailerWatchdogTimer = null;
     }
     this.el('bp-video-layer')?.classList.remove('playing');
+    this.el('bp-yt-mount')?.classList.add('hidden');
     if (this.ytPlayer && this.ytReady) {
       try {
         this.ytPlayer.mute?.();
@@ -2365,6 +2367,7 @@ export class BigPictureController {
     this.activeVideoId = videoId;
     this.desiredVideoId = videoId;
     this.desiredVideoStart = this.trailerStartSec;
+    this.el('bp-yt-mount')?.classList.remove('hidden');
     this.updateVideoMuteChip();
 
     const applyPlayerVolume = (player: any) => {
@@ -2388,13 +2391,14 @@ export class BigPictureController {
       }
     }, 6000);
 
+    const effectiveStart = this.trailerStartSec >= 6 ? this.trailerStartSec - 4 : this.trailerStartSec;
     this.ensureYouTubeApi(() => {
       if (!this.active || this.bridge.isPlayingView() || this.activeVideoId !== videoId) return;
       const YT = (window as any).YT;
       if (!YT?.Player) return;
       if (this.ytPlayer && this.ytReady) {
         try {
-          this.ytPlayer.loadVideoById({ videoId, startSeconds: this.trailerStartSec });
+          this.ytPlayer.loadVideoById({ videoId, startSeconds: effectiveStart });
           applyPlayerVolume(this.ytPlayer);
         } catch {
           this.loadTrailerCandidate(idx + 1);
@@ -2420,7 +2424,7 @@ export class BigPictureController {
             modestbranding: 1,
             playsinline: 1,
             rel: 0,
-            start: this.trailerStartSec,
+            start: effectiveStart,
             origin: window.location.origin,
           },
           events: {
@@ -2432,30 +2436,34 @@ export class BigPictureController {
               }
               applyPlayerVolume(ev.target);
               try {
+                const effStart = this.trailerStartSec >= 6 ? this.trailerStartSec - 4 : this.trailerStartSec;
                 if (this.activeVideoId !== videoId) {
-                  ev.target.loadVideoById({ videoId: this.activeVideoId, startSeconds: this.trailerStartSec });
+                  ev.target.loadVideoById({ videoId: this.activeVideoId, startSeconds: effStart });
                 } else {
                   ev.target.playVideo?.();
                 }
               } catch {}
             },
             onStateChange: (ev: any) => {
+              if (this.activeMp4Url) return;
               const curId = this.activeVideoId;
               if (!curId || !this.active || this.bridge.isPlayingView()) {
                 this.el('bp-video-layer')?.classList.remove('playing');
                 return;
               }
               if (ev.data === 1) {
-                // PLAYING: clear watchdog, enforce age-slate seek if YouTube started at 0,
-                // then wait 1100ms so YouTube's centered (||)/(▶) bezel animation has 100% vanished before revealing.
+                // PLAYING: YouTube's embed player shows #player-control-overlay.fadein (centered grey pause icon)
+                // for ~4.0s after playback begins on all platforms. Pre-roll hidden for 4450ms so the icon
+                // and any ESRB warning slate are 100% gone before fading the backdrop in.
                 if (this.trailerWatchdogTimer !== null) {
                   clearTimeout(this.trailerWatchdogTimer);
                   this.trailerWatchdogTimer = null;
                 }
+                const effStart = this.trailerStartSec >= 6 ? this.trailerStartSec - 4 : this.trailerStartSec;
                 const curTime = Number(ev.target.getCurrentTime?.() || 0);
-                if (this.trailerStartSec > 0 && curTime < this.trailerStartSec - 0.6) {
+                if (effStart > 0 && curTime < effStart - 0.8) {
                   this.el('bp-video-layer')?.classList.remove('playing');
-                  try { ev.target.seekTo?.(this.trailerStartSec, true); } catch {}
+                  try { ev.target.seekTo?.(effStart, true); } catch {}
                 }
                 if (this.bgRevealTimer !== null) clearTimeout(this.bgRevealTimer);
                 this.bgRevealTimer = window.setTimeout(() => {
@@ -2467,7 +2475,7 @@ export class BigPictureController {
                     this.ytPlayer?.getPlayerState?.() === 1
                   ) {
                     const nowTime = Number(this.ytPlayer?.getCurrentTime?.() || 0);
-                    if (this.trailerStartSec > 0 && nowTime < this.trailerStartSec - 0.6) {
+                    if (this.trailerStartSec > 0 && nowTime < this.trailerStartSec - 0.8) {
                       try { this.ytPlayer.seekTo?.(this.trailerStartSec, true); } catch {}
                       this.bgRevealTimer = window.setTimeout(() => {
                         this.bgRevealTimer = null;
@@ -2479,12 +2487,12 @@ export class BigPictureController {
                         ) {
                           this.el('bp-video-layer')?.classList.add('playing');
                         }
-                      }, 1150);
+                      }, 4450);
                       return;
                     }
                     this.el('bp-video-layer')?.classList.add('playing');
                   }
-                }, 1200);
+                }, 4450);
 
                 if (this.trailerCandIdx > 0 && this.activeMediaTitle) {
                   const reordered = [curId, ...this.trailerCandidates.filter((id) => id !== curId)];
