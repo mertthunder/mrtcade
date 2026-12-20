@@ -71,7 +71,7 @@ import {
 } from './network/webrtc-transport';
 import { createNanoidRoomCode, LobbyRoomItem, NanoidRoomSignaler } from './network/room-signaling';
 import { detectPlatform, getClientId, startPresence } from './network/presence';
-import { formatRunTime, SpeedrunTimer } from './speedrun/speedrun-timer';
+import { formatRunTime, readLiveGameScore, SpeedrunTimer } from './speedrun/speedrun-timer';
 import { TournamentClient } from './tournaments/tournament-wall';
 import { RetroAchievementsClient, type RaGameProgress } from './retroachievements/ra-client';
 import { canNativeCapture, codeToWinVk, getNativePadDriverStatus, SoloRemotePlayClient, SoloRemotePlayHost } from './network/solo-remote-play';
@@ -352,6 +352,7 @@ class Mrtcade {
   private updateDismissed = false;
   private speedrun = new SpeedrunTimer();
   private speedrunHudTimer: number | null = null;
+  private lastScoreSyncAt = 0;
   private tournaments = new TournamentClient('https://mrtcade.online', () => this.account.getToken());
   private raClient = new RetroAchievementsClient('https://mrtcade.online');
   private flashTouch = new FlashTouchControls({
@@ -1569,7 +1570,18 @@ class Mrtcade {
       sampleLocalInput: sampleFn,
       onStatsUpdate: (stats) => this.renderStats(stats),
     });
-    this.engine.onFrameStepped = (frame, p1, p2) => this.broadcastSpectatorInput(frame, p1, p2);
+    this.engine.onFrameStepped = (frame, p1, p2) => {
+      this.broadcastSpectatorInput(frame, p1, p2);
+      if (this.settings.speedrunTimer && this.core) {
+        this.speedrun.onFrame(this.core, Boolean(this.engine?.isPaused()));
+      }
+      if (frame % 60 === 0 && this.core && this.currentRom) {
+        const liveScore = readLiveGameScore(this.core, this.currentRom.name, this.currentRom.consoleType);
+        if (liveScore && liveScore > 0) {
+          this.recordLocalHighScore(this.currentRom.name.replace(/\.[^.]+$/, ''), this.currentRom.consoleType, liveScore);
+        }
+      }
+    };
     this.engine.start(connected);
     this.speedrun.attachGame(rom.hash, rom.name, rom.consoleType, this.core.targetFps ?? 60);
     if (this.settings.speedrunTimer) {
@@ -8500,6 +8512,9 @@ class Mrtcade {
       this.settings.speedrunTimer = !this.settings.speedrunTimer;
       saveSettings(this.settings);
       if (this.settings.speedrunTimer) {
+        if (this.currentRom && !this.speedrun.getSnapshot().running) {
+          this.speedrun.start();
+        }
         this.startSpeedrunHudLoop();
         this.renderSpeedrunHud();
       } else {
@@ -8551,9 +8566,47 @@ class Mrtcade {
     if (this.speedrunHudTimer !== null) clearInterval(this.speedrunHudTimer);
     this.speedrunHudTimer = window.setInterval(() => {
       if (!this.settings.speedrunTimer || this.activeView !== 'play' || !this.core) return;
-      this.speedrun.onFrame(this.core, Boolean(this.engine?.isPaused()));
       this.renderSpeedrunHud();
     }, 50);
+  }
+
+  private getLocalHighScores(): Array<{ game: string; consoleType: string; score: number; updatedAt: number }> {
+    try {
+      const raw = localStorage.getItem('mrtcade.highscores.v1');
+      const arr = raw ? JSON.parse(raw) : [];
+      return Array.isArray(arr) ? arr : [];
+    } catch {
+      return [];
+    }
+  }
+
+  private recordLocalHighScore(game: string, consoleType: string, score: number): void {
+    const cleanGame = game.trim().slice(0, 64);
+    if (!cleanGame || score <= 0) return;
+    const list = this.getLocalHighScores();
+    const idx = list.findIndex((x) => x.game.toLowerCase() === cleanGame.toLowerCase() && x.consoleType === consoleType);
+    if (idx >= 0 && list[idx].score >= score) return;
+    const entry = { game: cleanGame, consoleType, score, updatedAt: Date.now() };
+    if (idx >= 0) list[idx] = entry;
+    else list.push(entry);
+    list.sort((a, b) => b.score - a.score);
+    const trimmed = list.slice(0, 30);
+    try {
+      localStorage.setItem('mrtcade.highscores.v1', JSON.stringify(trimmed));
+    } catch {}
+    const now = Date.now();
+    if (this.account.getToken() && now - this.lastScoreSyncAt > 12000) {
+      this.lastScoreSyncAt = now;
+      const base = (this.resolveEffectiveServerUrl() || 'https://mrtcade.online').replace(/\/+$/, '');
+      void fetch(`${base}/api/user/profile`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${this.account.getToken()}`,
+        },
+        body: JSON.stringify({ highScores: trimmed }),
+      }).catch(() => {});
+    }
   }
 
   private renderSpeedrunHud(): void {
@@ -10198,6 +10251,34 @@ class Mrtcade {
           info.appendChild(n);
         }
         favBody.append(badge, info);
+      }
+    }
+
+    // Left Column: Arcade High Scores (Contra, Mario, Tetris, etc.)
+    const hsSec = document.getElementById('spf-highscores-sec');
+    const hsList = document.getElementById('spf-highscores');
+    const hsCount = document.getElementById('spf-hs-count');
+    if (hsSec && hsList) {
+      const serverHs: Array<{ game: string; consoleType: string; score: number }> = Array.isArray((p as any).highScores)
+        ? (p as any).highScores
+        : [];
+      const mergedMap = new Map<string, { game: string; consoleType: string; score: number }>();
+      const localHs = isSelf ? this.getLocalHighScores() : [];
+      for (const item of [...serverHs, ...localHs]) {
+        if (!item?.game || !(item.score > 0)) continue;
+        const k = `${item.consoleType}:${item.game.toLowerCase()}`;
+        const prev = mergedMap.get(k);
+        if (!prev || item.score > prev.score) mergedMap.set(k, item);
+      }
+      const rows = Array.from(mergedMap.values()).sort((a, b) => b.score - a.score).slice(0, 10);
+      hsSec.classList.toggle('hidden', rows.length === 0);
+      if (hsCount) hsCount.textContent = String(rows.length);
+      hsList.innerHTML = '';
+      for (const r of rows) {
+        const div = document.createElement('div');
+        div.style.cssText = 'display:flex;align-items:center;justify-content:space-between;padding:7px 10px;border:1px solid var(--line);border-radius:8px;background:rgba(255,255,255,0.02);';
+        div.innerHTML = `<div><strong style="font-size:13px;">${r.game}</strong> <span class="hint" style="font-size:11px;margin-left:6px;">${String(r.consoleType || 'NES').toUpperCase()}</span></div><span class="mono" style="font-weight:800;color:var(--signal);">${Number(r.score).toLocaleString()} pts</span>`;
+        hsList.appendChild(div);
       }
     }
 

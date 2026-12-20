@@ -80,6 +80,39 @@ export interface SpeedrunSnapshot {
   lastSplitTimeMs: number | null;
 }
 
+export function readLiveGameScore(core: EmulatorCore | null, romName: string, consoleType: string): number | null {
+  if (!core || typeof core.readRamByte !== 'function') return null;
+  if (consoleType !== 'nes') return null;
+  const low = String(romName || '').toLowerCase();
+  if (low.includes('contra')) {
+    const lo = core.readRamByte(0x07e2);
+    const hi = core.readRamByte(0x07e3);
+    if (lo === null || hi === null) return null;
+    const score = ((hi << 8) | lo) * 100;
+    return score > 0 && score < 10_000_000 ? score : null;
+  }
+  if (low.includes('super mario') || low.includes('smb')) {
+    let score = 0;
+    for (let i = 0; i < 6; i++) {
+      const d = core.readRamByte(0x07dd + i);
+      if (d === null || d > 9) return null;
+      score = score * 10 + d;
+    }
+    score *= 10;
+    return score > 0 ? score : null;
+  }
+  if (low.includes('tetris')) {
+    const b0 = core.readRamByte(0x0053);
+    const b1 = core.readRamByte(0x0054);
+    const b2 = core.readRamByte(0x0055);
+    if (b0 === null || b1 === null || b2 === null) return null;
+    const bcd = (x: number) => ((x >> 4) & 0x0f) * 10 + (x & 0x0f);
+    const score = bcd(b2) * 10000 + bcd(b1) * 100 + bcd(b0);
+    return score > 0 ? score : null;
+  }
+  return null;
+}
+
 export function formatRunTime(ms: number): string {
   const safe = Math.max(0, Math.floor(ms));
   const h = Math.floor(safe / 3600000);
