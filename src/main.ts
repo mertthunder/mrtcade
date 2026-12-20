@@ -7447,6 +7447,7 @@ class Mrtcade {
             );
             return;
           }
+          this.bigPicture?.pauseBackgroundMedia();
           const res = await this.station.launchGame(entry.game);
           if (!res.ok && res.error) this.setStatus(res.error, 'err');
         } else if (isLocal) {
@@ -8524,6 +8525,7 @@ class Mrtcade {
           );
           return { ok: true };
         }
+        this.bigPicture?.pauseBackgroundMedia();
         return this.station.launchGame(game, onLifecycle);
       },
       killActiveStationGame: () => this.station.killActive(),
@@ -11768,6 +11770,7 @@ class Mrtcade {
               const game = (this.station.state.games || []).find((g) => g.id === p.gameId);
               if (game) {
                 launchedTitle = game.title;
+                this.bigPicture?.pauseBackgroundMedia();
                 void this.station.launchGame(game);
               }
             }
