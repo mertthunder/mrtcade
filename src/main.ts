@@ -10271,9 +10271,23 @@ class Mrtcade {
         if (!prev || item.score > prev.score) mergedMap.set(k, item);
       }
       const rows = Array.from(mergedMap.values()).sort((a, b) => b.score - a.score).slice(0, 10);
-      hsSec.classList.toggle('hidden', rows.length === 0);
+      hsSec.classList.remove('hidden');
       if (hsCount) hsCount.textContent = String(rows.length);
       hsList.innerHTML = '';
+      if (isSelf && localHs.length > 0 && this.account.getToken()) {
+        const base = (this.resolveEffectiveServerUrl() || 'https://mrtcade.online').replace(/\/+$/, '');
+        void fetch(`${base}/api/user/profile`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${this.account.getToken()}`,
+          },
+          body: JSON.stringify({ highScores: rows }),
+        }).catch(() => {});
+      }
+      if (rows.length === 0) {
+        hsList.innerHTML = '<div class="hint" style="font-size:12px;">No recorded high scores yet — play Contra, Super Mario Bros., or Tetris to record your personal best!</div>';
+      }
       for (const r of rows) {
         const div = document.createElement('div');
         div.style.cssText = 'display:flex;align-items:center;justify-content:space-between;padding:7px 10px;border:1px solid var(--line);border-radius:8px;background:rgba(255,255,255,0.02);';

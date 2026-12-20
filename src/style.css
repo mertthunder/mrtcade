@@ -4007,12 +4007,18 @@ body.is-web .apk-only {
 .modal-card select {
   width: 100%;
   min-width: 0;
-  padding: 8px 10px;
+  height: auto;
+  min-height: 36px;
+  line-height: 1.35;
+  padding: 7px 10px;
   border-radius: 8px;
   border: 1px solid var(--line-2, #3a3631);
   background: var(--panel-2, #211f1c);
   color: var(--paper, #ebe5d6);
   font-size: 13px;
+}
+.modal-card select {
+  padding-right: 28px;
 }
 .modal-card select option {
   background: var(--panel, #181715);
