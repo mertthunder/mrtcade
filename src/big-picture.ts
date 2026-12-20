@@ -115,6 +115,7 @@ export interface BigPictureHostBridge {
   getStationPlaytime: (gameId: string) => number;
   getStationConfiguredSystems: () => Set<string>;
   launchStationGame: (game: StationScannedGame, onLifecycle: (st: ActiveExternalStatus | null) => void) => Promise<{ ok: boolean; error?: string }>;
+  hostStationNetplay?: (game: StationScannedGame) => Promise<void>;
   killActiveStationGame: () => Promise<void>;
   fetchOwnedSteamLibrary: () => Promise<SteamArchiveGame[]>;
   openSteamUri: (uri: string, title?: string) => Promise<{ ok: boolean; error?: string }>;
@@ -1453,6 +1454,10 @@ export class BigPictureController {
             if (isRemote) void this.bridge.launchStationGame(sg, () => {});
             else void this.launchExternalWithOverlay(sg);
           },
+          hostAction:
+            !isRemote && (sg.system === 'ps2' || sg.system === 'xbox')
+              ? () => void this.bridge.hostStationNetplay?.(sg)
+              : undefined,
         });
       }
 

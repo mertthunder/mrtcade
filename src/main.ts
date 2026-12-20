@@ -1899,6 +1899,13 @@ class Mrtcade {
     this.mouseAuthority = 'host';
     this.setConnLed('on', 'bağlı');
     $<HTMLButtonElement>('btn-resync').disabled = false;
+    if (this.pcCoreNetplay?.isActive() && this.role === 'host') {
+      window.setTimeout(() => {
+        if (this.pcCoreNetplay?.isActive() && this.connected) {
+          void this.pcCoreNetplay.hostResyncPcsx2();
+        }
+      }, 1500);
+    }
     this.engine?.setPaused(true);
     this.updateWebMouseToolbar();
 
@@ -2367,6 +2374,21 @@ class Mrtcade {
   }
 
   private async resync(): Promise<void> {
+    if (this.pcCoreNetplay?.isActive()) {
+      if (this.role === 'guest') {
+        this.transport.sendControl({ type: 'REQUEST_RESYNC' });
+        this.setStatus('Requested PCSX2/Xemu savestate resync from host…');
+        return;
+      }
+      const ok = await this.pcCoreNetplay.hostResyncPcsx2();
+      this.setStatus(
+        ok
+          ? 'PCSX2 savestate pushed to guest!'
+          : 'Press F1 in PCSX2 first to create a savestate slot, then click Resync.',
+        ok ? 'ok' : 'warn'
+      );
+      return;
+    }
     if (!this.core || !this.engine || !this.connected) return;
     if (this.role === 'guest') {
       this.transport.sendControl({ type: 'REQUEST_RESYNC' });
@@ -5079,12 +5101,12 @@ class Mrtcade {
       const frame = this.engine?.getCurrentFrame() ?? 0;
       const stateBytes = await this.core.saveStateAsync();
       if (stateBytes && stateBytes.byteLength > 0 && entry.dc.readyState === 'open') {
+        entry.ready = true;
         await this.sendBinaryChunksToSpectator(entry.dc, 0x02, stateBytes, {
           t: 'state_done',
           frame,
           size: stateBytes.byteLength,
         });
-        entry.ready = true;
         entry.lastResyncMs = performance.now();
       }
     } catch {
@@ -5110,8 +5132,8 @@ class Mrtcade {
           entry.dc.send(pkt);
         }
       } catch {}
-      // Periodic 8s deterministic state checkpoint so libretro spectators never drift
-      if (!entry.sending && now - entry.lastResyncMs > 8000) {
+      // Periodic 15s deterministic state checkpoint so libretro spectators never drift
+      if (!entry.sending && now - entry.lastResyncMs > 15000) {
         entry.lastResyncMs = now;
         void this.pushSpectatorStateSync(sid);
       }
@@ -5244,10 +5266,20 @@ class Mrtcade {
     if (this.spectateSyncRafId !== null) cancelAnimationFrame(this.spectateSyncRafId);
     const tick = () => {
       if (!this.spectateSyncActive || !this.core) return;
-      // Step up to 4 queued frames per RAF to stay tightly synchronized at native 60fps
+      // If a frame was skipped/dropped during state transfer, snap to the earliest queued frame so we never deadlock!
+      if (!this.spectateInputQueue.has(this.spectateSyncFrame) && this.spectateInputQueue.size > 0) {
+        let minKey = Infinity;
+        for (const k of this.spectateInputQueue.keys()) {
+          if (k < minKey) minKey = k;
+        }
+        if (minKey !== Infinity) {
+          this.spectateSyncFrame = minKey;
+        }
+      }
+      // Step up to 6 queued frames per RAF to stay tightly synchronized at native 60fps
       let stepped = 0;
       const backlog = this.spectateInputQueue.size;
-      const maxSteps = backlog > 6 ? 4 : backlog > 2 ? 2 : 1;
+      const maxSteps = backlog > 8 ? 6 : backlog > 4 ? 3 : backlog > 1 ? 2 : 1;
       while (stepped < maxSteps) {
         const inp = this.spectateInputQueue.get(this.spectateSyncFrame);
         if (!inp) break;
@@ -8527,6 +8559,25 @@ class Mrtcade {
         }
         this.bigPicture?.pauseBackgroundMedia();
         return this.station.launchGame(game, onLifecycle);
+      },
+      hostStationNetplay: async (game) => {
+        const core = game.system === 'xbox' ? 'xemu' : 'pcsx2';
+        this.bigPicture?.pauseBackgroundMedia();
+        if (this.bigPicture?.isActive()) this.bigPicture.exit();
+        this.setView('play');
+        $('rom-name-label').textContent = game.title;
+        $('console-plate').textContent = `${core.toUpperCase()} · P2P NETPLAY (EARLY BETA)`;
+        const res = await this.pcCoreNetplay?.start(core, game.path, 'host');
+        if (!res?.ok) {
+          this.setStatus(res?.error || `Could not start ${core.toUpperCase()} netplay.`, 'err');
+          return;
+        }
+        $<HTMLButtonElement>('btn-resync').disabled = false;
+        this.setStatus(
+          `${game.title} (${core.toUpperCase()}) ready for P2P Netplay — share your Room Code to invite P2!`,
+          'ok'
+        );
+        $('btn-host-room')?.click();
       },
       killActiveStationGame: () => this.station.killActive(),
       fetchOwnedSteamLibrary: () => this.station.fetchOwnedSteamLibrary(),
