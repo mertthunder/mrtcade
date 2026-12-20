@@ -2329,29 +2329,76 @@
         <strong id="rp-loading-title">Connecting to PC…</strong>
         <span id="rp-loading-sub">Starting low-latency Direct P2P video &amp; audio stream</span>
       </div>
-      <div id="rp-viewer-bar" class="rp-viewer-bar">
-        <span id="rp-viewer-title" class="rp-viewer-title">Remote PC</span>
-        <span id="rp-viewer-stats" class="rp-stat-pill">CONNECTING</span>
-        <span id="rp-pad-badge" class="rp-stat-pill ok hidden">PAD</span>
-        <div class="rp-viewer-ctrls">
-          <button id="btn-rp-open-games" class="btn btn-sm" type="button">Games</button>
-          <button id="btn-rp-stop-game" class="btn btn-sm" type="button">Stop Game</button>
-          <select id="rp-viewer-res" class="rp-mini-sel" title="Live Stream Resolution">
-            <option value="540p">540p</option>
-            <option value="720p" selected>720p</option>
-            <option value="1080p">1080p</option>
-          </select>
-          <button id="btn-rp-transport" class="btn btn-sm" type="button" title="Switch Direct Ultra-Low Latency vs H.264">Direct</button>
-          <button id="btn-rp-audio-mute" class="btn btn-sm on" type="button" title="Mute / Unmute PC Audio">Audio: On</button>
-          <button id="btn-rp-pad-preset" class="btn btn-sm" type="button" title="Switch between Native Xbox 360 Controller vs PC Keyboard+Mouse">Pad: KB+Mouse</button>
-          <button id="btn-rp-mode-mouse" class="btn btn-sm on" type="button">Mouse</button>
-          <button id="btn-rp-mode-pad" class="btn btn-sm" type="button">Gamepad</button>
-          <button id="btn-rp-mode-kbd" class="btn btn-sm" type="button">Keyboard</button>
-          <button id="btn-rp-unmute" class="btn btn-sm hidden" type="button">Unmute</button>
-          <button id="btn-rp-fullscreen" class="btn btn-sm" type="button">Full</button>
-          <button id="btn-rp-disconnect" class="btn btn-sm btn-danger" type="button">Exit</button>
-        </div>
+      <!-- Minimal Floating Quick Menu Trigger (Shift+Tab / Swipe Down / Tap) -->
+      <div id="rp-quick-pill" class="rp-quick-pill">
+        <button id="btn-rp-open-qm" class="rp-qm-trigger" type="button" title="Open Remote Play Quick Menu (Shift+Tab)">
+          <span class="rp-qm-dot"></span>
+          <span id="rp-viewer-stats" class="rp-qm-stat">CONNECTING</span>
+          <span id="rp-pad-badge" class="rp-stat-pill ok hidden">PAD</span>
+          <span class="rp-qm-lbl">Menu</span>
+        </button>
       </div>
+
+      <!-- Shift+Tab Style Slide-Over Remote Play Quick Menu Drawer -->
+      <div id="rp-qm-backdrop" class="rp-qm-backdrop hidden"></div>
+      <aside id="rp-quick-drawer" class="rp-quick-drawer hidden" aria-label="Remote Play Quick Menu">
+        <div class="rp-qm-head">
+          <div>
+            <strong id="rp-viewer-title">Remote PC</strong>
+            <div class="rp-qm-sub" id="rp-qm-stats-sub">Connecting…</div>
+          </div>
+          <button id="btn-rp-close-qm" class="btn btn-sm btn-ghost" type="button" aria-label="Close">×</button>
+        </div>
+
+        <div class="rp-qm-sec">
+          <div class="rp-qm-sec-title">Session</div>
+          <div class="rp-qm-grid2">
+            <button id="btn-rp-open-games" class="btn btn-sm" type="button">PC Games</button>
+            <button id="btn-rp-stop-game" class="btn btn-sm" type="button">Stop Game</button>
+            <button id="btn-rp-fullscreen" class="btn btn-sm" type="button">Fullscreen</button>
+            <button id="btn-rp-disconnect" class="btn btn-sm btn-danger" type="button">Disconnect</button>
+          </div>
+        </div>
+
+        <div class="rp-qm-sec">
+          <div class="rp-qm-sec-title">Controller &amp; Input</div>
+          <div class="rp-qm-grid3" style="margin-bottom:10px;">
+            <button id="btn-rp-mode-mouse" class="btn btn-sm on" type="button">Mouse</button>
+            <button id="btn-rp-mode-pad" class="btn btn-sm" type="button">Touch Pad</button>
+            <button id="btn-rp-mode-kbd" class="btn btn-sm" type="button">Keyboard</button>
+          </div>
+          <label class="rp-qm-lbl-row" for="rp-qm-pad-type">
+            <span>Controller Emulation</span>
+          </label>
+          <select id="rp-qm-pad-type" class="rp-qm-select">
+            <option value="xbox">Xbox 360 Controller</option>
+            <option value="dualsense">PS5 DualSense</option>
+            <option value="ds4">PS4 DualShock 4</option>
+            <option value="kb3d">PC Keyboard + Mouse (3D)</option>
+            <option value="kb2d">PC Keyboard Only (2D)</option>
+          </select>
+          <div id="rp-qm-driver-note" class="rp-qm-note">Checking PC controller driver…</div>
+        </div>
+
+        <div class="rp-qm-sec">
+          <div class="rp-qm-sec-title">Stream Quality &amp; Audio</div>
+          <div class="rp-qm-row">
+            <span>Resolution</span>
+            <select id="rp-viewer-res" class="rp-qm-select-sm" title="Live Stream Resolution">
+              <option value="540p">540p</option>
+              <option value="720p" selected>720p</option>
+              <option value="1080p">1080p</option>
+            </select>
+          </div>
+          <div class="rp-qm-grid2" style="margin-top:8px;">
+            <button id="btn-rp-transport" class="btn btn-sm" type="button">Direct Fast</button>
+            <button id="btn-rp-audio-mute" class="btn btn-sm on" type="button">Audio: On</button>
+          </div>
+          <button id="btn-rp-unmute" class="btn btn-sm hidden" type="button" style="width:100%;margin-top:8px;">Tap to Unmute Video</button>
+        </div>
+
+        <div class="rp-qm-foot">Tip: Swipe down from top edge or press <kbd>Shift+Tab</kbd> anytime</div>
+      </aside>
       <input id="rp-kbd-trap" class="rp-kbd-trap" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" />
       <div id="rp-touch-pad" class="rp-touch-pad hidden">
         <div class="rp-dpad">

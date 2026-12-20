@@ -2762,6 +2762,7 @@ extern "system" {
 struct VigemStateRs {
     handle: usize,
     serial: u32,
+    target_type: u32, // 0 = Xbox360Wired, 2 = DualShock4Wired
 }
 
 #[cfg(windows)]
@@ -2769,7 +2770,7 @@ static VIGEM_STATE: std::sync::OnceLock<Mutex<VigemStateRs>> = std::sync::OnceLo
 
 #[cfg(windows)]
 fn vigem_lock() -> &'static Mutex<VigemStateRs> {
-    VIGEM_STATE.get_or_init(|| Mutex::new(VigemStateRs { handle: 0, serial: 0 }))
+    VIGEM_STATE.get_or_init(|| Mutex::new(VigemStateRs { handle: 0, serial: 0, target_type: 99 }))
 }
 
 #[cfg(windows)]
@@ -2815,9 +2816,23 @@ fn find_vigem_device_path_rs() -> Option<Vec<u16>> {
 }
 
 #[cfg(windows)]
-fn vigem_ensure_x360_rs() -> bool {
+fn vigem_ensure_plugged_rs(target_type: u32) -> bool {
     let Ok(mut g) = vigem_lock().lock() else { return false; };
-    if g.handle != 0 && g.serial != 0 { return true; }
+    if g.handle != 0 && g.serial != 0 {
+        if g.target_type == target_type { return true; }
+        unsafe {
+            let h = g.handle as *mut std::ffi::c_void;
+            let mut unplug = [0u8; 8];
+            unplug[0..4].copy_from_slice(&8u32.to_le_bytes());
+            unplug[4..8].copy_from_slice(&g.serial.to_le_bytes());
+            let mut ret: u32 = 0;
+            let _ = DeviceIoControl(h, 0x002AA008, unplug.as_ptr(), 8, std::ptr::null_mut(), 0, &mut ret, std::ptr::null_mut());
+            CloseHandle(h);
+        }
+        g.handle = 0;
+        g.serial = 0;
+        g.target_type = 99;
+    }
     let Some(path_u16) = find_vigem_device_path_rs() else { return false; };
     unsafe {
         let h = CreateFileW(path_u16.as_ptr(), 0xC0000000, 3, std::ptr::null_mut(), 3, 0x80, std::ptr::null_mut());
@@ -2830,13 +2845,15 @@ fn vigem_ensure_x360_rs() -> bool {
             CloseHandle(h);
             return false;
         }
+        let vid: u16 = if target_type == 2 { 0x054C } else { 0x045E };
+        let pid: u16 = if target_type == 2 { 0x05C4 } else { 0x028E };
         for serial in 1u32..=4 {
             let mut plug = [0u8; 16];
             plug[0..4].copy_from_slice(&16u32.to_le_bytes());
             plug[4..8].copy_from_slice(&serial.to_le_bytes());
-            plug[8..12].copy_from_slice(&0u32.to_le_bytes()); // Xbox360Wired
-            plug[12..14].copy_from_slice(&0x045Eu16.to_le_bytes());
-            plug[14..16].copy_from_slice(&0x028Eu16.to_le_bytes());
+            plug[8..12].copy_from_slice(&target_type.to_le_bytes());
+            plug[12..14].copy_from_slice(&vid.to_le_bytes());
+            plug[14..16].copy_from_slice(&pid.to_le_bytes());
             if DeviceIoControl(h, 0x002AA004, plug.as_ptr(), 16, std::ptr::null_mut(), 0, &mut ret, std::ptr::null_mut()) != 0 {
                 let mut wait = [0u8; 8];
                 wait[0..4].copy_from_slice(&8u32.to_le_bytes());
@@ -2844,6 +2861,7 @@ fn vigem_ensure_x360_rs() -> bool {
                 let _ = DeviceIoControl(h, 0x002AA010, wait.as_ptr(), 8, std::ptr::null_mut(), 0, &mut ret, std::ptr::null_mut());
                 g.handle = h as usize;
                 g.serial = serial;
+                g.target_type = target_type;
                 return true;
             }
         }
@@ -2854,7 +2872,7 @@ fn vigem_ensure_x360_rs() -> bool {
 
 #[cfg(windows)]
 fn vigem_submit_x360_rs(buttons: u16, lt: u8, rt: u8, lx: i16, ly: i16, rx: i16, ry: i16) -> bool {
-    if !vigem_ensure_x360_rs() { return false; }
+    if !vigem_ensure_plugged_rs(0) { return false; }
     let Ok(g) = vigem_lock().lock() else { return false; };
     if g.handle == 0 || g.serial == 0 { return false; }
     unsafe {
@@ -2870,6 +2888,57 @@ fn vigem_submit_x360_rs(buttons: u16, lt: u8, rt: u8, lx: i16, ly: i16, rx: i16,
         rep[18..20].copy_from_slice(&ry.to_le_bytes());
         let mut ret: u32 = 0;
         DeviceIoControl(g.handle as *mut std::ffi::c_void, 0x002AA808, rep.as_ptr(), 20, std::ptr::null_mut(), 0, &mut ret, std::ptr::null_mut()) != 0
+    }
+}
+
+#[cfg(windows)]
+fn vigem_submit_ds4_rs(xbtns: u16, lt: u8, rt: u8, lx: i16, ly: i16, rx: i16, ry: i16) -> bool {
+    if !vigem_ensure_plugged_rs(2) { return false; }
+    let Ok(g) = vigem_lock().lock() else { return false; };
+    if g.handle == 0 || g.serial == 0 { return false; }
+    let up = (xbtns & 0x0001) != 0;
+    let down = (xbtns & 0x0002) != 0;
+    let left = (xbtns & 0x0004) != 0;
+    let right = (xbtns & 0x0008) != 0;
+    let hat: u16 = match (up, right, down, left) {
+        (true, true, _, _) => 1,
+        (true, _, _, true) => 7,
+        (_, true, true, _) => 3,
+        (_, _, true, true) => 5,
+        (true, _, _, _) => 0,
+        (_, true, _, _) => 2,
+        (_, _, true, _) => 4,
+        (_, _, _, true) => 6,
+        _ => 8,
+    };
+    let mut ds_btns: u16 = hat;
+    if (xbtns & 0x4000) != 0 { ds_btns |= 1 << 4; } // Square (X)
+    if (xbtns & 0x1000) != 0 { ds_btns |= 1 << 5; } // Cross (A)
+    if (xbtns & 0x2000) != 0 { ds_btns |= 1 << 6; } // Circle (B)
+    if (xbtns & 0x8000) != 0 { ds_btns |= 1 << 7; } // Triangle (Y)
+    if (xbtns & 0x0100) != 0 { ds_btns |= 1 << 8; } // L1
+    if (xbtns & 0x0200) != 0 { ds_btns |= 1 << 9; } // R1
+    if lt > 64 { ds_btns |= 1 << 10; }              // L2 digital
+    if rt > 64 { ds_btns |= 1 << 11; }              // R2 digital
+    if (xbtns & 0x0020) != 0 { ds_btns |= 1 << 12; } // Share
+    if (xbtns & 0x0010) != 0 { ds_btns |= 1 << 13; } // Options
+    if (xbtns & 0x0040) != 0 { ds_btns |= 1 << 14; } // L3
+    if (xbtns & 0x0080) != 0 { ds_btns |= 1 << 15; } // R3
+    let special: u8 = if (xbtns & 0x0400) != 0 { 1 } else { 0 };
+    unsafe {
+        let mut rep = [0u8; 28];
+        rep[0..4].copy_from_slice(&28u32.to_le_bytes());
+        rep[4..8].copy_from_slice(&g.serial.to_le_bytes());
+        rep[8] = ((lx as i32 + 32768) >> 8) as u8;
+        rep[9] = ((32767 - ly as i32) >> 8) as u8;
+        rep[10] = ((rx as i32 + 32768) >> 8) as u8;
+        rep[11] = ((32767 - ry as i32) >> 8) as u8;
+        rep[12..14].copy_from_slice(&ds_btns.to_le_bytes());
+        rep[14] = special;
+        rep[15] = lt;
+        rep[16] = rt;
+        let mut ret: u32 = 0;
+        DeviceIoControl(g.handle as *mut std::ffi::c_void, 0x002AA80C, rep.as_ptr(), 28, std::ptr::null_mut(), 0, &mut ret, std::ptr::null_mut()) != 0
     }
 }
 
@@ -2890,6 +2959,7 @@ fn vigem_unplug_x360_rs() {
         }
         g.handle = 0;
         g.serial = 0;
+        g.target_type = 99;
     }
 }
 
@@ -3686,6 +3756,7 @@ fn remote_capture_audio() -> tauri::ipc::Response {
 #[tauri::command]
 fn remote_inject_input(
     kind: String,
+    pad_type: Option<String>,
     vk: Option<u8>,
     down: Option<bool>,
     action: Option<String>,
@@ -3708,6 +3779,18 @@ fn remote_inject_input(
         unsafe {
             match kind.as_str() {
                 "pad" => {
+                    let pt = pad_type.as_deref().unwrap_or("xbox");
+                    if pt == "ds4" || pt == "dualsense" {
+                        return vigem_submit_ds4_rs(
+                            buttons.unwrap_or(0),
+                            lt.unwrap_or(0),
+                            rt.unwrap_or(0),
+                            lx.unwrap_or(0),
+                            ly.unwrap_or(0),
+                            rx.unwrap_or(0),
+                            ry.unwrap_or(0),
+                        );
+                    }
                     return vigem_submit_x360_rs(
                         buttons.unwrap_or(0),
                         lt.unwrap_or(0),
@@ -3776,7 +3859,7 @@ fn remote_inject_input(
     }
     #[cfg(not(windows))]
     {
-        let _ = (kind, vk, down, action, nx, ny, dx, dy, btn, delta, buttons, lt, rt, lx, ly, rx, ry);
+        let _ = (kind, pad_type, vk, down, action, nx, ny, dx, dy, btn, delta, buttons, lt, rt, lx, ly, rx, ry);
         false
     }
 }

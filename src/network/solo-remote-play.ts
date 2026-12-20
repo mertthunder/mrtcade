@@ -29,6 +29,7 @@ export interface RemotePlayStreamOptions {
 
 export interface RemotePlayInputPacket {
   kind: 'key' | 'mouse' | 'scroll' | 'pad' | 'pad_unplug';
+  padType?: 'xbox' | 'ds4' | 'dualsense';
   code?: string;
   vk?: number;
   down?: boolean;
@@ -232,6 +233,7 @@ export function injectWindowsInput(pkt: RemotePlayInputPacket): void {
     if (pkt.kind === 'pad') {
       tauriInvoke('remote_inject_input', {
         kind: 'pad',
+        padType: pkt.padType || 'xbox',
         buttons: Math.round(pkt.buttons || 0) & 0xffff,
         lt: Math.max(0, Math.min(255, Math.round(pkt.lt || 0))),
         rt: Math.max(0, Math.min(255, Math.round(pkt.rt || 0))),
@@ -262,6 +264,7 @@ export function injectWindowsInput(pkt: RemotePlayInputPacket): void {
   if (!isPortableExeHost()) return;
   const payload: Record<string, any> = { kind: pkt.kind };
   if (pkt.kind === 'pad') {
+    payload.padType = pkt.padType || 'xbox';
     payload.buttons = Math.round(pkt.buttons || 0) & 0xffff;
     payload.lt = Math.max(0, Math.min(255, Math.round(pkt.lt || 0)));
     payload.rt = Math.max(0, Math.min(255, Math.round(pkt.rt || 0)));

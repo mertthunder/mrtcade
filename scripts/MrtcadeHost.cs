@@ -1984,6 +1984,9 @@ namespace MrtcadeHost
                 else if (kind == "pad")
                 {
                     int btns = 0, lt = 0, rt = 0, lx = 0, ly = 0, rx = 0, ry = 0;
+                    string padType = "xbox";
+                    Match mPt = Regex.Match(bodyText, "\"padType\"\\s*:\\s*\"([^\"]+)\"");
+                    if (mPt.Success) padType = mPt.Groups[1].Value.ToLowerInvariant();
                     Match mB = Regex.Match(bodyText, "\"buttons\"\\s*:\\s*(\\d+)");
                     Match mLt = Regex.Match(bodyText, "\"lt\"\\s*:\\s*(\\d+)");
                     Match mRt = Regex.Match(bodyText, "\"rt\"\\s*:\\s*(\\d+)");
@@ -2004,7 +2007,14 @@ namespace MrtcadeHost
                     if (ly < -32768) ly = -32768; else if (ly > 32767) ly = 32767;
                     if (rx < -32768) rx = -32768; else if (rx > 32767) rx = 32767;
                     if (ry < -32768) ry = -32768; else if (ry > 32767) ry = 32767;
-                    VigemSubmitX360((ushort)(btns & 0xFFFF), (byte)lt, (byte)rt, (short)lx, (short)ly, (short)rx, (short)ry);
+                    if (padType == "ds4" || padType == "dualsense")
+                    {
+                        VigemSubmitDs4((ushort)(btns & 0xFFFF), (byte)lt, (byte)rt, (short)lx, (short)ly, (short)rx, (short)ry);
+                    }
+                    else
+                    {
+                        VigemSubmitX360((ushort)(btns & 0xFFFF), (byte)lt, (byte)rt, (short)lx, (short)ly, (short)rx, (short)ry);
+                    }
                 }
                 else if (kind == "pad_unplug")
                 {
@@ -2357,10 +2367,11 @@ namespace MrtcadeHost
             byte[] lpOutBuffer, uint nOutBufferSize,
             out uint lpBytesReturned, IntPtr lpOverlapped);
 
-        // ---- Native ViGEmBus Virtual Xbox 360 Controller (Zero External DLLs) ----
+        // ---- Native ViGEmBus Virtual Controller (Xbox 360 + DualShock 4 / DualSense, Zero External DLLs) ----
         private static readonly object _vigemLock = new object();
         private static IntPtr _vigemHandle = IntPtr.Zero;
         private static uint _vigemSerial = 0;
+        private static uint _vigemTargetType = 99; // 0 = Xbox360Wired, 2 = DualShock4Wired
 
         private static string FindVigemBusDevicePath()
         {
@@ -2395,11 +2406,24 @@ namespace MrtcadeHost
             }
         }
 
-        private static bool VigemEnsureX360Plugged()
+        private static bool VigemEnsurePlugged(uint targetType)
         {
             lock (_vigemLock)
             {
-                if (_vigemHandle != IntPtr.Zero && _vigemSerial != 0) return true;
+                if (_vigemHandle != IntPtr.Zero && _vigemSerial != 0)
+                {
+                    if (_vigemTargetType == targetType) return true;
+                    // Switch virtual controller type cleanly (unplug previous target)
+                    byte[] unplug = new byte[8];
+                    Buffer.BlockCopy(BitConverter.GetBytes(8u), 0, unplug, 0, 4);
+                    Buffer.BlockCopy(BitConverter.GetBytes(_vigemSerial), 0, unplug, 4, 4);
+                    uint uret;
+                    try { DeviceIoControl(_vigemHandle, 0x002AA008u, unplug, 8u, null, 0u, out uret, IntPtr.Zero); } catch { }
+                    try { CloseHandle(_vigemHandle); } catch { }
+                    _vigemHandle = IntPtr.Zero;
+                    _vigemSerial = 0;
+                    _vigemTargetType = 99;
+                }
                 string devPath = FindVigemBusDevicePath();
                 if (string.IsNullOrEmpty(devPath)) return false;
                 IntPtr h = CreateHidFile(devPath, 0xC0000000u, 3u, IntPtr.Zero, 3u, 0x80u, IntPtr.Zero);
@@ -2416,15 +2440,18 @@ namespace MrtcadeHost
                     return false;
                 }
 
-                // IOCTL_VIGEM_PLUGIN_TARGET = 0x002AA004 ([Size=16, SerialNo, TargetType=0(Xbox360Wired), Vid=0x045E, Pid=0x028E])
+                ushort vid = targetType == 2u ? (ushort)0x054C : (ushort)0x045E;
+                ushort pid = targetType == 2u ? (ushort)0x05C4 : (ushort)0x028E;
+
+                // IOCTL_VIGEM_PLUGIN_TARGET = 0x002AA004 ([Size=16, SerialNo, TargetType, Vid, Pid])
                 for (uint serial = 1; serial <= 4; serial++)
                 {
                     byte[] plug = new byte[16];
                     Buffer.BlockCopy(BitConverter.GetBytes(16u), 0, plug, 0, 4);
                     Buffer.BlockCopy(BitConverter.GetBytes(serial), 0, plug, 4, 4);
-                    Buffer.BlockCopy(BitConverter.GetBytes(0u), 0, plug, 8, 4); // Xbox360Wired
-                    Buffer.BlockCopy(BitConverter.GetBytes((ushort)0x045E), 0, plug, 12, 2);
-                    Buffer.BlockCopy(BitConverter.GetBytes((ushort)0x028E), 0, plug, 14, 2);
+                    Buffer.BlockCopy(BitConverter.GetBytes(targetType), 0, plug, 8, 4);
+                    Buffer.BlockCopy(BitConverter.GetBytes(vid), 0, plug, 12, 2);
+                    Buffer.BlockCopy(BitConverter.GetBytes(pid), 0, plug, 14, 2);
                     if (DeviceIoControl(h, 0x002AA004u, plug, 16u, null, 0u, out ret, IntPtr.Zero))
                     {
                         byte[] wait = new byte[8];
@@ -2433,6 +2460,7 @@ namespace MrtcadeHost
                         DeviceIoControl(h, 0x002AA010u, wait, 8u, null, 0u, out ret, IntPtr.Zero);
                         _vigemHandle = h;
                         _vigemSerial = serial;
+                        _vigemTargetType = targetType;
                         return true;
                     }
                 }
@@ -2443,7 +2471,7 @@ namespace MrtcadeHost
 
         private static bool VigemSubmitX360(ushort buttons, byte lt, byte rt, short lx, short ly, short rx, short ry)
         {
-            if (!VigemEnsureX360Plugged()) return false;
+            if (!VigemEnsurePlugged(0u)) return false;
             lock (_vigemLock)
             {
                 if (_vigemHandle == IntPtr.Zero || _vigemSerial == 0) return false;
@@ -2460,6 +2488,58 @@ namespace MrtcadeHost
                 Buffer.BlockCopy(BitConverter.GetBytes(ry), 0, rep, 18, 2);
                 uint ret;
                 return DeviceIoControl(_vigemHandle, 0x002AA808u, rep, 20u, null, 0u, out ret, IntPtr.Zero);
+            }
+        }
+
+        private static bool VigemSubmitDs4(ushort xbtns, byte lt, byte rt, short lx, short ly, short rx, short ry)
+        {
+            if (!VigemEnsurePlugged(2u)) return false;
+            lock (_vigemLock)
+            {
+                if (_vigemHandle == IntPtr.Zero || _vigemSerial == 0) return false;
+                bool up = (xbtns & 0x0001) != 0;
+                bool down = (xbtns & 0x0002) != 0;
+                bool left = (xbtns & 0x0004) != 0;
+                bool right = (xbtns & 0x0008) != 0;
+                ushort hat = 8; // Neutral
+                if (up && right) hat = 1;
+                else if (up && left) hat = 7;
+                else if (down && right) hat = 3;
+                else if (down && left) hat = 5;
+                else if (up) hat = 0;
+                else if (right) hat = 2;
+                else if (down) hat = 4;
+                else if (left) hat = 6;
+
+                ushort dsBtns = hat;
+                if ((xbtns & 0x4000) != 0) dsBtns |= 1 << 4; // Square (X)
+                if ((xbtns & 0x1000) != 0) dsBtns |= 1 << 5; // Cross (A)
+                if ((xbtns & 0x2000) != 0) dsBtns |= 1 << 6; // Circle (B)
+                if ((xbtns & 0x8000) != 0) dsBtns |= 1 << 7; // Triangle (Y)
+                if ((xbtns & 0x0100) != 0) dsBtns |= 1 << 8; // L1
+                if ((xbtns & 0x0200) != 0) dsBtns |= 1 << 9; // R1
+                if (lt > 64) dsBtns |= 1 << 10;              // L2 digital
+                if (rt > 64) dsBtns |= 1 << 11;              // R2 digital
+                if ((xbtns & 0x0020) != 0) dsBtns |= 1 << 12; // Share (Back)
+                if ((xbtns & 0x0010) != 0) dsBtns |= 1 << 13; // Options (Start)
+                if ((xbtns & 0x0040) != 0) dsBtns |= 1 << 14; // L3
+                if ((xbtns & 0x0080) != 0) dsBtns |= 1 << 15; // R3
+
+                byte special = (byte)(((xbtns & 0x0400) != 0) ? 1 : 0); // PS button
+                // IOCTL_DS4_SUBMIT_REPORT = 0x002AA80C (28 bytes)
+                byte[] rep = new byte[28];
+                Buffer.BlockCopy(BitConverter.GetBytes(28u), 0, rep, 0, 4);
+                Buffer.BlockCopy(BitConverter.GetBytes(_vigemSerial), 0, rep, 4, 4);
+                rep[8] = (byte)((lx + 32768) >> 8);
+                rep[9] = (byte)((32767 - ly) >> 8);
+                rep[10] = (byte)((rx + 32768) >> 8);
+                rep[11] = (byte)((32767 - ry) >> 8);
+                Buffer.BlockCopy(BitConverter.GetBytes(dsBtns), 0, rep, 12, 2);
+                rep[14] = special;
+                rep[15] = lt;
+                rep[16] = rt;
+                uint ret;
+                return DeviceIoControl(_vigemHandle, 0x002AA80Cu, rep, 28u, null, 0u, out ret, IntPtr.Zero);
             }
         }
 
@@ -2480,6 +2560,7 @@ namespace MrtcadeHost
                     try { CloseHandle(_vigemHandle); } catch { }
                     _vigemHandle = IntPtr.Zero;
                     _vigemSerial = 0;
+                    _vigemTargetType = 99;
                 }
             }
         }

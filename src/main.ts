@@ -10720,13 +10720,19 @@ class Mrtcade {
     const loadingTitle = document.getElementById('rp-loading-title');
     const viewerTitle = document.getElementById('rp-viewer-title');
     const viewerStats = document.getElementById('rp-viewer-stats');
+    const qmStatsSub = document.getElementById('rp-qm-stats-sub');
+    const qmDrawer = document.getElementById('rp-quick-drawer');
+    const qmBackdrop = document.getElementById('rp-qm-backdrop');
+    const btnOpenQm = document.getElementById('btn-rp-open-qm');
+    const btnCloseQm = document.getElementById('btn-rp-close-qm');
+    const qmPadTypeSel = document.getElementById('rp-qm-pad-type') as HTMLSelectElement | null;
+    const qmDriverNote = document.getElementById('rp-qm-driver-note');
     const padBadge = document.getElementById('rp-pad-badge');
     const btnOpenGames = document.getElementById('btn-rp-open-games');
     const btnStopGameViewer = document.getElementById('btn-rp-stop-game');
     const viewerResSel = document.getElementById('rp-viewer-res') as HTMLSelectElement | null;
     const btnTransport = document.getElementById('btn-rp-transport');
     const btnAudioMute = document.getElementById('btn-rp-audio-mute');
-    const btnPadPreset = document.getElementById('btn-rp-pad-preset');
     const btnModeMouse = document.getElementById('btn-rp-mode-mouse');
     const btnModePad = document.getElementById('btn-rp-mode-pad');
     const btnModeKbd = document.getElementById('btn-rp-mode-kbd');
@@ -10746,13 +10752,13 @@ class Mrtcade {
     type RemoteGameItem = { id: string; title: string; system: string; coverUrl?: string; source?: string; playtimeSec?: number; steamAppId?: string; remoteKind?: 'station' | 'cached' };
     const hostOnlineMap = new Map<string, { online: boolean; hostName: string }>();
     let activePairCode = '';
-    let activeStreamClientId = ''; // on PC: currently connected tablet deviceId
-    let activeHostDeviceId = '';   // on Tablet: currently connected/browsing PC deviceId
-    let activePairToken = '';      // on Tablet: pairToken for activeHostDeviceId
+    let activeStreamClientId = ''; // on PC: currently connected deviceId
+    let activeHostDeviceId = '';   // on Mobile/Client: currently connected/browsing PC deviceId
+    let activePairToken = '';      // on Mobile/Client: pairToken for activeHostDeviceId
     let remoteLibGames: RemoteGameItem[] = [];
     let remoteLibFilter = 'all';
     let inputMode: 'mouse' | 'pad' = 'mouse';
-    let padPreset: 'xbox' | 'kb3d' | 'kb2d' = 'kb3d';
+    let padPreset: 'xbox' | 'dualsense' | 'ds4' | 'kb3d' | 'kb2d' = 'xbox';
     let remoteHostHasVigem = false;
     let lastXboxSig = '';
     let padPollRaf: number | null = null;
@@ -10760,11 +10766,50 @@ class Mrtcade {
     const heldPadKeys = new Set<string>();
     const heldPadMouseBtns = new Set<number>();
 
+    const setQmOpen = (open: boolean) => {
+      qmDrawer?.classList.toggle('hidden', !open);
+      qmBackdrop?.classList.toggle('hidden', !open);
+    };
+    btnOpenQm?.addEventListener('click', (e) => { e.stopPropagation(); setQmOpen(true); });
+    btnCloseQm?.addEventListener('click', () => setQmOpen(false));
+    qmBackdrop?.addEventListener('click', () => setQmOpen(false));
+
+    // Top-edge swipe-down & Shift+Tab opens Remote Play Quick Menu
+    let qmSwipeY: number | null = null;
+    viewer.addEventListener('touchstart', (e) => {
+      if (e.touches.length === 1 && e.touches[0].clientY <= 36) qmSwipeY = e.touches[0].clientY;
+      else qmSwipeY = null;
+    }, { passive: true });
+    viewer.addEventListener('touchmove', (e) => {
+      if (qmSwipeY !== null && e.touches[0].clientY - qmSwipeY > 56) {
+        qmSwipeY = null;
+        setQmOpen(true);
+      }
+    }, { passive: true });
+    viewer.addEventListener('touchend', () => { qmSwipeY = null; }, { passive: true });
+    window.addEventListener('keydown', (e) => {
+      if (viewer.classList.contains('hidden')) return;
+      if (e.shiftKey && e.key === 'Tab') {
+        e.preventDefault();
+        setQmOpen(Boolean(qmDrawer?.classList.contains('hidden')));
+      }
+    });
+
     const updatePadPresetLabel = () => {
-      if (!btnPadPreset) return;
-      if (padPreset === 'xbox') btnPadPreset.textContent = 'Pad: Xbox';
-      else if (padPreset === 'kb3d') btnPadPreset.textContent = 'Pad: KB+Mouse';
-      else btnPadPreset.textContent = 'Pad: Keyboard';
+      if (qmPadTypeSel) qmPadTypeSel.value = padPreset;
+      if (!qmDriverNote) return;
+      if (padPreset === 'kb3d' || padPreset === 'kb2d') {
+        qmDriverNote.textContent = 'Using direct Windows Keyboard + Mouse injection (no driver needed).';
+        qmDriverNote.style.color = 'var(--phos)';
+      } else if (remoteHostHasVigem) {
+        const lbl = padPreset === 'dualsense' ? 'PS5 DualSense (DS4)' : padPreset === 'ds4' ? 'PS4 DualShock 4' : 'Xbox 360';
+        qmDriverNote.textContent = `Native ${lbl} virtual controller active via ViGEmBus.`;
+        qmDriverNote.style.color = 'var(--phos)';
+      } else {
+        qmDriverNote.innerHTML =
+          'PC does not have <b>ViGEmBus</b> yet — automatically using <b>KB+Mouse fallback</b> so buttons still work! Install <a href="https://github.com/nefarius/ViGEmBus/releases" target="_blank" rel="noopener">ViGEmBus</a> on PC for native Xbox / PlayStation icons.';
+        qmDriverNote.style.color = '#fbbf24';
+      }
     };
     updatePadPresetLabel();
 
@@ -10772,7 +10817,7 @@ class Mrtcade {
       if (!vigemStatus || !this.station.isDesktopHostAvailable()) return;
       const st = await getNativePadDriverStatus();
       if (st.vigemInstalled) {
-        vigemStatus.textContent = 'Native Xbox 360 Virtual Controller (ViGEmBus): Ready';
+        vigemStatus.textContent = 'Native Xbox 360 / DualShock 4 / DualSense Virtual Controller (ViGEmBus): Ready';
         vigemStatus.style.color = 'var(--phos)';
       } else {
         vigemStatus.innerHTML =
@@ -10828,18 +10873,19 @@ class Mrtcade {
       stopPadAndStatsLoops();
       if (viewerStats) {
         viewerStats.textContent = 'CONNECTING';
-        viewerStats.className = 'rp-stat-pill';
       }
+      if (qmStatsSub) qmStatsSub.textContent = 'Connecting…';
       statsTimer = window.setInterval(async () => {
         if (viewer.classList.contains('hidden')) return;
         const st = await rpClient.getLiveStats();
-        if (!viewerStats) return;
         const mbps = st.kbps > 0 ? `${(st.kbps / 1000).toFixed(1)} Mbps` : '…';
         const fpsTxt = st.fps > 0 ? `${st.fps}fps` : '';
-        viewerStats.textContent = `${st.path}${st.rttMs ? ` · ${st.rttMs}ms` : ''} · ${mbps}${fpsTxt ? ` · ${fpsTxt}` : ''}`;
-        viewerStats.className =
-          'rp-stat-pill ' +
-          (st.path === 'DIRECT LAN' || st.path === 'DIRECT P2P' ? 'ok' : st.path === 'RELAY' ? 'warn' : '');
+        const modeTxt = st.mode ? `${st.mode} ` : '';
+        const fullTxt = `${modeTxt}${st.path}${st.rttMs ? ` · ${st.rttMs}ms` : ''} · ${mbps}${fpsTxt ? ` · ${fpsTxt}` : ''}`;
+        if (viewerStats) {
+          viewerStats.textContent = `${modeTxt}${fpsTxt || st.path}${st.rttMs ? ` · ${st.rttMs}ms` : ''}`;
+        }
+        if (qmStatsSub) qmStatsSub.textContent = fullTxt;
       }, 1500);
 
       const poll = () => {
@@ -10874,24 +10920,25 @@ class Mrtcade {
           const left = lx < -dead || hatX < -0.5 || b(14);
           const right = lx > dead || hatX > 0.5 || b(15);
 
-          if (padPreset === 'xbox') {
-            // Native Xbox 360 XUSB_REPORT bitmask + full 16-bit analog sticks + 8-bit triggers!
+          const wantsVirtualPad = padPreset === 'xbox' || padPreset === 'ds4' || padPreset === 'dualsense';
+          if (wantsVirtualPad && remoteHostHasVigem) {
+            // Native Xbox 360 / DualShock 4 / DualSense virtual controller via ViGEmBus!
             let wButtons = 0;
             if (b(12) || hatY < -0.5) wButtons |= 0x0001; // DPAD_UP
             if (b(13) || hatY > 0.5) wButtons |= 0x0002;  // DPAD_DOWN
             if (b(14) || hatX < -0.5) wButtons |= 0x0004; // DPAD_LEFT
             if (b(15) || hatX > 0.5) wButtons |= 0x0008;  // DPAD_RIGHT
-            if (b(9)) wButtons |= 0x0010;  // START
-            if (b(8)) wButtons |= 0x0020;  // BACK
+            if (b(9)) wButtons |= 0x0010;  // START / OPTIONS
+            if (b(8)) wButtons |= 0x0020;  // BACK / SHARE
             if (b(10)) wButtons |= 0x0040; // L3
             if (b(11)) wButtons |= 0x0080; // R3
-            if (b(4)) wButtons |= 0x0100;  // LB
-            if (b(5)) wButtons |= 0x0200;  // RB
-            if (b(16)) wButtons |= 0x0400; // GUIDE
-            if (b(0)) wButtons |= 0x1000;  // A
-            if (b(1)) wButtons |= 0x2000;  // B
-            if (b(2)) wButtons |= 0x4000;  // X
-            if (b(3)) wButtons |= 0x8000;  // Y
+            if (b(4)) wButtons |= 0x0100;  // LB / L1
+            if (b(5)) wButtons |= 0x0200;  // RB / R1
+            if (b(16)) wButtons |= 0x0400; // GUIDE / PS
+            if (b(0)) wButtons |= 0x1000;  // A / Cross
+            if (b(1)) wButtons |= 0x2000;  // B / Circle
+            if (b(2)) wButtons |= 0x4000;  // X / Square
+            if (b(3)) wButtons |= 0x8000;  // Y / Triangle
 
             const ltVal = Math.max(0, Math.min(255, Math.round((pad.buttons[6]?.value ?? (b(6) ? 1 : 0)) * 255)));
             const rtVal = Math.max(0, Math.min(255, Math.round((pad.buttons[7]?.value ?? (b(7) ? 1 : 0)) * 255)));
@@ -10900,20 +10947,22 @@ class Mrtcade {
               return Math.max(-32768, Math.min(32767, Math.round(adj * 32767)));
             };
             const sLX = toAxis(lx, false);
-            const sLY = toAxis(ly, true); // XInput +Y is UP
+            const sLY = toAxis(ly, true); // +Y is UP
             const sRX = toAxis(rx, false);
             const sRY = toAxis(ry, true);
-            const sig = `${wButtons},${ltVal},${rtVal},${sLX >> 7},${sLY >> 7},${sRX >> 7},${sRY >> 7}`;
+            const sig = `${padPreset},${wButtons},${ltVal},${rtVal},${sLX >> 7},${sLY >> 7},${sRX >> 7},${sRY >> 7}`;
             if (sig !== lastXboxSig) {
               lastXboxSig = sig;
-              rpClient.sendInput({ kind: 'pad', buttons: wButtons, lt: ltVal, rt: rtVal, lx: sLX, ly: sLY, rx: sRX, ry: sRY });
+              const vType = padPreset as 'xbox' | 'ds4' | 'dualsense';
+              rpClient.sendInput({ kind: 'pad', padType: vType, buttons: wButtons, lt: ltVal, rt: rtVal, lx: sLX, ly: sLY, rx: sRX, ry: sRY });
             }
             if (padBadge) {
               padBadge.classList.remove('hidden');
-              padBadge.textContent = remoteHostHasVigem ? 'XBOX PAD' : 'XBOX (NO DRIVER)';
+              padBadge.textContent = padPreset === 'dualsense' ? 'PS5 PAD' : padPreset === 'ds4' ? 'DS4 PAD' : 'XBOX PAD';
             }
           } else {
-            if (padPreset === 'kb3d') {
+            // Smart automatic fallback: if ViGEmBus isn't installed on PC, send KB+Mouse so controls ALWAYS work!
+            if (padPreset === 'kb3d' || (wantsVirtualPad && !remoteHostHasVigem)) {
               setPadKey('KeyW', up);
               setPadKey('KeyS', down);
               setPadKey('KeyA', left);
@@ -10959,11 +11008,15 @@ class Mrtcade {
 
             if (padBadge) {
               padBadge.classList.remove('hidden');
-              const activeLbl = Array.from(heldPadKeys)
-                .slice(0, 3)
-                .map((k) => k.replace(/^Key|^Arrow/, ''))
-                .join('+');
-              padBadge.textContent = activeLbl ? `PAD · ${activeLbl}` : 'PAD';
+              if (wantsVirtualPad && !remoteHostHasVigem) {
+                padBadge.textContent = padPreset === 'dualsense' ? 'PS5·KB' : padPreset === 'ds4' ? 'DS4·KB' : 'XBOX·KB';
+              } else {
+                const activeLbl = Array.from(heldPadKeys)
+                  .slice(0, 3)
+                  .map((k) => k.replace(/^Key|^Arrow/, ''))
+                  .join('+');
+                padBadge.textContent = activeLbl ? `PAD · ${activeLbl}` : 'PAD';
+              }
             }
           }
         } else if (padBadge) {
@@ -10986,18 +11039,16 @@ class Mrtcade {
       releaseAllPadInputs();
     };
 
-    btnPadPreset?.addEventListener('click', () => {
+    qmPadTypeSel?.addEventListener('change', () => {
       releaseAllPadInputs();
-      if (padPreset === 'xbox') {
+      const prevWasPad = padPreset === 'xbox' || padPreset === 'ds4' || padPreset === 'dualsense';
+      const next = (qmPadTypeSel.value as 'xbox' | 'dualsense' | 'ds4' | 'kb3d' | 'kb2d') || 'xbox';
+      const nextIsPad = next === 'xbox' || next === 'ds4' || next === 'dualsense';
+      if (prevWasPad && !nextIsPad && remoteHostHasVigem) {
         rpClient.sendInput({ kind: 'pad_unplug' });
-        lastXboxSig = '';
-        padPreset = 'kb3d';
-      } else if (padPreset === 'kb3d') {
-        padPreset = 'kb2d';
-      } else {
-        lastXboxSig = '';
-        padPreset = 'xbox';
       }
+      lastXboxSig = '';
+      padPreset = next;
       updatePadPresetLabel();
     });
 
@@ -11390,6 +11441,7 @@ class Mrtcade {
     };
 
     const openViewer = (title: string) => {
+      setQmOpen(false);
       // Immediately stop any Big Picture background trailer / YouTube / OST music on Android & PC!
       this.bigPicture?.pauseBackgroundMedia();
       // Unlock Tablet AudioContext synchronously inside user click/tap gesture!
@@ -11410,7 +11462,10 @@ class Mrtcade {
     };
 
     const closeViewer = (sendStop = true) => {
-      if (padPreset === 'xbox') rpClient.sendInput({ kind: 'pad_unplug' });
+      setQmOpen(false);
+      if ((padPreset === 'xbox' || padPreset === 'ds4' || padPreset === 'dualsense') && remoteHostHasVigem) {
+        rpClient.sendInput({ kind: 'pad_unplug' });
+      }
       lastXboxSig = '';
       stopPadAndStatsLoops();
       if (sendStop && activeHostDeviceId && activePairToken) {
@@ -11702,10 +11757,7 @@ class Mrtcade {
           try {
             if (p.title && viewerTitle) viewerTitle.textContent = String(p.title);
             remoteHostHasVigem = Boolean(p.vigemInstalled);
-            if (remoteHostHasVigem && padPreset === 'kb3d') {
-              padPreset = 'xbox';
-              updatePadPresetLabel();
-            }
+            updatePadPresetLabel();
             const directOnly = Boolean(p.directP2POnly) || isDirectOnly();
             const answerSdp = await rpClient.acceptOffer(String(p.sdp), ice.length ? ice : undefined, { directP2POnly: directOnly });
             await sendSignal(fromId, { cmd: 'ANSWER', pairToken: activePairToken, sdp: answerSdp });
@@ -11883,6 +11935,7 @@ class Mrtcade {
     // Viewer controls
     btnOpenGames?.addEventListener('click', () => {
       if (!activeHostDeviceId || !activePairToken) return;
+      setQmOpen(false);
       viewer.classList.add('hidden');
       viewer.setAttribute('aria-hidden', 'true');
       setTab('client');
