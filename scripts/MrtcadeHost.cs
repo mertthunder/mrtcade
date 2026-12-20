@@ -3410,18 +3410,44 @@ namespace MrtcadeHost
                 {
                     string core = GetJsonStringField(body, "core").ToLowerInvariant();
                     string targetDir = core == "xemu" ? xemuDir : pcsx2Dir;
-                    string repo = core == "xemu" ? "xemu-project/xemu" : "PCSX2/pcsx2";
-                    string assetMatch = core == "xemu" ? "xemu-win-release.zip" : "windows-x64-Qt";
-                    string psCmd =
-                        "$ErrorActionPreference='Stop'; [Net.ServicePointManager]::SecurityProtocol='Tls12'; " +
-                        "$rel = Invoke-RestMethod -Uri 'https://api.github.com/repos/" + repo + "/releases/latest' -Headers @{'User-Agent'='mrtcade'}; " +
-                        "$a = $rel.assets | Where-Object { $_.name -like '*" + assetMatch + "*.zip' -or $_.name -eq '" + assetMatch + "' } | Select-Object -First 1; " +
-                        "if (-not $a) { $a = $rel.assets | Where-Object { $_.name -like '*win*.zip' } | Select-Object -First 1 }; " +
-                        "if (-not $a) { throw 'No Windows portable zip found in latest release.' }; " +
-                        "$zip = Join-Path $env:TEMP 'mrtcade-core.zip'; " +
-                        "Invoke-WebRequest -Uri $a.browser_download_url -OutFile $zip -UseBasicParsing; " +
-                        "Expand-Archive -Path $zip -DestinationPath '" + targetDir.Replace("'", "''") + "' -Force; " +
-                        "Remove-Item $zip -Force";
+                    string safeDst = targetDir.Replace("'", "''");
+                    string psCmd;
+                    if (core == "xemu")
+                    {
+                        psCmd =
+                            "$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; " +
+                            "$dst='" + safeDst + "'; New-Item -ItemType Directory -Force -Path $dst | Out-Null; " +
+                            "$rel = Invoke-RestMethod -Uri 'https://api.github.com/repos/xemu-project/xemu/releases/latest' -Headers @{'User-Agent'='mrtcade'}; " +
+                            "$a = $rel.assets | Where-Object { $_.name -eq 'xemu-win-x86_64-release.zip' } | Select-Object -First 1; " +
+                            "if (-not $a) { $a = $rel.assets | Where-Object { $_.name -like '*windows-x86_64.zip' -and $_.name -notlike '*dbg*' -and $_.name -notlike '*pdb*' } | Select-Object -First 1 }; " +
+                            "if (-not $a) { throw 'No Windows x86_64 Xemu archive found in latest release.' }; " +
+                            "$arc = Join-Path $env:TEMP 'mrtcade-xemu.zip'; " +
+                            "if (Get-Command curl.exe -ErrorAction SilentlyContinue) { & curl.exe -fsSL -L -A 'mrtcade' $a.browser_download_url -o $arc } else { Invoke-WebRequest -Uri $a.browser_download_url -OutFile $arc -UseBasicParsing }; " +
+                            "if (-not (Test-Path $arc) -or (Get-Item $arc).Length -lt 100000) { throw 'Xemu download incomplete.' }; " +
+                            "try { Expand-Archive -Path $arc -DestinationPath $dst -Force } catch { & tar.exe -xf $arc -C $dst }; " +
+                            "Remove-Item $arc -Force -ErrorAction SilentlyContinue";
+                    }
+                    else
+                    {
+                        psCmd =
+                            "$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; " +
+                            "$dst='" + safeDst + "'; New-Item -ItemType Directory -Force -Path $dst | Out-Null; " +
+                            "$rel = Invoke-RestMethod -Uri 'https://api.github.com/repos/PCSX2/pcsx2/releases/latest' -Headers @{'User-Agent'='mrtcade'}; " +
+                            "$a = $rel.assets | Where-Object { $_.name -like '*windows-x64-Qt.7z' -and $_.name -notlike '*symbols*' } | Select-Object -First 1; " +
+                            "if (-not $a) { $a = $rel.assets | Where-Object { $_.name -like '*windows-x64*.7z' -and $_.name -notlike '*symbols*' } | Select-Object -First 1 }; " +
+                            "if (-not $a) { throw 'No Windows x64 PCSX2 archive found in latest release.' }; " +
+                            "$arc = Join-Path $env:TEMP 'mrtcade-pcsx2.7z'; " +
+                            "if (Get-Command curl.exe -ErrorAction SilentlyContinue) { & curl.exe -fsSL -L -A 'mrtcade' $a.browser_download_url -o $arc } else { Invoke-WebRequest -Uri $a.browser_download_url -OutFile $arc -UseBasicParsing }; " +
+                            "if (-not (Test-Path $arc) -or (Get-Item $arc).Length -lt 100000) { throw 'PCSX2 download incomplete.' }; " +
+                            "$ok = $false; " +
+                            "try { & tar.exe -xf $arc -C $dst; if ($LASTEXITCODE -eq 0) { $ok = $true } } catch { }; " +
+                            "if (-not $ok -or -not (Get-ChildItem -Path $dst -Filter 'pcsx2*.exe' -Recurse -ErrorAction SilentlyContinue)) { " +
+                            "  $sz = Join-Path $env:TEMP '7zr.exe'; " +
+                            "  if (-not (Test-Path $sz)) { Invoke-WebRequest -Uri 'https://www.7-zip.org/a/7zr.exe' -OutFile $sz -UseBasicParsing }; " +
+                            "  & $sz x $arc \"-o$dst\" -y | Out-Null " +
+                            "}; " +
+                            "Remove-Item $arc -Force -ErrorAction SilentlyContinue";
+                    }
                     ProcessStartInfo psi = new ProcessStartInfo("powershell.exe", "-NoProfile -ExecutionPolicy Bypass -Command \"" + psCmd.Replace("\"", "\\\"") + "\"")
                     {
                         UseShellExecute = false,
@@ -3429,7 +3455,7 @@ namespace MrtcadeHost
                         RedirectStandardError = true
                     };
                     Process p = Process.Start(psi);
-                    p.WaitForExit(180000);
+                    p.WaitForExit(300000);
                     string err = p.StandardError.ReadToEnd();
                     if (core == "xemu") EnsureXemuConfig(xemuDir, xemuBios, xemuMcpx, xemuFlash);
                     else EnsurePcsx2DeterministicIni(pcsx2Dir, pcsx2Bios);

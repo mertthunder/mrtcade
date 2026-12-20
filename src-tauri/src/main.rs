@@ -4019,12 +4019,16 @@ fn pc_cores_install(core: String) -> serde_json::Value {
         let root = pc_cores_root_rs();
         let target_dir = if c == "xemu" { root.join("xemu") } else { root.join("pcsx2") };
         let _ = fs::create_dir_all(&target_dir);
-        let repo = if c == "xemu" { "xemu-project/xemu" } else { "PCSX2/pcsx2" };
-        let asset_match = if c == "xemu" { "xemu-win-release.zip" } else { "windows-x64-Qt" };
-        let ps_cmd = format!(
-            "$ErrorActionPreference='Stop'; [Net.ServicePointManager]::SecurityProtocol='Tls12'; $rel = Invoke-RestMethod -Uri 'https://api.github.com/repos/{repo}/releases/latest' -Headers @{{'User-Agent'='mrtcade'}}; $a = $rel.assets | Where-Object {{ $_.name -like '*{asset_match}*.zip' -or $_.name -eq '{asset_match}' }} | Select-Object -First 1; if (-not $a) {{ $a = $rel.assets | Where-Object {{ $_.name -like '*win*.zip' }} | Select-Object -First 1 }}; if (-not $a) {{ throw 'No Windows portable zip found.' }}; $zip = Join-Path $env:TEMP 'mrtcade-core.zip'; Invoke-WebRequest -Uri $a.browser_download_url -OutFile $zip -UseBasicParsing; Expand-Archive -Path $zip -DestinationPath '{}' -Force; Remove-Item $zip -Force",
-            target_dir.to_string_lossy().replace('\'', "''")
-        );
+        let safe_dst = target_dir.to_string_lossy().replace('\'', "''");
+        let ps_cmd = if c == "xemu" {
+            format!(
+                "$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; $dst='{safe_dst}'; New-Item -ItemType Directory -Force -Path $dst | Out-Null; $rel = Invoke-RestMethod -Uri 'https://api.github.com/repos/xemu-project/xemu/releases/latest' -Headers @{{'User-Agent'='mrtcade'}}; $a = $rel.assets | Where-Object {{ $_.name -eq 'xemu-win-x86_64-release.zip' }} | Select-Object -First 1; if (-not $a) {{ $a = $rel.assets | Where-Object {{ $_.name -like '*windows-x86_64.zip' -and $_.name -notlike '*dbg*' -and $_.name -notlike '*pdb*' }} | Select-Object -First 1 }}; if (-not $a) {{ throw 'No Windows x86_64 Xemu archive found.' }}; $arc = Join-Path $env:TEMP 'mrtcade-xemu.zip'; if (Get-Command curl.exe -ErrorAction SilentlyContinue) {{ & curl.exe -fsSL -L -A 'mrtcade' $a.browser_download_url -o $arc }} else {{ Invoke-WebRequest -Uri $a.browser_download_url -OutFile $arc -UseBasicParsing }}; if (-not (Test-Path $arc) -or (Get-Item $arc).Length -lt 100000) {{ throw 'Xemu download incomplete.' }}; try {{ Expand-Archive -Path $arc -DestinationPath $dst -Force }} catch {{ & tar.exe -xf $arc -C $dst }}; Remove-Item $arc -Force -ErrorAction SilentlyContinue"
+            )
+        } else {
+            format!(
+                "$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; $dst='{safe_dst}'; New-Item -ItemType Directory -Force -Path $dst | Out-Null; $rel = Invoke-RestMethod -Uri 'https://api.github.com/repos/PCSX2/pcsx2/releases/latest' -Headers @{{'User-Agent'='mrtcade'}}; $a = $rel.assets | Where-Object {{ $_.name -like '*windows-x64-Qt.7z' -and $_.name -notlike '*symbols*' }} | Select-Object -First 1; if (-not $a) {{ $a = $rel.assets | Where-Object {{ $_.name -like '*windows-x64*.7z' -and $_.name -notlike '*symbols*' }} | Select-Object -First 1 }}; if (-not $a) {{ throw 'No Windows x64 PCSX2 archive found.' }}; $arc = Join-Path $env:TEMP 'mrtcade-pcsx2.7z'; if (Get-Command curl.exe -ErrorAction SilentlyContinue) {{ & curl.exe -fsSL -L -A 'mrtcade' $a.browser_download_url -o $arc }} else {{ Invoke-WebRequest -Uri $a.browser_download_url -OutFile $arc -UseBasicParsing }}; if (-not (Test-Path $arc) -or (Get-Item $arc).Length -lt 100000) {{ throw 'PCSX2 download incomplete.' }}; $ok = $false; try {{ & tar.exe -xf $arc -C $dst; if ($LASTEXITCODE -eq 0) {{ $ok = $true }} }} catch {{ }}; if (-not $ok -or -not (Get-ChildItem -Path $dst -Filter 'pcsx2*.exe' -Recurse -ErrorAction SilentlyContinue)) {{ $sz = Join-Path $env:TEMP '7zr.exe'; if (-not (Test-Path $sz)) {{ Invoke-WebRequest -Uri 'https://www.7-zip.org/a/7zr.exe' -OutFile $sz -UseBasicParsing }}; & $sz x $arc \"-o$dst\" -y | Out-Null }}; Remove-Item $arc -Force -ErrorAction SilentlyContinue"
+            )
+        };
         let res = Command::new("powershell.exe")
             .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &ps_cmd])
             .output();
