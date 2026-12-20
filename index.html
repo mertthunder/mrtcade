@@ -1229,6 +1229,33 @@
               <div id="station-status" class="hint" style="margin-top:8px;"></div>
             </div>
 
+            <div class="ps-section-card pc-only-card" style="margin-top:12px;">
+              <div class="ps-card-head">
+                <span class="ps-card-title">PC-Only Netplay Cores — PlayStation 2 (PCSX2) &amp; Xbox (Xemu)</span>
+                <span class="hint" style="color:#fbbf24;font-weight:700;">Early Beta · PC Only</span>
+              </div>
+              <p class="hint" style="margin:0 0 10px;">Managed local PCSX2 &amp; Xemu runtimes for PC ↔ PC local input-sync netplay (both PCs run the same ISO + BIOS). Android keeps its 6 built-in cores and launches AetherSX2 / NetherSX2 natively.</p>
+              <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+                <div class="pc-core-box">
+                  <strong>PlayStation 2 · PCSX2</strong>
+                  <div id="pcc-pcsx2-status" class="hint" style="margin:4px 0 8px;">Checking…</div>
+                  <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                    <button id="btn-pcc-pcsx2-install" class="btn btn-sm btn-accent" type="button">Install / Update PCSX2</button>
+                    <button id="btn-pcc-pcsx2-bios" class="btn btn-sm" type="button">Import PS2 BIOS</button>
+                  </div>
+                </div>
+                <div class="pc-core-box">
+                  <strong>Xbox · Xemu</strong>
+                  <div id="pcc-xemu-status" class="hint" style="margin:4px 0 8px;">Checking…</div>
+                  <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                    <button id="btn-pcc-xemu-install" class="btn btn-sm btn-accent" type="button">Install / Update Xemu</button>
+                    <button id="btn-pcc-xemu-bios" class="btn btn-sm" type="button">Import Xbox BIOS</button>
+                  </div>
+                </div>
+              </div>
+              <div id="pcc-msg" class="hint" style="margin-top:8px;"></div>
+            </div>
+
             <div class="ps-section-card" style="margin-top:12px;">
               <div class="ps-card-head">
                 <span class="ps-card-title" data-i18n="stCustomAddTitle">Add Custom System / Emulator Core / Library</span>
@@ -2310,7 +2337,7 @@
           <button id="btn-rp-copy-code" class="btn btn-sm" type="button">Copy</button>
         </div>
         <div id="rp-host-status" class="hint" style="margin:8px 0 6px;"></div>
-        <div id="rp-vigem-status" class="hint" style="margin:0 0 10px;"></div>
+        <div id="rp-vigem-status" class="hint" style="margin:0 0 10px;display:none;"></div>
         <div class="rp-subhead">
           <span>Paired Tablets &amp; Devices</span>
         </div>
@@ -2371,13 +2398,14 @@
             <span>Controller Emulation</span>
           </label>
           <select id="rp-qm-pad-type" class="rp-qm-select">
+            <option value="kb3d">3D Action / FPS (Sticks + Mouse)</option>
+            <option value="kb2d">2D / Retro (D-Pad + Keys)</option>
+            <option value="racing">Racing (Triggers + Steer)</option>
             <option value="xbox">Xbox 360 Controller</option>
             <option value="dualsense">PS5 DualSense</option>
             <option value="ds4">PS4 DualShock 4</option>
-            <option value="kb3d">PC Keyboard + Mouse (3D)</option>
-            <option value="kb2d">PC Keyboard Only (2D)</option>
           </select>
-          <div id="rp-qm-driver-note" class="rp-qm-note">Checking PC controller driver…</div>
+          <div id="rp-qm-driver-note" class="rp-qm-note" style="color:var(--phos);">Zero-driver built-in controller input active.</div>
         </div>
 
         <div class="rp-qm-sec">

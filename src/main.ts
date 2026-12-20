@@ -77,6 +77,7 @@ import { FlashTouchControls, type FlashPresetId } from './ui/flash-touch-control
 import { ControllerVisualizer } from './ui/controller-visualizer';
 import { onAndroidStationReturn } from './android/android-bridge';
 import { NetplayEngine } from './netplay/netplay-engine';
+import { PcCoreNetplaySession } from './netplay/pc-core-netplay';
 import {
   closeAllGameAudioContexts,
   getTrackedAudioSinkId,
@@ -248,6 +249,7 @@ class Mrtcade {
   private suppressSlotClick = false;
   private padTestRaf: number | null = null;
   private controllerVisualizer: ControllerVisualizer | null = null;
+  private pcCoreNetplay: PcCoreNetplaySession | null = null;
   private webAspect = 16 / 9;
 
   private screen = $('screen');
@@ -443,6 +445,7 @@ class Mrtcade {
     }
     this.bindSpeedrunHud();
     this.bindRemotePlay();
+    this.bindPcCoresUi();
     this.bindAndroidErgonomics();
 
     this.populateThemeSelect();
@@ -772,6 +775,8 @@ class Mrtcade {
       gba: 'GBA · MGBA',
       sega: 'SEGA · GENESIS GX',
       ps1: 'PS1 · LIBRETRO',
+      ps2: 'PS2 · PCSX2 (PC)',
+      xbox: 'XBOX · XEMU (PC)',
       flash: 'FLASH · RUFFLE',
       web: 'HTML5 · SANDBOX',
     };
@@ -2262,6 +2267,22 @@ class Mrtcade {
         this.engine?.setPaused(false);
         this.screen.classList.remove('paused');
         this.setStatus(`"${this.currentRom?.name ?? 'Oyun'}" Kare #0'dan senkronize başlatıldı!`, 'ok');
+        break;
+      }
+
+      case 'PC_CORE_INPUT': {
+        const mask = Number(msg.payload?.mask || 0);
+        this.pcCoreNetplay?.handleRemoteInput(mask);
+        break;
+      }
+
+      case 'PC_CORE_RESYNC': {
+        const b64 = String(msg.payload?.b64 || '');
+        if (b64) {
+          void this.pcCoreNetplay?.guestApplyResync(b64).then((ok) => {
+            if (ok) this.setStatus('PS2 save-state resynced from Host.', 'ok');
+          });
+        }
         break;
       }
 
@@ -3990,7 +4011,10 @@ class Mrtcade {
 
   private bindStationPanel(): void {
     const tabBtn = document.getElementById('tab-station-btn');
-    tabBtn?.addEventListener('click', () => this.renderStationPanel());
+    tabBtn?.addEventListener('click', () => {
+      this.renderStationPanel();
+      void this.refreshPcCoreStatusUi();
+    });
 
     const statusEl = document.getElementById('station-status');
     const setSt = (msg: string) => {
@@ -10670,6 +10694,81 @@ class Mrtcade {
     }
   }
 
+  private async refreshPcCoreStatusUi(): Promise<void> {
+    if (!this.station.isDesktopHostAvailable()) return;
+    const ps2El = document.getElementById('pcc-pcsx2-status');
+    const xboxEl = document.getElementById('pcc-xemu-status');
+    const st = await this.station.getPcCoreStatus();
+    if (ps2El) {
+      ps2El.textContent = st.pcsx2Installed
+        ? (st.pcsx2BiosReady ? 'PCSX2 Ready · BIOS Ready' : 'PCSX2 Installed · Needs PS2 BIOS')
+        : 'Not installed yet — click Install';
+      ps2El.style.color = st.pcsx2Installed && st.pcsx2BiosReady ? 'var(--phos)' : '#fbbf24';
+    }
+    if (xboxEl) {
+      xboxEl.textContent = st.xemuInstalled
+        ? (st.xemuBiosReady ? 'Xemu Ready · BIOS Ready' : 'Xemu Installed · Needs MCPX + Flash BIOS')
+        : 'Not installed yet — click Install';
+      xboxEl.style.color = st.xemuInstalled && st.xemuBiosReady ? 'var(--phos)' : '#fbbf24';
+    }
+  }
+
+  private bindPcCoresUi(): void {
+    this.pcCoreNetplay = new PcCoreNetplaySession({
+      station: this.station,
+      sendPacket: (msg) => {
+        const type = (msg.type || 'PC_CORE_INPUT') as 'PC_CORE_INPUT' | 'PC_CORE_RESYNC';
+        this.transport.sendControl({ type, payload: msg });
+      },
+      sampleLocalMask: () => this.input.sampleLocalInput(),
+    });
+
+    const msgEl = document.getElementById('pcc-msg');
+    const setMsg = (txt: string, color = 'var(--mute)') => {
+      if (!msgEl) return;
+      msgEl.textContent = txt;
+      msgEl.style.color = color;
+    };
+
+    const hookInstall = (btnId: string, core: 'pcsx2' | 'xemu', label: string) => {
+      document.getElementById(btnId)?.addEventListener('click', async () => {
+        if (!this.station.isDesktopHostAvailable()) {
+          setMsg('PC desktop build required for PCSX2 & Xemu.', '#fbbf24');
+          return;
+        }
+        setMsg(`Downloading latest portable ${label} from GitHub Releases…`, 'var(--signal)');
+        const res = await this.station.installPcCore(core);
+        if (res.ok) {
+          setMsg(`${label} installed! Import your BIOS file next.`, 'var(--phos)');
+        } else {
+          setMsg(`Could not install ${label}: ${res.error || 'Unknown error'}`, 'var(--hot)');
+        }
+        void this.refreshPcCoreStatusUi();
+      });
+    };
+
+    const hookBios = (btnId: string, core: 'pcsx2' | 'xemu', label: string) => {
+      document.getElementById(btnId)?.addEventListener('click', async () => {
+        if (!this.station.isDesktopHostAvailable()) return;
+        const picked = await this.station.pickFile(`Select ${label} BIOS (.bin / .rom)`, 'game');
+        if (!picked) return;
+        const res = await this.station.importPcCoreBios(core, picked);
+        if (res.ok) {
+          setMsg(`${label} BIOS imported into managed core folder.`, 'var(--phos)');
+        } else {
+          setMsg(`BIOS import failed: ${res.error || 'Unknown error'}`, 'var(--hot)');
+        }
+        void this.refreshPcCoreStatusUi();
+      });
+    };
+
+    hookInstall('btn-pcc-pcsx2-install', 'pcsx2', 'PCSX2 (PS2)');
+    hookInstall('btn-pcc-xemu-install', 'xemu', 'Xemu (Xbox)');
+    hookBios('btn-pcc-pcsx2-bios', 'pcsx2', 'PS2');
+    hookBios('btn-pcc-xemu-bios', 'xemu', 'Xbox');
+    void this.refreshPcCoreStatusUi();
+  }
+
   private bindRemotePlay(): void {
     const dlg = document.getElementById('remote-play-modal') as HTMLDialogElement | null;
     const btnTop = document.getElementById('btn-remote-play-top');
@@ -10758,7 +10857,7 @@ class Mrtcade {
     let remoteLibGames: RemoteGameItem[] = [];
     let remoteLibFilter = 'all';
     let inputMode: 'mouse' | 'pad' = 'mouse';
-    let padPreset: 'xbox' | 'dualsense' | 'ds4' | 'kb3d' | 'kb2d' = 'xbox';
+    let padPreset: 'xbox' | 'dualsense' | 'ds4' | 'kb3d' | 'kb2d' | 'racing' = 'kb3d';
     let remoteHostHasVigem = false;
     let lastXboxSig = '';
     let padPollRaf: number | null = null;
@@ -10798,32 +10897,26 @@ class Mrtcade {
     const updatePadPresetLabel = () => {
       if (qmPadTypeSel) qmPadTypeSel.value = padPreset;
       if (!qmDriverNote) return;
-      if (padPreset === 'kb3d' || padPreset === 'kb2d') {
-        qmDriverNote.textContent = 'Using direct Windows Keyboard + Mouse injection (no driver needed).';
-        qmDriverNote.style.color = 'var(--phos)';
-      } else if (remoteHostHasVigem) {
-        const lbl = padPreset === 'dualsense' ? 'PS5 DualSense (DS4)' : padPreset === 'ds4' ? 'PS4 DualShock 4' : 'Xbox 360';
-        qmDriverNote.textContent = `Native ${lbl} virtual controller active via ViGEmBus.`;
-        qmDriverNote.style.color = 'var(--phos)';
-      } else {
-        qmDriverNote.innerHTML =
-          'PC does not have <b>ViGEmBus</b> yet — automatically using <b>KB+Mouse fallback</b> so buttons still work! Install <a href="https://github.com/nefarius/ViGEmBus/releases" target="_blank" rel="noopener">ViGEmBus</a> on PC for native Xbox / PlayStation icons.';
-        qmDriverNote.style.color = '#fbbf24';
-      }
+      const lblMap: Record<string, string> = {
+        kb3d: '3D Action / FPS (Sticks + Mouse)',
+        kb2d: '2D / Retro (D-Pad + Keys)',
+        racing: 'Racing (Triggers + Steer)',
+        xbox: 'Xbox 360',
+        dualsense: 'PS5 DualSense',
+        ds4: 'PS4 DualShock 4',
+      };
+      const label = lblMap[padPreset] || 'Controller';
+      qmDriverNote.textContent = remoteHostHasVigem && (padPreset === 'xbox' || padPreset === 'dualsense' || padPreset === 'ds4')
+        ? `${label} active — direct controller mode.`
+        : `${label} active — built-in zero-driver input (no installs needed).`;
+      qmDriverNote.style.color = 'var(--phos)';
     };
     updatePadPresetLabel();
 
     const refreshVigemStatusUi = async () => {
-      if (!vigemStatus || !this.station.isDesktopHostAvailable()) return;
-      const st = await getNativePadDriverStatus();
-      if (st.vigemInstalled) {
-        vigemStatus.textContent = 'Native Xbox 360 / DualShock 4 / DualSense Virtual Controller (ViGEmBus): Ready';
-        vigemStatus.style.color = 'var(--phos)';
-      } else {
-        vigemStatus.innerHTML =
-          'Native Xbox 360 Controller Mode needs open-source <b>ViGEmBus</b> driver (<a href="https://github.com/nefarius/ViGEmBus/releases" target="_blank" rel="noopener" style="color:var(--signal);">Download</a>). PC Keyboard+Mouse mode works without any driver.';
-        vigemStatus.style.color = 'var(--mute)';
-      }
+      if (!vigemStatus) return;
+      vigemStatus.textContent = '';
+      vigemStatus.style.display = 'none';
     };
 
     if (directP2PChk) {
@@ -10961,8 +11054,23 @@ class Mrtcade {
               padBadge.textContent = padPreset === 'dualsense' ? 'PS5 PAD' : padPreset === 'ds4' ? 'DS4 PAD' : 'XBOX PAD';
             }
           } else {
-            // Smart automatic fallback: if ViGEmBus isn't installed on PC, send KB+Mouse so controls ALWAYS work!
-            if (padPreset === 'kb3d' || (wantsVirtualPad && !remoteHostHasVigem)) {
+            // Zero-driver built-in Win32 input (works on every Windows PC with no 3rd-party installs)
+            if (padPreset === 'racing') {
+              const gas = (pad.buttons[7]?.value ?? (b(7) ? 1 : 0)) > 0.25 || up;
+              const brake = (pad.buttons[6]?.value ?? (b(6) ? 1 : 0)) > 0.25 || down;
+              setPadKey('KeyW', gas);
+              setPadKey('KeyS', brake);
+              setPadKey('KeyA', left);
+              setPadKey('KeyD', right);
+              setPadKey('Space', b(0));        // Handbrake
+              setPadKey('ShiftLeft', b(1));    // Nitro / Boost
+              setPadKey('KeyR', b(2));         // Reset / Horn
+              setPadKey('KeyC', b(3));         // Camera
+              setPadKey('KeyQ', b(4));         // Shift Down
+              setPadKey('KeyE', b(5));         // Shift Up
+              setPadKey('Tab', b(8));
+              setPadKey('Escape', b(9));
+            } else if (padPreset === 'kb3d' || (wantsVirtualPad && !remoteHostHasVigem)) {
               setPadKey('KeyW', up);
               setPadKey('KeyS', down);
               setPadKey('KeyA', left);
@@ -11008,15 +11116,7 @@ class Mrtcade {
 
             if (padBadge) {
               padBadge.classList.remove('hidden');
-              if (wantsVirtualPad && !remoteHostHasVigem) {
-                padBadge.textContent = padPreset === 'dualsense' ? 'PS5·KB' : padPreset === 'ds4' ? 'DS4·KB' : 'XBOX·KB';
-              } else {
-                const activeLbl = Array.from(heldPadKeys)
-                  .slice(0, 3)
-                  .map((k) => k.replace(/^Key|^Arrow/, ''))
-                  .join('+');
-                padBadge.textContent = activeLbl ? `PAD · ${activeLbl}` : 'PAD';
-              }
+              padBadge.textContent = 'PAD ACTIVE';
             }
           }
         } else if (padBadge) {
@@ -11042,7 +11142,7 @@ class Mrtcade {
     qmPadTypeSel?.addEventListener('change', () => {
       releaseAllPadInputs();
       const prevWasPad = padPreset === 'xbox' || padPreset === 'ds4' || padPreset === 'dualsense';
-      const next = (qmPadTypeSel.value as 'xbox' | 'dualsense' | 'ds4' | 'kb3d' | 'kb2d') || 'xbox';
+      const next = (qmPadTypeSel.value as 'xbox' | 'dualsense' | 'ds4' | 'kb3d' | 'kb2d' | 'racing') || 'kb3d';
       const nextIsPad = next === 'xbox' || next === 'ds4' || next === 'dualsense';
       if (prevWasPad && !nextIsPad && remoteHostHasVigem) {
         rpClient.sendInput({ kind: 'pad_unplug' });

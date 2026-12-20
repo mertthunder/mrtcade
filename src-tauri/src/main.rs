@@ -3864,6 +3864,324 @@ fn remote_inject_input(
     }
 }
 
+// ---- PC-Only Managed Cores: PCSX2 (PS2) & Xemu (Xbox) ----
+
+fn pc_cores_root_rs() -> PathBuf {
+    let base = std::env::var("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| std::env::temp_dir());
+    let dir = base.join("mrtcade").join("cores");
+    let _ = fs::create_dir_all(&dir);
+    dir
+}
+
+fn find_file_by_ext_rs(dir: &Path, exts: &[&str], name_contains: &[&str], depth: usize) -> String {
+    if depth > 3 || !dir.is_dir() { return String::new(); }
+    let Ok(entries) = fs::read_dir(dir) else { return String::new(); };
+    let mut subdirs = Vec::new();
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            subdirs.push(p);
+            continue;
+        }
+        let fname = p.file_name().and_then(|s| s.to_str()).unwrap_or("").to_lowercase();
+        let ext_ok = exts.is_empty() || exts.iter().any(|e| fname.ends_with(e));
+        let name_ok = name_contains.is_empty() || name_contains.iter().any(|k| fname.contains(k));
+        if ext_ok && name_ok {
+            return p.to_string_lossy().to_string();
+        }
+    }
+    for sub in subdirs {
+        let hit = find_file_by_ext_rs(&sub, exts, name_contains, depth + 1);
+        if !hit.is_empty() { return hit; }
+    }
+    String::new()
+}
+
+fn b64_encode_rs(input: &[u8]) -> String {
+    const LUT: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity((input.len() + 2) / 3 * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as usize;
+        let b1 = if chunk.len() > 1 { chunk[1] as usize } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as usize } else { 0 };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(LUT[(n >> 18) & 63] as char);
+        out.push(LUT[(n >> 12) & 63] as char);
+        out.push(if chunk.len() > 1 { LUT[(n >> 6) & 63] as char } else { '=' });
+        out.push(if chunk.len() > 2 { LUT[n & 63] as char } else { '=' });
+    }
+    out
+}
+
+fn b64_decode_rs(input: &str) -> Vec<u8> {
+    let val = |c: u8| -> Option<u32> {
+        match c {
+            b'A'..=b'Z' => Some((c - b'A') as u32),
+            b'a'..=b'z' => Some((c - b'a' + 26) as u32),
+            b'0'..=b'9' => Some((c - b'0' + 52) as u32),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    };
+    let mut out = Vec::with_capacity(input.len() * 3 / 4);
+    let mut buf: u32 = 0;
+    let mut bits: u32 = 0;
+    for b in input.bytes() {
+        if b == b'=' { break; }
+        if let Some(v) = val(b) {
+            buf = (buf << 6) | v;
+            bits += 6;
+            if bits >= 8 {
+                bits -= 8;
+                out.push(((buf >> bits) & 0xFF) as u8);
+            }
+        }
+    }
+    out
+}
+
+fn ensure_pcsx2_ini_rs(pcsx2_dir: &Path, bios_dir: &Path) {
+    let ini_dir = pcsx2_dir.join("inis");
+    let ss_dir = pcsx2_dir.join("sstates");
+    let _ = fs::create_dir_all(&ini_dir);
+    let _ = fs::create_dir_all(bios_dir);
+    let _ = fs::create_dir_all(&ss_dir);
+    let ini_path = ini_dir.join("PCSX2.ini");
+    if ini_path.exists() { return; }
+    let body = format!(
+        "[Folders]\nBios = {}\nSavestates = {}\n\n[EmuCore/GS]\nFrameLimitEnable = true\nVsyncEnable = 1\n\n[Pad1]\nType = DualShock2\nUp = Keyboard/Up\nDown = Keyboard/Down\nLeft = Keyboard/Left\nRight = Keyboard/Right\nCross = Keyboard/Z\nCircle = Keyboard/X\nSquare = Keyboard/A\nTriangle = Keyboard/S\nL1 = Keyboard/Q\nR1 = Keyboard/E\nL2 = Keyboard/1\nR2 = Keyboard/2\nSelect = Keyboard/Shift\nStart = Keyboard/Return\n\n[Pad2]\nType = DualShock2\nUp = Keyboard/I\nDown = Keyboard/K\nLeft = Keyboard/J\nRight = Keyboard/L\nCross = Keyboard/N\nCircle = Keyboard/M\nSquare = Keyboard/H\nTriangle = Keyboard/U\nL1 = Keyboard/Y\nR1 = Keyboard/O\nL2 = Keyboard/7\nR2 = Keyboard/8\nSelect = Keyboard/Backspace\nStart = Keyboard/Space\n",
+        bios_dir.to_string_lossy(),
+        ss_dir.to_string_lossy()
+    );
+    let _ = fs::write(ini_path, body);
+}
+
+fn ensure_xemu_toml_rs(xemu_dir: &Path, mcpx: &str, flash: &str) {
+    let _ = fs::create_dir_all(xemu_dir);
+    let eeprom = xemu_dir.join("eeprom.bin");
+    if !eeprom.exists() {
+        let _ = fs::write(&eeprom, vec![0u8; 256]);
+    }
+    let hdd = xemu_dir.join("xbox_hdd.qcow2");
+    let mut body = format!(
+        "[sys.files]\nbootrom_path = '{}'\nflashrom_path = '{}'\neeprom_path = '{}'\n",
+        mcpx.replace('\\', "/"),
+        flash.replace('\\', "/"),
+        eeprom.to_string_lossy().replace('\\', "/")
+    );
+    if hdd.exists() {
+        body.push_str(&format!("hdd_path = '{}'\n", hdd.to_string_lossy().replace('\\', "/")));
+    }
+    body.push_str("\n[display.quality]\nsurface_scale = 1\n\n[input.bindings]\nport1 = 'keyboard'\n");
+    let _ = fs::write(xemu_dir.join("xemu.toml"), body);
+}
+
+#[tauri::command]
+fn pc_cores_status() -> serde_json::Value {
+    let root = pc_cores_root_rs();
+    let pcsx2_dir = root.join("pcsx2");
+    let pcsx2_bios = pcsx2_dir.join("bios");
+    let xemu_dir = root.join("xemu");
+    let xemu_bios = xemu_dir.join("bios");
+    let _ = fs::create_dir_all(&pcsx2_bios);
+    let _ = fs::create_dir_all(&xemu_bios);
+
+    let pcsx2_exe = find_file_by_ext_rs(&pcsx2_dir, &["pcsx2-qt.exe", "pcsx2.exe"], &[], 0);
+    let pcsx2_bios_file = find_file_by_ext_rs(&pcsx2_bios, &[".bin", ".rom"], &[], 0);
+    let xemu_exe = find_file_by_ext_rs(&xemu_dir, &["xemu.exe"], &[], 0);
+    let xemu_mcpx = find_file_by_ext_rs(&xemu_bios, &[".bin"], &["mcpx"], 0);
+    let xemu_flash = find_file_by_ext_rs(&xemu_bios, &[".bin"], &["complex", "flash", "4627", "bios"], 0);
+    let xemu_hdd = xemu_dir.join("xbox_hdd.qcow2").exists();
+
+    serde_json::json!({
+        "ok": true,
+        "pcsx2Installed": !pcsx2_exe.is_empty(),
+        "pcsx2Exe": pcsx2_exe,
+        "pcsx2BiosReady": !pcsx2_bios_file.is_empty(),
+        "pcsx2BiosPath": pcsx2_bios_file,
+        "xemuInstalled": !xemu_exe.is_empty(),
+        "xemuExe": xemu_exe,
+        "xemuBiosReady": !xemu_mcpx.is_empty() && !xemu_flash.is_empty(),
+        "xemuMcpxPath": xemu_mcpx,
+        "xemuFlashPath": xemu_flash,
+        "xemuHddReady": xemu_hdd
+    })
+}
+
+#[tauri::command]
+fn pc_cores_install(core: String) -> serde_json::Value {
+    #[cfg(windows)]
+    {
+        let c = core.to_lowercase();
+        let root = pc_cores_root_rs();
+        let target_dir = if c == "xemu" { root.join("xemu") } else { root.join("pcsx2") };
+        let _ = fs::create_dir_all(&target_dir);
+        let repo = if c == "xemu" { "xemu-project/xemu" } else { "PCSX2/pcsx2" };
+        let asset_match = if c == "xemu" { "xemu-win-release.zip" } else { "windows-x64-Qt" };
+        let ps_cmd = format!(
+            "$ErrorActionPreference='Stop'; [Net.ServicePointManager]::SecurityProtocol='Tls12'; $rel = Invoke-RestMethod -Uri 'https://api.github.com/repos/{repo}/releases/latest' -Headers @{{'User-Agent'='mrtcade'}}; $a = $rel.assets | Where-Object {{ $_.name -like '*{asset_match}*.zip' -or $_.name -eq '{asset_match}' }} | Select-Object -First 1; if (-not $a) {{ $a = $rel.assets | Where-Object {{ $_.name -like '*win*.zip' }} | Select-Object -First 1 }}; if (-not $a) {{ throw 'No Windows portable zip found.' }}; $zip = Join-Path $env:TEMP 'mrtcade-core.zip'; Invoke-WebRequest -Uri $a.browser_download_url -OutFile $zip -UseBasicParsing; Expand-Archive -Path $zip -DestinationPath '{}' -Force; Remove-Item $zip -Force",
+            target_dir.to_string_lossy().replace('\'', "''")
+        );
+        let res = Command::new("powershell.exe")
+            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &ps_cmd])
+            .output();
+        let exe_names: &[&str] = if c == "xemu" { &["xemu.exe"] } else { &["pcsx2-qt.exe", "pcsx2.exe"] };
+        if c == "xemu" {
+            let bios_dir = target_dir.join("bios");
+            ensure_xemu_toml_rs(
+                &target_dir,
+                &find_file_by_ext_rs(&bios_dir, &[".bin"], &["mcpx"], 0),
+                &find_file_by_ext_rs(&bios_dir, &[".bin"], &["complex", "flash", "4627", "bios"], 0),
+            );
+        } else {
+            ensure_pcsx2_ini_rs(&target_dir, &target_dir.join("bios"));
+        }
+        let exe = find_file_by_ext_rs(&target_dir, exe_names, &[], 0);
+        if !exe.is_empty() {
+            return serde_json::json!({ "ok": true, "exe": exe });
+        }
+        let err = match res {
+            Ok(o) => String::from_utf8_lossy(&o.stderr).to_string(),
+            Err(e) => e.to_string(),
+        };
+        return serde_json::json!({ "ok": false, "error": err });
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = core;
+        serde_json::json!({ "ok": false, "error": "Windows PC build required." })
+    }
+}
+
+#[tauri::command]
+fn pc_cores_import_bios(core: String, path: String) -> serde_json::Value {
+    let src = PathBuf::from(&path);
+    if !src.is_file() {
+        return serde_json::json!({ "ok": false, "error": "BIOS file not found." });
+    }
+    let root = pc_cores_root_rs();
+    let dst_dir = if core.eq_ignore_ascii_case("xemu") {
+        root.join("xemu").join("bios")
+    } else {
+        root.join("pcsx2").join("bios")
+    };
+    let _ = fs::create_dir_all(&dst_dir);
+    let fname = src.file_name().unwrap_or_default();
+    let dst = dst_dir.join(fname);
+    match fs::copy(&src, &dst) {
+        Ok(_) => serde_json::json!({ "ok": true, "dest": dst.to_string_lossy().to_string() }),
+        Err(e) => serde_json::json!({ "ok": false, "error": e.to_string() }),
+    }
+}
+
+#[tauri::command]
+fn pc_cores_launch(core: String, rom_path: String, netplay_role: Option<String>) -> serde_json::Value {
+    let _ = netplay_role;
+    let c = core.to_lowercase();
+    let root = pc_cores_root_rs();
+    if c == "xemu" {
+        let dir = root.join("xemu");
+        let bios_dir = dir.join("bios");
+        let exe = find_file_by_ext_rs(&dir, &["xemu.exe"], &[], 0);
+        if exe.is_empty() {
+            return serde_json::json!({ "ok": false, "error": "Xemu is not installed yet." });
+        }
+        ensure_xemu_toml_rs(
+            &dir,
+            &find_file_by_ext_rs(&bios_dir, &[".bin"], &["mcpx"], 0),
+            &find_file_by_ext_rs(&bios_dir, &[".bin"], &["complex", "flash", "4627", "bios"], 0),
+        );
+        let mut cmd = Command::new(&exe);
+        cmd.arg("-full-screen").arg("-config_path").arg(dir.join("xemu.toml"));
+        if !rom_path.is_empty() { cmd.arg("-dvd_path").arg(&rom_path); }
+        if let Some(par) = Path::new(&exe).parent() { cmd.current_dir(par); }
+        match cmd.spawn() {
+            Ok(_) => serde_json::json!({ "ok": true }),
+            Err(e) => serde_json::json!({ "ok": false, "error": e.to_string() }),
+        }
+    } else {
+        let dir = root.join("pcsx2");
+        let bios_dir = dir.join("bios");
+        let exe = find_file_by_ext_rs(&dir, &["pcsx2-qt.exe", "pcsx2.exe"], &[], 0);
+        if exe.is_empty() {
+            return serde_json::json!({ "ok": false, "error": "PCSX2 is not installed yet." });
+        }
+        ensure_pcsx2_ini_rs(&dir, &bios_dir);
+        let mut cmd = Command::new(&exe);
+        cmd.args(["-fullscreen", "-batch"]);
+        if !rom_path.is_empty() { cmd.arg("--").arg(&rom_path); }
+        if let Some(par) = Path::new(&exe).parent() { cmd.current_dir(par); }
+        match cmd.spawn() {
+            Ok(_) => serde_json::json!({ "ok": true }),
+            Err(e) => serde_json::json!({ "ok": false, "error": e.to_string() }),
+        }
+    }
+}
+
+#[tauri::command]
+fn pc_cores_savestate(action: String, b64_data: Option<String>, file_name: Option<String>) -> serde_json::Value {
+    #[cfg(windows)]
+    {
+        let ss_dir = pc_cores_root_rs().join("pcsx2").join("sstates");
+        let _ = fs::create_dir_all(&ss_dir);
+        if action == "capture" {
+            unsafe {
+                send_hw_key_rs(0x70, true);
+                std::thread::sleep(std::time::Duration::from_millis(60));
+                send_hw_key_rs(0x70, false);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(650));
+            let mut newest: Option<(std::time::SystemTime, PathBuf)> = None;
+            if let Ok(entries) = fs::read_dir(&ss_dir) {
+                for e in entries.flatten() {
+                    let p = e.path();
+                    if p.extension().and_then(|s| s.to_str()).map(|s| s.eq_ignore_ascii_case("p2s")).unwrap_or(false) {
+                        if let Ok(mt) = e.metadata().and_then(|m| m.modified()) {
+                            if newest.as_ref().map(|(t, _)| mt > *t).unwrap_or(true) {
+                                newest = Some((mt, p));
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some((_, p)) = newest {
+                if let Ok(bytes) = fs::read(&p) {
+                    let fn_str = p.file_name().and_then(|s| s.to_str()).unwrap_or("netplay.p2s").to_string();
+                    return serde_json::json!({ "ok": true, "fileName": fn_str, "b64": b64_encode_rs(&bytes) });
+                }
+            }
+            return serde_json::json!({ "ok": false, "error": "No .p2s savestate found." });
+        }
+        if action == "apply" {
+            let b64 = b64_data.unwrap_or_default();
+            if b64.is_empty() {
+                return serde_json::json!({ "ok": false, "error": "Empty savestate." });
+            }
+            let raw_fn = file_name.unwrap_or_else(|| "netplay_resync.p2s".to_string());
+            let safe_fn = Path::new(&raw_fn).file_name().unwrap_or_default().to_owned();
+            let dst = ss_dir.join(safe_fn);
+            let bytes = b64_decode_rs(&b64);
+            if fs::write(&dst, bytes).is_ok() {
+                unsafe {
+                    send_hw_key_rs(0x72, true);
+                    std::thread::sleep(std::time::Duration::from_millis(60));
+                    send_hw_key_rs(0x72, false);
+                }
+                return serde_json::json!({ "ok": true });
+            }
+            return serde_json::json!({ "ok": false, "error": "Failed to write savestate." });
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (action, b64_data, file_name);
+    }
+    serde_json::json!({ "ok": false, "error": "Unsupported action." })
+}
+
 fn main() {
     let rpc_state = DiscordRpcState {
         pipe: Mutex::new(None),
@@ -3941,7 +4259,12 @@ fn main() {
             remote_inject_input,
             remote_capture_frame,
             remote_capture_audio,
-            remote_pad_status
+            remote_pad_status,
+            pc_cores_status,
+            pc_cores_install,
+            pc_cores_import_bios,
+            pc_cores_launch,
+            pc_cores_savestate
         ])
         .run(tauri::generate_context!())
         .expect("mrtcade Rust masaüstü uygulaması başlatılamadı");

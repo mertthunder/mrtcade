@@ -850,6 +850,11 @@ namespace MrtcadeHost
                                 WriteResponse(stream, "200 OK", "application/octet-stream", new byte[8]);
                             }
                         }
+                        else if (path.StartsWith("/api/pc-cores/"))
+                        {
+                            _closeRequested = false;
+                            HandlePcCoresApi(stream, path, method, reader, contentLength);
+                        }
                         else if (path == "/api/remote-pad-status")
                         {
                             _closeRequested = false;
@@ -3223,6 +3228,312 @@ namespace MrtcadeHost
             {
                 WriteResponse(stream, "500 Internal Server Error", "application/json; charset=utf-8",
                     Encoding.UTF8.GetBytes("{\"ok\":false,\"error\":\"" + JsonEsc(ex.Message ?? "station error") + "\"}"));
+            }
+        }
+
+        // ---- PC-Only Managed Cores: PCSX2 (PS2) & Xemu (Xbox) ----
+        private static string GetPcCoresRoot()
+        {
+            string d = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "mrtcade", "cores");
+            Directory.CreateDirectory(d);
+            return d;
+        }
+
+        private static string FindFileRecursive(string dir, string[] patterns, int depth)
+        {
+            if (depth > 3 || string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) return "";
+            try
+            {
+                for (int i = 0; i < patterns.Length; i++)
+                {
+                    string[] files = Directory.GetFiles(dir, patterns[i]);
+                    if (files.Length > 0) return files[0];
+                }
+                string[] subs = Directory.GetDirectories(dir);
+                for (int i = 0; i < subs.Length; i++)
+                {
+                    string hit = FindFileRecursive(subs[i], patterns, depth + 1);
+                    if (!string.IsNullOrEmpty(hit)) return hit;
+                }
+            }
+            catch { }
+            return "";
+        }
+
+        private static string GetJsonStringField(string body, string key)
+        {
+            Match m = Regex.Match(body ?? "", "\"" + Regex.Escape(key) + "\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"");
+            if (!m.Success) return "";
+            return m.Groups[1].Value.Replace("\\\\", "\\").Replace("\\\"", "\"").Replace("\\/", "/");
+        }
+
+        private static void EnsurePcsx2DeterministicIni(string pcsx2Dir, string biosDir)
+        {
+            try
+            {
+                string iniDir = Path.Combine(pcsx2Dir, "inis");
+                Directory.CreateDirectory(iniDir);
+                Directory.CreateDirectory(biosDir);
+                Directory.CreateDirectory(Path.Combine(pcsx2Dir, "sstates"));
+                string iniPath = Path.Combine(iniDir, "PCSX2.ini");
+                if (!File.Exists(iniPath))
+                {
+                    StringBuilder sb = new StringBuilder();
+                    sb.AppendLine("[Folders]");
+                    sb.AppendLine("Bios = " + biosDir);
+                    sb.AppendLine("Savestates = " + Path.Combine(pcsx2Dir, "sstates"));
+                    sb.AppendLine();
+                    sb.AppendLine("[EmuCore/GS]");
+                    sb.AppendLine("FrameLimitEnable = true");
+                    sb.AppendLine("VsyncEnable = 1");
+                    sb.AppendLine();
+                    sb.AppendLine("[Pad1]");
+                    sb.AppendLine("Type = DualShock2");
+                    sb.AppendLine("Up = Keyboard/Up");
+                    sb.AppendLine("Down = Keyboard/Down");
+                    sb.AppendLine("Left = Keyboard/Left");
+                    sb.AppendLine("Right = Keyboard/Right");
+                    sb.AppendLine("Cross = Keyboard/Z");
+                    sb.AppendLine("Circle = Keyboard/X");
+                    sb.AppendLine("Square = Keyboard/A");
+                    sb.AppendLine("Triangle = Keyboard/S");
+                    sb.AppendLine("L1 = Keyboard/Q");
+                    sb.AppendLine("R1 = Keyboard/E");
+                    sb.AppendLine("L2 = Keyboard/1");
+                    sb.AppendLine("R2 = Keyboard/2");
+                    sb.AppendLine("Select = Keyboard/Shift");
+                    sb.AppendLine("Start = Keyboard/Return");
+                    sb.AppendLine();
+                    sb.AppendLine("[Pad2]");
+                    sb.AppendLine("Type = DualShock2");
+                    sb.AppendLine("Up = Keyboard/I");
+                    sb.AppendLine("Down = Keyboard/K");
+                    sb.AppendLine("Left = Keyboard/J");
+                    sb.AppendLine("Right = Keyboard/L");
+                    sb.AppendLine("Cross = Keyboard/N");
+                    sb.AppendLine("Circle = Keyboard/M");
+                    sb.AppendLine("Square = Keyboard/H");
+                    sb.AppendLine("Triangle = Keyboard/U");
+                    sb.AppendLine("L1 = Keyboard/Y");
+                    sb.AppendLine("R1 = Keyboard/O");
+                    sb.AppendLine("L2 = Keyboard/7");
+                    sb.AppendLine("R2 = Keyboard/8");
+                    sb.AppendLine("Select = Keyboard/Backspace");
+                    sb.AppendLine("Start = Keyboard/Space");
+                    File.WriteAllText(iniPath, sb.ToString(), Encoding.UTF8);
+                }
+            }
+            catch { }
+        }
+
+        private static void EnsureXemuConfig(string xemuDir, string biosDir, string mcpxPath, string flashPath)
+        {
+            try
+            {
+                Directory.CreateDirectory(xemuDir);
+                Directory.CreateDirectory(biosDir);
+                string eepromPath = Path.Combine(xemuDir, "eeprom.bin");
+                if (!File.Exists(eepromPath)) File.WriteAllBytes(eepromPath, new byte[256]);
+                string hddPath = Path.Combine(xemuDir, "xbox_hdd.qcow2");
+                string tomlPath = Path.Combine(xemuDir, "xemu.toml");
+                StringBuilder sb = new StringBuilder();
+                sb.AppendLine("[sys.files]");
+                sb.AppendLine("bootrom_path = '" + mcpxPath.Replace("\\", "/") + "'");
+                sb.AppendLine("flashrom_path = '" + flashPath.Replace("\\", "/") + "'");
+                sb.AppendLine("eeprom_path = '" + eepromPath.Replace("\\", "/") + "'");
+                if (File.Exists(hddPath)) sb.AppendLine("hdd_path = '" + hddPath.Replace("\\", "/") + "'");
+                sb.AppendLine();
+                sb.AppendLine("[display.quality]");
+                sb.AppendLine("surface_scale = 1");
+                sb.AppendLine();
+                sb.AppendLine("[input.bindings]");
+                sb.AppendLine("port1 = 'keyboard'");
+                File.WriteAllText(tomlPath, sb.ToString(), Encoding.UTF8);
+            }
+            catch { }
+        }
+
+        private static void HandlePcCoresApi(NetworkStream stream, string path, string method, StreamReader reader, int contentLength)
+        {
+            try
+            {
+                string root = GetPcCoresRoot();
+                string pcsx2Dir = Path.Combine(root, "pcsx2");
+                string pcsx2Bios = Path.Combine(pcsx2Dir, "bios");
+                string xemuDir = Path.Combine(root, "xemu");
+                string xemuBios = Path.Combine(xemuDir, "bios");
+                Directory.CreateDirectory(pcsx2Dir);
+                Directory.CreateDirectory(pcsx2Bios);
+                Directory.CreateDirectory(xemuDir);
+                Directory.CreateDirectory(xemuBios);
+
+                string body = "";
+                if (method == "POST" && contentLength > 0 && contentLength <= 64 * 1024 * 1024)
+                {
+                    char[] buf = new char[contentLength];
+                    int got = 0;
+                    while (got < contentLength)
+                    {
+                        int n = reader.Read(buf, got, contentLength - got);
+                        if (n <= 0) break;
+                        got += n;
+                    }
+                    body = new string(buf, 0, got);
+                }
+
+                string pcsx2Exe = FindFileRecursive(pcsx2Dir, new string[] { "pcsx2-qt.exe", "pcsx2.exe" }, 0);
+                string pcsx2BiosFile = FindFileRecursive(pcsx2Bios, new string[] { "scph*.bin", "*.bin", "*.rom" }, 0);
+                string xemuExe = FindFileRecursive(xemuDir, new string[] { "xemu.exe" }, 0);
+                string xemuMcpx = FindFileRecursive(xemuBios, new string[] { "*mcpx*.bin" }, 0);
+                string xemuFlash = FindFileRecursive(xemuBios, new string[] { "*complex*.bin", "*flash*.bin", "*4627*.bin", "*bios*.bin" }, 0);
+                string xemuHdd = Path.Combine(xemuDir, "xbox_hdd.qcow2");
+
+                if (path == "/api/pc-cores/status")
+                {
+                    string json =
+                        "{\"ok\":true" +
+                        ",\"pcsx2Installed\":" + (!string.IsNullOrEmpty(pcsx2Exe) ? "true" : "false") +
+                        ",\"pcsx2Exe\":\"" + JsonEsc(pcsx2Exe) + "\"" +
+                        ",\"pcsx2BiosReady\":" + (!string.IsNullOrEmpty(pcsx2BiosFile) ? "true" : "false") +
+                        ",\"pcsx2BiosPath\":\"" + JsonEsc(pcsx2BiosFile) + "\"" +
+                        ",\"xemuInstalled\":" + (!string.IsNullOrEmpty(xemuExe) ? "true" : "false") +
+                        ",\"xemuExe\":\"" + JsonEsc(xemuExe) + "\"" +
+                        ",\"xemuBiosReady\":" + (!string.IsNullOrEmpty(xemuMcpx) && !string.IsNullOrEmpty(xemuFlash) ? "true" : "false") +
+                        ",\"xemuMcpxPath\":\"" + JsonEsc(xemuMcpx) + "\"" +
+                        ",\"xemuFlashPath\":\"" + JsonEsc(xemuFlash) + "\"" +
+                        ",\"xemuHddReady\":" + (File.Exists(xemuHdd) ? "true" : "false") + "}";
+                    WriteResponse(stream, "200 OK", "application/json; charset=utf-8", Encoding.UTF8.GetBytes(json));
+                    return;
+                }
+
+                if (path == "/api/pc-cores/install" && method == "POST")
+                {
+                    string core = GetJsonStringField(body, "core").ToLowerInvariant();
+                    string targetDir = core == "xemu" ? xemuDir : pcsx2Dir;
+                    string repo = core == "xemu" ? "xemu-project/xemu" : "PCSX2/pcsx2";
+                    string assetMatch = core == "xemu" ? "xemu-win-release.zip" : "windows-x64-Qt";
+                    string psCmd =
+                        "$ErrorActionPreference='Stop'; [Net.ServicePointManager]::SecurityProtocol='Tls12'; " +
+                        "$rel = Invoke-RestMethod -Uri 'https://api.github.com/repos/" + repo + "/releases/latest' -Headers @{'User-Agent'='mrtcade'}; " +
+                        "$a = $rel.assets | Where-Object { $_.name -like '*" + assetMatch + "*.zip' -or $_.name -eq '" + assetMatch + "' } | Select-Object -First 1; " +
+                        "if (-not $a) { $a = $rel.assets | Where-Object { $_.name -like '*win*.zip' } | Select-Object -First 1 }; " +
+                        "if (-not $a) { throw 'No Windows portable zip found in latest release.' }; " +
+                        "$zip = Join-Path $env:TEMP 'mrtcade-core.zip'; " +
+                        "Invoke-WebRequest -Uri $a.browser_download_url -OutFile $zip -UseBasicParsing; " +
+                        "Expand-Archive -Path $zip -DestinationPath '" + targetDir.Replace("'", "''") + "' -Force; " +
+                        "Remove-Item $zip -Force";
+                    ProcessStartInfo psi = new ProcessStartInfo("powershell.exe", "-NoProfile -ExecutionPolicy Bypass -Command \"" + psCmd.Replace("\"", "\\\"") + "\"")
+                    {
+                        UseShellExecute = false,
+                        CreateNoWindow = true,
+                        RedirectStandardError = true
+                    };
+                    Process p = Process.Start(psi);
+                    p.WaitForExit(180000);
+                    string err = p.StandardError.ReadToEnd();
+                    if (core == "xemu") EnsureXemuConfig(xemuDir, xemuBios, xemuMcpx, xemuFlash);
+                    else EnsurePcsx2DeterministicIni(pcsx2Dir, pcsx2Bios);
+                    string foundExe = FindFileRecursive(targetDir, core == "xemu" ? new string[] { "xemu.exe" } : new string[] { "pcsx2-qt.exe", "pcsx2.exe" }, 0);
+                    string json = !string.IsNullOrEmpty(foundExe)
+                        ? "{\"ok\":true,\"exe\":\"" + JsonEsc(foundExe) + "\"}"
+                        : "{\"ok\":false,\"error\":\"" + JsonEsc(string.IsNullOrEmpty(err) ? "Install failed." : err) + "\"}";
+                    WriteResponse(stream, "200 OK", "application/json; charset=utf-8", Encoding.UTF8.GetBytes(json));
+                    return;
+                }
+
+                if (path == "/api/pc-cores/import-bios" && method == "POST")
+                {
+                    string core = GetJsonStringField(body, "core").ToLowerInvariant();
+                    string src = GetJsonStringField(body, "path");
+                    if (string.IsNullOrEmpty(src) || !File.Exists(src))
+                    {
+                        WriteResponse(stream, "400 Bad Request", "application/json", Encoding.UTF8.GetBytes("{\"ok\":false,\"error\":\"BIOS file not found.\"}"));
+                        return;
+                    }
+                    string dstDir = core == "xemu" ? xemuBios : pcsx2Bios;
+                    string dst = Path.Combine(dstDir, Path.GetFileName(src));
+                    File.Copy(src, dst, true);
+                    WriteResponse(stream, "200 OK", "application/json; charset=utf-8", Encoding.UTF8.GetBytes("{\"ok\":true,\"dest\":\"" + JsonEsc(dst) + "\"}"));
+                    return;
+                }
+
+                if (path == "/api/pc-cores/launch" && method == "POST")
+                {
+                    string core = GetJsonStringField(body, "core").ToLowerInvariant();
+                    string romPath = GetJsonStringField(body, "romPath");
+                    string exe = core == "xemu" ? xemuExe : pcsx2Exe;
+                    if (string.IsNullOrEmpty(exe) || !File.Exists(exe))
+                    {
+                        WriteResponse(stream, "404 Not Found", "application/json", Encoding.UTF8.GetBytes("{\"ok\":false,\"error\":\"Core not installed yet. Click Install in Settings.\"}"));
+                        return;
+                    }
+                    if (core == "xemu")
+                    {
+                        EnsureXemuConfig(xemuDir, xemuBios, xemuMcpx, xemuFlash);
+                        string args = "-full-screen -config_path \"" + Path.Combine(xemuDir, "xemu.toml") + "\"" + (string.IsNullOrEmpty(romPath) ? "" : " -dvd_path \"" + romPath + "\"");
+                        Process.Start(new ProcessStartInfo(exe, args) { WorkingDirectory = Path.GetDirectoryName(exe), UseShellExecute = false });
+                    }
+                    else
+                    {
+                        EnsurePcsx2DeterministicIni(pcsx2Dir, pcsx2Bios);
+                        string args = "-fullscreen -batch" + (string.IsNullOrEmpty(romPath) ? "" : " -- \"" + romPath + "\"");
+                        Process.Start(new ProcessStartInfo(exe, args) { WorkingDirectory = Path.GetDirectoryName(exe), UseShellExecute = false });
+                    }
+                    WriteResponse(stream, "200 OK", "application/json; charset=utf-8", Encoding.UTF8.GetBytes("{\"ok\":true}"));
+                    return;
+                }
+
+                if (path == "/api/pc-cores/savestate" && method == "POST")
+                {
+                    string action = GetJsonStringField(body, "action").ToLowerInvariant();
+                    string ssDir = Path.Combine(pcsx2Dir, "sstates");
+                    Directory.CreateDirectory(ssDir);
+                    if (action == "capture")
+                    {
+                        // Trigger PCSX2 Quick Save (F1)
+                        SendHardwareKey(0x70, true); Thread.Sleep(60); SendHardwareKey(0x70, false);
+                        Thread.Sleep(650);
+                        string[] files = Directory.GetFiles(ssDir, "*.p2s");
+                        if (files.Length == 0)
+                        {
+                            WriteResponse(stream, "200 OK", "application/json", Encoding.UTF8.GetBytes("{\"ok\":false,\"error\":\"No .p2s savestate found.\"}"));
+                            return;
+                        }
+                        string newest = files[0];
+                        DateTime newestDt = File.GetLastWriteTimeUtc(newest);
+                        for (int i = 1; i < files.Length; i++)
+                        {
+                            DateTime dt = File.GetLastWriteTimeUtc(files[i]);
+                            if (dt > newestDt) { newest = files[i]; newestDt = dt; }
+                        }
+                        string b64 = Convert.ToBase64String(File.ReadAllBytes(newest));
+                        WriteResponse(stream, "200 OK", "application/json; charset=utf-8", Encoding.UTF8.GetBytes("{\"ok\":true,\"fileName\":\"" + JsonEsc(Path.GetFileName(newest)) + "\",\"b64\":\"" + b64 + "\"}"));
+                        return;
+                    }
+                    if (action == "apply")
+                    {
+                        string b64 = GetJsonStringField(body, "b64Data");
+                        string fn = GetJsonStringField(body, "fileName");
+                        if (string.IsNullOrEmpty(fn)) fn = "netplay_resync.p2s";
+                        if (string.IsNullOrEmpty(b64))
+                        {
+                            WriteResponse(stream, "400 Bad Request", "application/json", Encoding.UTF8.GetBytes("{\"ok\":false,\"error\":\"Empty savestate.\"}"));
+                            return;
+                        }
+                        File.WriteAllBytes(Path.Combine(ssDir, Path.GetFileName(fn)), Convert.FromBase64String(b64));
+                        // Trigger PCSX2 Quick Load (F3)
+                        SendHardwareKey(0x72, true); Thread.Sleep(60); SendHardwareKey(0x72, false);
+                        WriteResponse(stream, "200 OK", "application/json; charset=utf-8", Encoding.UTF8.GetBytes("{\"ok\":true}"));
+                        return;
+                    }
+                }
+
+                WriteResponse(stream, "404 Not Found", "application/json", Encoding.UTF8.GetBytes("{\"ok\":false,\"error\":\"unknown pc-cores endpoint\"}"));
+            }
+            catch (Exception ex)
+            {
+                WriteResponse(stream, "500 Internal Server Error", "application/json; charset=utf-8",
+                    Encoding.UTF8.GetBytes("{\"ok\":false,\"error\":\"" + JsonEsc(ex.Message ?? "pc-cores error") + "\"}"));
             }
         }
 

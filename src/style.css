@@ -10024,6 +10024,21 @@ body.is-mobile dialog.rp-modal {
   border-color: rgba(255, 170, 50, 0.5);
   color: #ffbe5c;
 }
+body.is-apk .pc-only-card,
+body.is-mobile .pc-only-card {
+  display: none !important;
+}
+.pc-core-box {
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line-2);
+  background: rgba(255, 255, 255, 0.03);
+}
+.pc-core-box strong {
+  display: block;
+  font: 700 13px var(--sans);
+  color: var(--paper);
+}
 .rp-kbd-trap {
   position: fixed;
   opacity: 0;

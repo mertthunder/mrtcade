@@ -1,4 +1,4 @@
-export type ConsoleType = 'nes' | 'snes' | 'gba' | 'sega' | 'ps1' | 'flash' | 'web';
+export type ConsoleType = 'nes' | 'snes' | 'gba' | 'sega' | 'ps1' | 'ps2' | 'xbox' | 'flash' | 'web';
 export type NetcodeMode = 'rollback' | 'lockstep';
 export type PlayerRole = 'host' | 'guest';
 export type MouseAuthority = 'host' | 'guest';

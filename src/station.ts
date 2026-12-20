@@ -264,6 +264,17 @@ export const STATION_SYSTEMS: StationSystemDef[] = [
     libretroRepo: '',
   },
   {
+    id: 'xbox',
+    name: 'Xbox',
+    shortTag: 'XBOX',
+    kind: 'external',
+    defaultEmulator: 'Xemu',
+    defaultArgs: '-full-screen -dvd_path "{rom}"',
+    extensions: '.xiso,.iso',
+    accent: '#22c55e',
+    libretroRepo: 'Microsoft_-_Xbox',
+  },
+  {
     id: 'x360',
     name: 'Xbox 360',
     shortTag: 'X360',
@@ -1011,5 +1022,151 @@ export class StationManager {
     try {
       await fetch('/api/station/kill', { method: 'POST' });
     } catch {}
+  }
+
+  // ---- PC-Only Managed Cores: PCSX2 (PS2) & Xemu (Xbox) ----
+
+  public async getPcCoreStatus(): Promise<{
+    supported: boolean;
+    pcsx2Installed: boolean;
+    pcsx2Exe: string;
+    pcsx2BiosReady: boolean;
+    pcsx2BiosPath: string;
+    xemuInstalled: boolean;
+    xemuExe: string;
+    xemuBiosReady: boolean;
+    xemuMcpxPath: string;
+    xemuFlashPath: string;
+    xemuHddReady: boolean;
+  }> {
+    const empty = {
+      supported: false,
+      pcsx2Installed: false,
+      pcsx2Exe: '',
+      pcsx2BiosReady: false,
+      pcsx2BiosPath: '',
+      xemuInstalled: false,
+      xemuExe: '',
+      xemuBiosReady: false,
+      xemuMcpxPath: '',
+      xemuFlashPath: '',
+      xemuHddReady: false,
+    };
+    const tauri = getTauriInvoke();
+    if (tauri) {
+      try {
+        const res = await tauri('pc_cores_status');
+        return { ...empty, ...res, supported: true };
+      } catch {
+        return empty;
+      }
+    }
+    if (!this.isExeHost()) return empty;
+    try {
+      const r = await fetch('/api/pc-cores/status', { cache: 'no-store' });
+      if (!r.ok) return empty;
+      const d = await r.json();
+      return { ...empty, ...d, supported: true };
+    } catch {
+      return empty;
+    }
+  }
+
+  public async installPcCore(core: 'pcsx2' | 'xemu'): Promise<{ ok: boolean; exe?: string; error?: string }> {
+    const tauri = getTauriInvoke();
+    if (tauri) {
+      try {
+        return await tauri('pc_cores_install', { core });
+      } catch (e: any) {
+        return { ok: false, error: String(e?.message || e) };
+      }
+    }
+    if (!this.isExeHost()) return { ok: false, error: 'PC desktop build required.' };
+    try {
+      const r = await fetch('/api/pc-cores/install', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ core }),
+      });
+      return await r.json();
+    } catch (e: any) {
+      return { ok: false, error: String(e?.message || e) };
+    }
+  }
+
+  public async importPcCoreBios(
+    core: 'pcsx2' | 'xemu',
+    filePath: string
+  ): Promise<{ ok: boolean; dest?: string; error?: string }> {
+    const tauri = getTauriInvoke();
+    if (tauri) {
+      try {
+        return await tauri('pc_cores_import_bios', { core, path: filePath });
+      } catch (e: any) {
+        return { ok: false, error: String(e?.message || e) };
+      }
+    }
+    if (!this.isExeHost()) return { ok: false, error: 'PC desktop build required.' };
+    try {
+      const r = await fetch('/api/pc-cores/import-bios', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ core, path: filePath }),
+      });
+      return await r.json();
+    } catch (e: any) {
+      return { ok: false, error: String(e?.message || e) };
+    }
+  }
+
+  public async launchPcCoreNetplay(
+    core: 'pcsx2' | 'xemu',
+    romPath: string,
+    role: 'host' | 'guest' | 'solo' = 'solo'
+  ): Promise<{ ok: boolean; error?: string }> {
+    const tauri = getTauriInvoke();
+    if (tauri) {
+      try {
+        return await tauri('pc_cores_launch', { core, romPath, netplayRole: role });
+      } catch (e: any) {
+        return { ok: false, error: String(e?.message || e) };
+      }
+    }
+    if (!this.isExeHost()) return { ok: false, error: 'PC desktop build required.' };
+    try {
+      const r = await fetch('/api/pc-cores/launch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ core, romPath, netplayRole: role }),
+      });
+      return await r.json();
+    } catch (e: any) {
+      return { ok: false, error: String(e?.message || e) };
+    }
+  }
+
+  public async pcCoreSaveState(
+    action: 'capture' | 'apply',
+    b64Data = ''
+  ): Promise<{ ok: boolean; b64?: string; fileName?: string; error?: string }> {
+    const tauri = getTauriInvoke();
+    if (tauri) {
+      try {
+        return await tauri('pc_cores_savestate', { action, b64Data });
+      } catch (e: any) {
+        return { ok: false, error: String(e?.message || e) };
+      }
+    }
+    if (!this.isExeHost()) return { ok: false, error: 'PC desktop build required.' };
+    try {
+      const r = await fetch('/api/pc-cores/savestate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action, b64Data }),
+      });
+      return await r.json();
+    } catch (e: any) {
+      return { ok: false, error: String(e?.message || e) };
+    }
   }
 }
