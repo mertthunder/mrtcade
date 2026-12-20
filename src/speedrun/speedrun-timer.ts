@@ -85,11 +85,16 @@ export function readLiveGameScore(core: EmulatorCore | null, romName: string, co
   if (consoleType !== 'nes') return null;
   const low = String(romName || '').toLowerCase();
   if (low.includes('contra')) {
+    const demoMode = core.readRamByte(0x001c);
+    const gameRoutine = core.readRamByte(0x0018);
+    // Ignore title screen, attract demo mode, and uninitialized power-on RAM
+    if (demoMode !== 0 || gameRoutine === null || gameRoutine < 2 || gameRoutine > 8) return null;
     const lo = core.readRamByte(0x07e2);
     const hi = core.readRamByte(0x07e3);
     if (lo === null || hi === null) return null;
+    if (lo === 0xff && hi === 0xff) return null;
     const score = ((hi << 8) | lo) * 100;
-    return score > 0 && score < 10_000_000 ? score : null;
+    return score > 0 && score < 5_000_000 ? score : null;
   }
   if (low.includes('super mario') || low.includes('smb')) {
     let score = 0;
@@ -99,16 +104,18 @@ export function readLiveGameScore(core: EmulatorCore | null, romName: string, co
       score = score * 10 + d;
     }
     score *= 10;
-    return score > 0 ? score : null;
+    return score > 0 && score < 9_999_990 ? score : null;
   }
   if (low.includes('tetris')) {
     const b0 = core.readRamByte(0x0053);
     const b1 = core.readRamByte(0x0054);
     const b2 = core.readRamByte(0x0055);
     if (b0 === null || b1 === null || b2 === null) return null;
+    const isBcd = (x: number) => ((x >> 4) & 0x0f) <= 9 && (x & 0x0f) <= 9;
+    if (!isBcd(b0) || !isBcd(b1) || !isBcd(b2)) return null;
     const bcd = (x: number) => ((x >> 4) & 0x0f) * 10 + (x & 0x0f);
     const score = bcd(b2) * 10000 + bcd(b1) * 100 + bcd(b0);
-    return score > 0 ? score : null;
+    return score > 0 && score < 999_999 ? score : null;
   }
   return null;
 }

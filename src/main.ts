@@ -1575,7 +1575,7 @@ class Mrtcade {
       if (this.settings.speedrunTimer && this.core) {
         this.speedrun.onFrame(this.core, Boolean(this.engine?.isPaused()));
       }
-      if (frame % 60 === 0 && this.core && this.currentRom) {
+      if (frame >= 180 && frame % 60 === 0 && this.core && this.currentRom) {
         const liveScore = readLiveGameScore(this.core, this.currentRom.name, this.currentRom.consoleType);
         if (liveScore && liveScore > 0) {
           this.recordLocalHighScore(this.currentRom.name.replace(/\.[^.]+$/, ''), this.currentRom.consoleType, liveScore);
@@ -8574,7 +8574,13 @@ class Mrtcade {
     try {
       const raw = localStorage.getItem('mrtcade.highscores.v1');
       const arr = raw ? JSON.parse(raw) : [];
-      return Array.isArray(arr) ? arr : [];
+      if (!Array.isArray(arr)) return [];
+      // Purge bogus uninitialized-RAM scores (e.g. 0xFFFF * 100 = 6,553,500 on Contra)
+      const cleaned = arr.filter((x) => !(String(x?.game || '').toLowerCase().includes('contra') && Number(x?.score) >= 5_000_000));
+      if (cleaned.length !== arr.length) {
+        localStorage.setItem('mrtcade.highscores.v1', JSON.stringify(cleaned));
+      }
+      return cleaned;
     } catch {
       return [];
     }
