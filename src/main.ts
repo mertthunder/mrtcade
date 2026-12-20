@@ -72,6 +72,8 @@ import {
 import { createNanoidRoomCode, LobbyRoomItem, NanoidRoomSignaler } from './network/room-signaling';
 import { detectPlatform, getClientId, startPresence } from './network/presence';
 import { formatRunTime, SpeedrunTimer } from './speedrun/speedrun-timer';
+import { TournamentClient } from './tournaments/tournament-wall';
+import { RetroAchievementsClient, type RaGameProgress } from './retroachievements/ra-client';
 import { canNativeCapture, codeToWinVk, getNativePadDriverStatus, SoloRemotePlayClient, SoloRemotePlayHost } from './network/solo-remote-play';
 import { FlashTouchControls, type FlashPresetId } from './ui/flash-touch-controls';
 import { ControllerVisualizer } from './ui/controller-visualizer';
@@ -350,6 +352,8 @@ class Mrtcade {
   private updateDismissed = false;
   private speedrun = new SpeedrunTimer();
   private speedrunHudTimer: number | null = null;
+  private tournaments = new TournamentClient('https://mrtcade.online', () => this.account.getToken());
+  private raClient = new RetroAchievementsClient('https://mrtcade.online');
   private flashTouch = new FlashTouchControls({
     onKey: (code, pressed, key, keyCode) => {
       if (this.core instanceof WebGameCore) {
@@ -444,6 +448,8 @@ class Mrtcade {
       void this.bigPicture.enter();
     }
     this.bindSpeedrunHud();
+    this.bindTournamentsUi();
+    this.bindRetroAchievementsUi();
     this.bindRemotePlay();
     this.bindPcCoresUi();
     this.bindAndroidErgonomics();
@@ -1568,6 +1574,18 @@ class Mrtcade {
     this.speedrun.attachGame(rom.hash, rom.name, rom.consoleType, this.core.targetFps ?? 60);
     if (this.settings.speedrunTimer) {
       this.startSpeedrunHudLoop();
+    }
+    if (this.settings.raEnabled && this.settings.raUsername && this.settings.raApiKey && rom.consoleType !== 'flash') {
+      this.raClient.setBaseUrl(this.resolveEffectiveServerUrl() || 'https://mrtcade.online');
+      void this.raClient.loadGameForRom(rom.data, rom.consoleType, this.settings.raUsername, this.settings.raApiKey).then((g) => {
+        if (g) {
+          this.setStatus(
+            `RetroAchievements: ${g.title} · ${g.numAwardedToUser}/${g.numAchievements} unlocked (${g.earnedPoints}/${g.totalPoints} pts)`,
+            'ok'
+          );
+          this.renderRaModal(g);
+        }
+      });
     }
     const isMobOrApk = document.body.classList.contains('is-mobile') || document.body.classList.contains('is-apk');
     if (isMobOrApk && (rom.consoleType === 'flash' || rom.consoleType === 'web')) {
@@ -8275,7 +8293,224 @@ class Mrtcade {
   // Steam-Style Big Picture Mode (TV / Gamepad Fullscreen)
   // =====================================================================
 
+  private bindTournamentsUi(): void {
+    const modal = document.getElementById('tournaments-modal');
+    const listEl = document.getElementById('tourn-list');
+    const msgEl = document.getElementById('tourn-msg');
+    const setMsg = (t: string, color = 'var(--mute)') => {
+      if (!msgEl) return;
+      msgEl.textContent = t;
+      msgEl.style.color = color;
+    };
+
+    const refresh = async () => {
+      if (!listEl) return;
+      this.tournaments.setBaseUrl(this.resolveEffectiveServerUrl() || 'https://mrtcade.online');
+      listEl.innerHTML = '<div class="hint">Loading tournaments…</div>';
+      try {
+        const items = await this.tournaments.list();
+        if (!items.length) {
+          listEl.innerHTML = '<div class="hint">No active tournaments yet. Create one above (up to 16 teams / 32 players)!</div>';
+          return;
+        }
+        listEl.innerHTML = '';
+        for (const t of items) {
+          const card = document.createElement('div');
+          card.className = 'ps-section-card';
+          card.style.padding = '12px';
+          const cap = `${t.teams.length}/${t.maxTeams} teams (${t.playersPerTeam === 2 ? '2v2' : '1v1'})`;
+          card.innerHTML = `
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+              <div>
+                <strong style="font-size:14px;">${t.name}</strong>
+                <span class="hint" style="margin-left:8px;">${t.game} · ${String(t.consoleType).toUpperCase()} · ${cap} · ${t.status.toUpperCase()}</span>
+              </div>
+              <div style="display:flex;gap:6px;">
+                ${t.status === 'open' ? `<button class="btn btn-sm btn-accent" data-tjoin="${t.id}" type="button">Join Team</button>` : ''}
+                ${t.status === 'open' && t.teams.length >= 2 ? `<button class="btn btn-sm" data-tstart="${t.id}" type="button">Start Bracket</button>` : ''}
+              </div>
+            </div>
+            <div style="margin-top:8px;display:flex;flex-wrap:wrap;gap:6px;">
+              ${t.matches
+                .filter((m) => m.roomCode)
+                .map((m) => `<button class="btn btn-sm btn-ghost" data-twatch="${m.roomCode}" type="button">Watch R${m.round} M${m.slot + 1} (${m.roomCode})</button>`)
+                .join('')}
+            </div>
+          `;
+          listEl.appendChild(card);
+        }
+        listEl.querySelectorAll<HTMLButtonElement>('[data-tjoin]').forEach((b) => {
+          b.addEventListener('click', async () => {
+            const id = b.dataset.tjoin!;
+            try {
+              await this.tournaments.join(id, this.settings.nick || 'Team');
+              setMsg('Joined tournament!', 'var(--phos)');
+              void refresh();
+            } catch (e: any) {
+              setMsg(String(e?.message || e), 'var(--hot)');
+            }
+          });
+        });
+        listEl.querySelectorAll<HTMLButtonElement>('[data-tstart]').forEach((b) => {
+          b.addEventListener('click', async () => {
+            const id = b.dataset.tstart!;
+            try {
+              await this.tournaments.start(id);
+              setMsg('Bracket started!', 'var(--phos)');
+              void refresh();
+            } catch (e: any) {
+              setMsg(String(e?.message || e), 'var(--hot)');
+            }
+          });
+        });
+        listEl.querySelectorAll<HTMLButtonElement>('[data-twatch]').forEach((b) => {
+          b.addEventListener('click', () => {
+            const code = b.dataset.twatch!;
+            modal?.classList.add('hidden');
+            void this.startSpectating(code, '');
+          });
+        });
+      } catch (e: any) {
+        listEl.innerHTML = `<div class="hint" style="color:var(--hot);">Failed to load tournaments: ${String(e?.message || e)}</div>`;
+      }
+    };
+
+    const open = () => {
+      modal?.classList.remove('hidden');
+      void refresh();
+    };
+    const close = () => modal?.classList.add('hidden');
+
+    document.getElementById('btn-tournaments-top')?.addEventListener('click', open);
+    document.getElementById('btn-hub-tournaments')?.addEventListener('click', open);
+    document.getElementById('btn-tourn-close')?.addEventListener('click', close);
+    document.getElementById('tourn-backdrop')?.addEventListener('click', close);
+    document.getElementById('btn-tourn-refresh')?.addEventListener('click', () => void refresh());
+    document.getElementById('btn-tourn-create')?.addEventListener('click', async () => {
+      const name = ($<HTMLInputElement>('tourn-name')?.value || '').trim();
+      const game = ($<HTMLInputElement>('tourn-game')?.value || '').trim() || this.currentRom?.name || 'Retro Cup';
+      const consoleType = ($<HTMLSelectElement>('tourn-console')?.value || 'nes');
+      const maxTeams = Number($<HTMLSelectElement>('tourn-max-teams')?.value || 8);
+      const playersPerTeam = Number($<HTMLSelectElement>('tourn-team-size')?.value || 2) as 1 | 2;
+      if (!name) {
+        setMsg('Enter a tournament name.', '#fbbf24');
+        return;
+      }
+      this.tournaments.setBaseUrl(this.resolveEffectiveServerUrl() || 'https://mrtcade.online');
+      try {
+        await this.tournaments.create({ name, game, consoleType, maxTeams, playersPerTeam });
+        setMsg(`Created "${name}" (${maxTeams} teams · max ${maxTeams * playersPerTeam} players)!`, 'var(--phos)');
+        $<HTMLInputElement>('tourn-name').value = '';
+        void refresh();
+      } catch (e: any) {
+        setMsg(String(e?.message || e), 'var(--hot)');
+      }
+    });
+  }
+
+  private renderRaModal(g: RaGameProgress | null): void {
+    const body = document.getElementById('ra-modal-body');
+    if (!body) return;
+    if (!g) {
+      body.innerHTML = `<p class="hint">No RetroAchievements data loaded for this game yet. Configure your RetroAchievements username &amp; Web API Key in Settings → Station, then load a supported ROM (NES, SNES, GBA, Mega Drive, PS1).</p>`;
+      return;
+    }
+    const pct = g.numAchievements > 0 ? Math.round((g.numAwardedToUser / g.numAchievements) * 100) : 0;
+    const rows = g.achievements
+      .map(
+        (a) => `
+        <div style="display:flex;align-items:center;gap:10px;padding:8px;border:1px solid var(--line);border-radius:8px;opacity:${a.unlocked ? '1' : '0.62'};">
+          <img src="${a.badgeUrl}" alt="" style="width:42px;height:42px;border-radius:6px;flex-shrink:0;" />
+          <div style="min-width:0;flex:1;">
+            <div style="font-weight:700;font-size:13px;">${a.title} <span class="hint">(${a.points} pts)</span></div>
+            <div class="hint" style="font-size:12px;">${a.description}</div>
+          </div>
+          <span style="font-size:11px;font-weight:700;color:${a.unlocked ? 'var(--phos)' : 'var(--mute)'};">${a.unlockedHardcore ? 'HARDCORE' : a.unlocked ? 'UNLOCKED' : 'LOCKED'}</span>
+        </div>`
+      )
+      .join('');
+    body.innerHTML = `
+      <div style="display:flex;align-items:center;gap:12px;padding-bottom:10px;border-bottom:1px solid var(--line);">
+        ${g.imageIcon ? `<img src="${g.imageIcon}" alt="" style="width:48px;height:48px;border-radius:8px;" />` : ''}
+        <div style="flex:1;">
+          <strong style="font-size:15px;">${g.title}</strong>
+          <div class="hint">${g.consoleName} · ${g.numAwardedToUser}/${g.numAchievements} (${pct}%) · ${g.earnedPoints}/${g.totalPoints} pts</div>
+          <div style="height:6px;background:var(--line);border-radius:99px;margin-top:6px;overflow:hidden;">
+            <div style="height:100%;width:${pct}%;background:var(--signal);"></div>
+          </div>
+        </div>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:6px;">${rows}</div>
+    `;
+  }
+
+  private bindRetroAchievementsUi(): void {
+    const userEl = document.getElementById('ra-username') as HTMLInputElement | null;
+    const keyEl = document.getElementById('ra-apikey') as HTMLInputElement | null;
+    const enEl = document.getElementById('ra-enabled') as HTMLInputElement | null;
+    const hcEl = document.getElementById('ra-hardcore') as HTMLInputElement | null;
+    const msgEl = document.getElementById('ra-status-msg');
+    if (userEl) userEl.value = this.settings.raUsername || '';
+    if (keyEl) keyEl.value = this.settings.raApiKey || '';
+    if (enEl) enEl.checked = Boolean(this.settings.raEnabled);
+    if (hcEl) hcEl.checked = Boolean(this.settings.raHardcore);
+
+    const setMsg = (t: string, color = 'var(--mute)') => {
+      if (!msgEl) return;
+      msgEl.textContent = t;
+      msgEl.style.color = color;
+    };
+
+    document.getElementById('btn-ra-verify')?.addEventListener('click', async () => {
+      const u = (userEl?.value || '').trim();
+      const k = (keyEl?.value || '').trim();
+      this.settings.raUsername = u;
+      this.settings.raApiKey = k;
+      this.settings.raEnabled = Boolean(enEl?.checked ?? true);
+      this.settings.raHardcore = Boolean(hcEl?.checked ?? false);
+      saveSettings(this.settings);
+      if (!u || !k) {
+        setMsg('Enter both RetroAchievements Username and Web API Key.', '#fbbf24');
+        return;
+      }
+      setMsg('Verifying with RetroAchievements…', 'var(--signal)');
+      this.raClient.setBaseUrl(this.resolveEffectiveServerUrl() || 'https://mrtcade.online');
+      const res = await this.raClient.verifyCredentials(u, k);
+      if (res.ok) {
+        this.settings.raEnabled = true;
+        if (enEl) enEl.checked = true;
+        saveSettings(this.settings);
+        setMsg(`Connected as ${res.user} (${res.totalPoints ?? 0} points)!`, 'var(--phos)');
+      } else {
+        setMsg(res.error || 'Verification failed.', 'var(--hot)');
+      }
+    });
+
+    const raModal = document.getElementById('ra-modal');
+    document.getElementById('btn-ra-toggle')?.addEventListener('click', () => {
+      this.renderRaModal(this.raClient.currentGame);
+      raModal?.classList.remove('hidden');
+    });
+    document.getElementById('btn-ra-close')?.addEventListener('click', () => raModal?.classList.add('hidden'));
+    document.getElementById('ra-backdrop')?.addEventListener('click', () => raModal?.classList.add('hidden'));
+  }
+
   private bindSpeedrunHud(): void {
+    document.getElementById('btn-speedrun-toggle')?.addEventListener('click', () => {
+      this.settings.speedrunTimer = !this.settings.speedrunTimer;
+      saveSettings(this.settings);
+      if (this.settings.speedrunTimer) {
+        this.startSpeedrunHudLoop();
+        this.renderSpeedrunHud();
+      } else {
+        document.getElementById('speedrun-hud')?.classList.add('hidden');
+        if (this.speedrunHudTimer !== null) {
+          clearInterval(this.speedrunHudTimer);
+          this.speedrunHudTimer = null;
+        }
+      }
+      document.getElementById('btn-speedrun-toggle')?.classList.toggle('active', this.settings.speedrunTimer);
+    });
     document.getElementById('sr-btn-split')?.addEventListener('click', () => {
       this.speedrun.triggerSplit();
       this.renderSpeedrunHud();

@@ -98,6 +98,10 @@ export interface AppSettings {
   showStats: boolean;
   showPad: boolean;
   speedrunTimer: boolean;
+  raEnabled: boolean;
+  raUsername: string;
+  raApiKey: string;
+  raHardcore: boolean;
   // Android APK-specific settings
   mobileTwoTapLaunch: boolean;
   touchPadMode: 'auto' | 'always' | 'hidden';
@@ -202,6 +206,10 @@ export const DEFAULT_SETTINGS: AppSettings = {
   showStats: true,
   showPad: false,
   speedrunTimer: false,
+  raEnabled: false,
+  raUsername: '',
+  raApiKey: '',
+  raHardcore: false,
   mobileTwoTapLaunch: true,
   touchPadMode: 'auto',
   touchPadScale: 100,

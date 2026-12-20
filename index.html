@@ -82,6 +82,10 @@
           <svg class="i" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7" /><path d="M20 20l-3.5-3.5" /></svg>
         </button>
 
+        <button id="btn-tournaments-top" class="btn btn-ghost friends-top-btn" type="button" title="Tournaments (Up to 32 Players)">
+          <svg class="i" viewBox="0 0 24 24"><path d="M8 21h8M12 17v4M6 4h12v5a6 6 0 0 1-12 0V4z"/><path d="M6 6H3v2a3 3 0 0 0 3 3M18 6h3v2a3 3 0 0 1-3 3"/></svg>
+        </button>
+
         <button id="btn-remote-play-top" class="btn btn-ghost friends-top-btn" type="button" title="Remote Play (PC to Tablet)">
           <svg class="i" viewBox="0 0 24 24"><rect x="2" y="4" width="14" height="10" rx="1.8"/><path d="M6 17h6M9 14v3"/><rect x="15" y="10" width="7" height="10" rx="1.5" fill="var(--bg)"/><path d="M18.5 17.5h.01"/></svg>
         </button>
@@ -218,8 +222,9 @@
             <button id="btn-mob-share-host" class="btn btn-sm" style="width:100%;" type="button" data-i18n="mobHostShare">Oda Kur &amp; Davet Linki Paylaş</button>
           </div>
           <div id="hub-lobby-list" class="hub-lobby-list"></div>
-          <div class="hub-lobby-foot">
+          <div class="hub-lobby-foot" style="display:flex;flex-direction:column;gap:6px;">
             <button id="btn-hub-go-join" class="btn btn-sm" style="width:100%;" type="button" data-i18n="hubJoinByCode">Davet Koduyla Katıl →</button>
+            <button id="btn-hub-tournaments" class="btn btn-sm btn-accent" style="width:100%;" type="button">Tournaments (Up to 32 Players)</button>
           </div>
         </aside>
       </section>
@@ -318,6 +323,12 @@
               </button>
               <button id="btn-save-slots" class="btn btn-ghost icon-btn hidden" type="button" data-i18n-title="saveSlotsTitle">
                 <svg class="i" viewBox="0 0 24 24"><path d="M5 4h11l3 3v13H5z"/><path d="M8 4v5h7V4M8 20v-6h8v6"/></svg>
+              </button>
+              <button id="btn-speedrun-toggle" class="btn btn-ghost icon-btn" type="button" title="Speedrun Timer &amp; Splits (F8)">
+                <svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 1.5M9 2h6M12 2v3"/></svg>
+              </button>
+              <button id="btn-ra-toggle" class="btn btn-ghost icon-btn" type="button" title="RetroAchievements">
+                <svg class="i" viewBox="0 0 24 24"><path d="M12 2l2.9 6.26L22 9.27l-5 4.87L18.18 22 12 18.56 5.82 22 7 14.14l-5-4.87 7.1-1.01L12 2z"/></svg>
               </button>
               <button id="btn-screenshot" class="btn btn-ghost icon-btn" type="button" data-i18n-title="screenshotTitle">
                 <svg class="i" viewBox="0 0 24 24"><path d="M4 7h4l2-2h4l2 2h4v12H4z"/><circle cx="12" cy="13" r="3"/></svg>
@@ -1227,6 +1238,28 @@
                 </label>
               </div>
               <div id="station-status" class="hint" style="margin-top:8px;"></div>
+            </div>
+
+            <div class="ps-section-card" id="settings-ra-card" style="margin-top:12px;">
+              <div class="ps-card-head">
+                <span class="ps-card-title">RetroAchievements</span>
+                <span class="hint">NES · SNES · GBA · MD · PS1</span>
+              </div>
+              <p class="hint" style="margin:0 0 10px;">Sign in with your RetroAchievements username and Web API Key (from retroachievements.org/settings) to track achievements per ROM.</p>
+              <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px;">
+                <input id="ra-username" type="text" placeholder="RetroAchievements Username" autocomplete="off" />
+                <input id="ra-apikey" type="password" placeholder="Web API Key" autocomplete="off" />
+              </div>
+              <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:6px;">
+                <label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;">
+                  <input id="ra-enabled" type="checkbox" /> Enable RetroAchievements
+                </label>
+                <label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;">
+                  <input id="ra-hardcore" type="checkbox" /> Hardcore Mode
+                </label>
+                <button id="btn-ra-verify" class="btn btn-sm btn-accent" type="button">Verify &amp; Save</button>
+              </div>
+              <div id="ra-status-msg" class="hint" style="min-height:16px;"></div>
             </div>
 
             <div class="ps-section-card pc-only-card" style="margin-top:12px;">
@@ -2464,6 +2497,72 @@
         <button id="mgs-btn-play" class="btn btn-accent" type="button">Play</button>
         <button id="mgs-btn-host" class="btn" type="button">Host Room</button>
         <button id="mgs-btn-close" class="btn" type="button">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Bigger Lobbies / Tournaments Modal (Up to 16 Teams = 32 Players) -->
+  <div id="tournaments-modal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Tournaments">
+    <div class="modal-backdrop" id="tourn-backdrop"></div>
+    <div class="modal-card" style="max-width:720px;width:94vw;max-height:86vh;display:flex;flex-direction:column;">
+      <div class="modal-head" style="display:flex;align-items:center;justify-content:space-between;padding:14px 18px;border-bottom:1px solid var(--line);">
+        <div>
+          <strong style="font-size:15px;">Tournaments &amp; Bigger Lobbies</strong>
+          <span class="hint" style="margin-left:8px;">Up to 16 Teams · 32 Players · Multi-Match Spectate</span>
+        </div>
+        <button id="btn-tourn-close" class="btn btn-ghost btn-sm" type="button">✕</button>
+      </div>
+      <div style="padding:14px 18px;overflow-y:auto;display:flex;flex-direction:column;gap:14px;">
+        <div class="ps-section-card" style="padding:12px;">
+          <div style="font-weight:700;font-size:12px;margin-bottom:8px;">CREATE TOURNAMENT LOBBY</div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px;">
+            <input id="tourn-name" type="text" placeholder="Tournament Name (e.g. Friday Contra Cup)" />
+            <input id="tourn-game" type="text" placeholder="Game Title (e.g. Contra)" />
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr 1fr auto;gap:8px;align-items:center;">
+            <select id="tourn-console">
+              <option value="nes">NES</option>
+              <option value="snes">SNES</option>
+              <option value="gba">GBA</option>
+              <option value="md">Mega Drive</option>
+              <option value="ps1">PS1</option>
+              <option value="flash">Flash</option>
+            </select>
+            <select id="tourn-max-teams">
+              <option value="4">4 Teams</option>
+              <option value="8" selected>8 Teams</option>
+              <option value="16">16 Teams (Max 32 Players)</option>
+            </select>
+            <select id="tourn-team-size">
+              <option value="1">1v1 (Solo)</option>
+              <option value="2" selected>2v2 (Co-op Teams)</option>
+            </select>
+            <button id="btn-tourn-create" class="btn btn-sm btn-accent" type="button">Create</button>
+          </div>
+          <div id="tourn-msg" class="hint" style="margin-top:6px;min-height:14px;"></div>
+        </div>
+
+        <div>
+          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
+            <strong style="font-size:12px;letter-spacing:.05em;text-transform:uppercase;">ACTIVE TOURNAMENTS</strong>
+            <button id="btn-tourn-refresh" class="btn btn-ghost btn-sm" type="button">Refresh</button>
+          </div>
+          <div id="tourn-list" style="display:flex;flex-direction:column;gap:10px;"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- RetroAchievements Drawer / Modal -->
+  <div id="ra-modal" class="modal hidden" role="dialog" aria-modal="true" aria-label="RetroAchievements">
+    <div class="modal-backdrop" id="ra-backdrop"></div>
+    <div class="modal-card" style="max-width:560px;width:92vw;max-height:84vh;display:flex;flex-direction:column;">
+      <div class="modal-head" style="display:flex;align-items:center;justify-content:space-between;padding:14px 18px;border-bottom:1px solid var(--line);">
+        <strong style="font-size:15px;">RetroAchievements</strong>
+        <button id="btn-ra-close" class="btn btn-ghost btn-sm" type="button">✕</button>
+      </div>
+      <div id="ra-modal-body" style="padding:14px 18px;overflow-y:auto;display:flex;flex-direction:column;gap:10px;">
+        <p class="hint">Load a supported ROM (NES, SNES, GBA, Mega Drive, PS1) and configure your RetroAchievements credentials in Settings.</p>
       </div>
     </div>
   </div>
