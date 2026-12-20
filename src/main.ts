@@ -10279,6 +10279,27 @@ class Mrtcade {
       const rows = Array.from(mergedMap.values()).sort((a, b) => b.score - a.score).slice(0, 10);
       hsSec.classList.remove('hidden');
       if (hsCount) hsCount.textContent = String(rows.length);
+      const resetHsBtn = document.getElementById('btn-spf-hs-reset');
+      if (resetHsBtn) {
+        resetHsBtn.classList.toggle('hidden', !isSelf || rows.length === 0);
+        resetHsBtn.onclick = async () => {
+          try { localStorage.removeItem('mrtcade.highscores.v1'); } catch {}
+          if (this.account.getToken()) {
+            const base = (this.resolveEffectiveServerUrl() || 'https://mrtcade.online').replace(/\/+$/, '');
+            await fetch(`${base}/api/user/profile`, {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${this.account.getToken()}`,
+              },
+              body: JSON.stringify({ clearHighScores: true }),
+            }).catch(() => {});
+          }
+          hsList.innerHTML = '<div class="hint" style="font-size:12px;">High scores cleared! Play Contra, Super Mario Bros., or Tetris to set a new personal best.</div>';
+          if (hsCount) hsCount.textContent = '0';
+          resetHsBtn.classList.add('hidden');
+        };
+      }
       hsList.innerHTML = '';
       if (isSelf && localHs.length > 0 && this.account.getToken()) {
         const base = (this.resolveEffectiveServerUrl() || 'https://mrtcade.online').replace(/\/+$/, '');

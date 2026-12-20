@@ -2188,7 +2188,10 @@
               <div id="spf-highscores-sec" class="spf-box hidden">
                 <div class="spf-box-head">
                   <h4>Arcade High Scores</h4>
-                  <span id="spf-hs-count" class="mono spf-box-meta">0</span>
+                  <div style="display:flex;align-items:center;gap:8px;">
+                    <span id="spf-hs-count" class="mono spf-box-meta">0</span>
+                    <button id="btn-spf-hs-reset" class="btn btn-ghost btn-sm hidden" type="button" style="padding:2px 8px;font-size:11px;">Reset</button>
+                  </div>
                 </div>
                 <div id="spf-highscores" style="display:flex;flex-direction:column;gap:6px;"></div>
               </div>
