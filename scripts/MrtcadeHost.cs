@@ -4701,9 +4701,42 @@ namespace MrtcadeHost
             string rom = ExtractJsonStringField(body, "rom");
             string steamAppId = ExtractJsonStringField(body, "steamAppId");
 
+            // Auto-resolve managed PC-only cores (PCSX2 / Xemu) if exe is empty
+            if (string.IsNullOrEmpty(exe) && string.Equals(system, "ps2", StringComparison.OrdinalIgnoreCase))
+            {
+                string pcsx2Dir = Path.Combine(GetPcCoresRoot(), "pcsx2");
+                string found = FindFileRecursive(pcsx2Dir, new string[] { "pcsx2-qt.exe", "pcsx2.exe" }, 0);
+                if (!string.IsNullOrEmpty(found) && File.Exists(found))
+                {
+                    EnsurePcsx2DeterministicIni(pcsx2Dir, Path.Combine(GetPcCoresRoot(), "bios", "pcsx2"));
+                    exe = found;
+                    if (string.IsNullOrEmpty(argsTpl)) argsTpl = "-fullscreen -bigpicture \"{rom}\"";
+                }
+            }
+            else if (string.IsNullOrEmpty(exe) && string.Equals(system, "xbox", StringComparison.OrdinalIgnoreCase))
+            {
+                string xemuDir = Path.Combine(GetPcCoresRoot(), "xemu");
+                string found = FindFileRecursive(xemuDir, new string[] { "xemu.exe" }, 0);
+                if (!string.IsNullOrEmpty(found) && File.Exists(found))
+                {
+                    string biosDir = Path.Combine(GetPcCoresRoot(), "bios", "xemu");
+                    string mcpx = FindFileRecursive(biosDir, new string[] { "*mcpx*.bin", "*bootrom*.bin" }, 0);
+                    string flash = FindFileRecursive(biosDir, new string[] { "*complex*.bin", "*flash*.bin", "*4627*.bin", "*bios*.bin" }, 0);
+                    EnsureXemuConfig(xemuDir, biosDir, mcpx, flash);
+                    string toml = Path.Combine(xemuDir, "xemu.toml");
+                    exe = found;
+                    if (string.IsNullOrEmpty(argsTpl)) argsTpl = "-config_path \"" + toml + "\" -full-screen -dvd_path \"{rom}\"";
+                }
+            }
+
             try
             {
                 Process proc = null;
+                bool romIsExec = string.Equals(system, "pc", StringComparison.OrdinalIgnoreCase)
+                    || rom.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
+                    || rom.EndsWith(".bat", StringComparison.OrdinalIgnoreCase)
+                    || rom.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase)
+                    || rom.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase);
                 if (!string.IsNullOrEmpty(steamAppId) || rom.StartsWith("steam://", StringComparison.OrdinalIgnoreCase))
                 {
                     string uri = rom.StartsWith("steam://", StringComparison.OrdinalIgnoreCase) ? rom : "steam://rungameid/" + steamAppId;
@@ -4728,7 +4761,7 @@ namespace MrtcadeHost
                     }
                     return "{\"ok\":true,\"detached\":true}";
                 }
-                else if (string.IsNullOrEmpty(exe) && !string.IsNullOrEmpty(rom) && File.Exists(rom))
+                else if (string.IsNullOrEmpty(exe) && romIsExec && !string.IsNullOrEmpty(rom) && File.Exists(rom))
                 {
                     ProcessStartInfo psi = new ProcessStartInfo(rom)
                     {
@@ -4741,7 +4774,7 @@ namespace MrtcadeHost
                 {
                     if (string.IsNullOrEmpty(exe) || !File.Exists(exe))
                     {
-                        return "{\"ok\":false,\"error\":\"Emulator executable not found. Configure its path in Settings -> Station.\"}";
+                        return "{\"ok\":false,\"error\":\"Emulator executable not found. Install PCSX2/Xemu in Settings -> Station -> PC-Only Netplay Cores or configure its path.\"}";
                     }
                     string romDir = !string.IsNullOrEmpty(rom) ? (Path.GetDirectoryName(rom) ?? "") : "";
                     string finalArgs = string.IsNullOrEmpty(argsTpl)

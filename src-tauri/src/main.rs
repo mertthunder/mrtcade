@@ -2367,11 +2367,40 @@ fn station_launch(
     let game_id = payload.get("gameId").and_then(|v| v.as_str()).unwrap_or("").to_string();
     let title = payload.get("title").and_then(|v| v.as_str()).unwrap_or("").to_string();
     let system = payload.get("system").and_then(|v| v.as_str()).unwrap_or("").to_string();
-    let exe = payload.get("exe").and_then(|v| v.as_str()).unwrap_or("");
+    let mut exe = payload.get("exe").and_then(|v| v.as_str()).unwrap_or("").to_string();
     let core = payload.get("core").and_then(|v| v.as_str()).unwrap_or("");
-    let args_tpl = payload.get("args").and_then(|v| v.as_str()).unwrap_or("");
+    let mut args_tpl = payload.get("args").and_then(|v| v.as_str()).unwrap_or("").to_string();
     let rom = payload.get("rom").and_then(|v| v.as_str()).unwrap_or("");
     let steam_id = payload.get("steamAppId").and_then(|v| v.as_str()).unwrap_or("");
+
+    // Auto-resolve managed PC-only cores (PCSX2 / Xemu) if exe is empty
+    if exe.is_empty() && system.eq_ignore_ascii_case("ps2") {
+        let root = pc_cores_root_rs();
+        let pcsx2_dir = root.join("pcsx2");
+        let found = find_file_by_ext_rs(&pcsx2_dir, &[".exe"], &["pcsx2"], 0);
+        if !found.is_empty() && Path::new(&found).is_file() {
+            ensure_pcsx2_ini_rs(&pcsx2_dir, &root.join("bios").join("pcsx2"));
+            exe = found;
+            if args_tpl.is_empty() {
+                args_tpl = "-fullscreen -bigpicture \"{rom}\"".to_string();
+            }
+        }
+    } else if exe.is_empty() && system.eq_ignore_ascii_case("xbox") {
+        let root = pc_cores_root_rs();
+        let xemu_dir = root.join("xemu");
+        let found = find_file_by_ext_rs(&xemu_dir, &[".exe"], &["xemu"], 0);
+        if !found.is_empty() && Path::new(&found).is_file() {
+            let bios_dir = root.join("bios").join("xemu");
+            let mcpx = find_file_by_ext_rs(&bios_dir, &[".bin"], &["mcpx", "bootrom"], 0);
+            let flash = find_file_by_ext_rs(&bios_dir, &[".bin"], &["complex", "flash", "4627", "bios"], 0);
+            ensure_xemu_toml_rs(&xemu_dir, &mcpx, &flash);
+            let toml = xemu_dir.join("xemu.toml");
+            exe = found;
+            if args_tpl.is_empty() {
+                args_tpl = format!("-config_path \"{}\" -full-screen -dvd_path \"{{rom}}\"", toml.to_string_lossy());
+            }
+        }
+    }
 
     if !steam_id.is_empty() || rom.starts_with("steam://") {
         let uri = if rom.starts_with("steam://") {
@@ -2408,15 +2437,21 @@ fn station_launch(
         return serde_json::json!({ "ok": true, "detached": true });
     }
 
-    let child_res = if exe.is_empty() && !rom.is_empty() && Path::new(rom).is_file() {
+    let rom_low = rom.to_lowercase();
+    let rom_is_exec = system.eq_ignore_ascii_case("pc")
+        || rom_low.ends_with(".exe")
+        || rom_low.ends_with(".bat")
+        || rom_low.ends_with(".cmd");
+
+    let child_res = if exe.is_empty() && rom_is_exec && !rom.is_empty() && Path::new(rom).is_file() {
         let mut cmd = Command::new(rom);
         if let Some(dir) = Path::new(rom).parent() {
             cmd.current_dir(dir);
         }
         cmd.spawn()
     } else {
-        if exe.is_empty() || !Path::new(exe).is_file() {
-            return serde_json::json!({ "ok": false, "error": "Emulator executable not found. Configure its path in Settings -> Station." });
+        if exe.is_empty() || !Path::new(&exe).is_file() {
+            return serde_json::json!({ "ok": false, "error": "Emulator executable not found. Install PCSX2/Xemu in Settings -> Station -> PC-Only Netplay Cores or configure its path." });
         }
         let rom_dir = Path::new(rom)
             .parent()
@@ -2430,9 +2465,9 @@ fn station_launch(
                 .replace("{romDir}", &rom_dir)
                 .replace("{core}", core)
         };
-        let mut cmd = Command::new(exe);
+        let mut cmd = Command::new(&exe);
         cmd.raw_arg(&final_args);
-        if let Some(dir) = Path::new(exe).parent() {
+        if let Some(dir) = Path::new(&exe).parent() {
             cmd.current_dir(dir);
         }
         cmd.spawn()
@@ -2457,7 +2492,7 @@ fn station_launch(
                 g.exe_dir = if !rom.is_empty() && Path::new(rom).is_file() {
                     Path::new(rom).parent().map(|p| p.to_string_lossy().to_string()).unwrap_or_default()
                 } else if !exe.is_empty() {
-                    Path::new(exe).parent().map(|p| p.to_string_lossy().to_string()).unwrap_or_default()
+                    Path::new(&exe).parent().map(|p| p.to_string_lossy().to_string()).unwrap_or_default()
                 } else {
                     String::new()
                 };

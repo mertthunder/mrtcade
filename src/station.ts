@@ -925,9 +925,31 @@ export class StationManager {
     }
     const sysCfg = this.state.systems[game.system];
     const sysDef = getStationSystem(game.system, this.state.customSystems);
-    const exe = game.system === 'pc' ? '' : sysCfg?.exe || '';
+    let exe = game.system === 'pc' ? '' : sysCfg?.exe || '';
     const core = sysCfg?.core || '';
-    const args = sysCfg?.args || sysDef?.defaultArgs || '';
+    let args = sysCfg?.args || sysDef?.defaultArgs || '';
+
+    // Auto-resolve PC-Only Managed Cores (PCSX2 / Xemu) if user cleared manual emulator path
+    if (!exe && (game.system === 'ps2' || game.system === 'xbox')) {
+      const st = await this.getPcCoreStatus();
+      if (game.system === 'ps2' && st.pcsx2Installed && st.pcsx2Exe) {
+        exe = st.pcsx2Exe;
+        if (!args) args = '-fullscreen -bigpicture "{rom}"';
+      } else if (game.system === 'xbox' && st.xemuInstalled && st.xemuExe) {
+        exe = st.xemuExe;
+        if (!args) args = '-full-screen -dvd_path "{rom}"';
+      }
+    }
+
+    if (!exe && game.system !== 'pc' && !game.steamAppId && !game.path.startsWith('steam://')) {
+      const hint =
+        game.system === 'ps2'
+          ? 'Install PCSX2 in Settings -> Station -> PC-Only Netplay Cores or set its executable path.'
+          : game.system === 'xbox'
+            ? 'Install Xemu in Settings -> Station -> PC-Only Netplay Cores or set its executable path.'
+            : `No emulator configured for ${game.system.toUpperCase()}. Configure its executable in Settings -> Station.`;
+      return { ok: false, error: hint };
+    }
 
     const payload = {
       gameId: game.id,
@@ -1073,10 +1095,26 @@ export class StationManager {
   }
 
   public async installPcCore(core: 'pcsx2' | 'xemu'): Promise<{ ok: boolean; exe?: string; error?: string }> {
+    const syncExe = async (res: { ok: boolean; exe?: string; error?: string }) => {
+      if (res?.ok && res.exe) {
+        const sysKey = core === 'xemu' ? 'xbox' : 'ps2';
+        if (!this.state.systems[sysKey]) {
+          this.state.systems[sysKey] = {
+            exe: res.exe,
+            args: sysKey === 'xbox' ? '-full-screen -dvd_path "{rom}"' : '-fullscreen -bigpicture "{rom}"',
+            folder: '',
+          };
+        } else if (!this.state.systems[sysKey].exe) {
+          this.state.systems[sysKey].exe = res.exe;
+        }
+        await this.save();
+      }
+      return res;
+    };
     const tauri = getTauriInvoke();
     if (tauri) {
       try {
-        return await tauri('pc_cores_install', { core });
+        return await syncExe(await tauri('pc_cores_install', { core }));
       } catch (e: any) {
         return { ok: false, error: String(e?.message || e) };
       }
@@ -1088,7 +1126,7 @@ export class StationManager {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ core }),
       });
-      return await r.json();
+      return await syncExe(await r.json());
     } catch (e: any) {
       return { ok: false, error: String(e?.message || e) };
     }
