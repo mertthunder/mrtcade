@@ -12,6 +12,8 @@ server/
 mrtcade.exe
 mrtcade-beta.exe
 mrtcade-rust.exe
+mrtcade-server.exe
+mrtcade-server-gui.zip
 mrtcade.html
 *.apk
 mrtcade-rust-desktop.exe

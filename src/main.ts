@@ -50,7 +50,9 @@ import {
   getStationSystem,
   StationManager,
   type StationScannedGame,
+  type SteamArchiveGame,
 } from './station';
+import { downloadManager, formatSpeed, renderDownloadListInto } from './downloads/download-manager';
 import {
   applyTheme,
   buildThemeTemplateJson,
@@ -68,6 +70,12 @@ import {
   WebRtcP2PTransport,
 } from './network/webrtc-transport';
 import { createNanoidRoomCode, LobbyRoomItem, NanoidRoomSignaler } from './network/room-signaling';
+import { detectPlatform, getClientId, startPresence } from './network/presence';
+import { formatRunTime, SpeedrunTimer } from './speedrun/speedrun-timer';
+import { canNativeCapture, codeToWinVk, getNativePadDriverStatus, SoloRemotePlayClient, SoloRemotePlayHost } from './network/solo-remote-play';
+import { FlashTouchControls, type FlashPresetId } from './ui/flash-touch-controls';
+import { ControllerVisualizer } from './ui/controller-visualizer';
+import { onAndroidStationReturn } from './android/android-bridge';
 import { NetplayEngine } from './netplay/netplay-engine';
 import {
   closeAllGameAudioContexts,
@@ -76,7 +84,7 @@ import {
   setTrackedAudioSinkId,
   trackedAudioContexts,
 } from './audio-tracker';
-import { BigPictureController } from './big-picture';
+import { BigPictureController, type BpArchiveRemoteItem } from './big-picture';
 import { AccountClient, type FriendPeer, type MrtcadeTrophy, type MrtcadeUser, type PublicPlayerProfile } from './account/account-client';
 import { P2PFriendChatManager } from './network/p2p-friend-chat';
 import { SettingsGamepadNavigator } from './ui/settings-gamepad';
@@ -89,8 +97,8 @@ import {
   createStarterIntroTemplate,
   deleteCustomIntro,
   getAllIntroOptions,
+  parseIntroUploadFile,
   saveCustomIntro,
-  validateIntroPack,
 } from './ui/intro-engine';
 import {
   formatLibraryKeyHandle,
@@ -225,10 +233,21 @@ class Mrtcade {
   private input = new InputManager();
   private transport: WebRtcP2PTransport;
   private roomSignaler = new NanoidRoomSignaler();
+  private remotePeerGames = new Map<string, StationScannedGame[]>();
+  private launchRemoteGameFn?: (hostDeviceId: string, gameId: string, title: string, remoteKind?: string) => void;
+
+  private getCombinedStationGames(): StationScannedGame[] {
+    const out: StationScannedGame[] = [...this.station.state.games];
+    for (const games of this.remotePeerGames.values()) {
+      for (const g of games) out.push(g);
+    }
+    return out;
+  }
 
   private listeningSlot: HTMLButtonElement | null = null;
   private suppressSlotClick = false;
   private padTestRaf: number | null = null;
+  private controllerVisualizer: ControllerVisualizer | null = null;
   private webAspect = 16 / 9;
 
   private screen = $('screen');
@@ -269,6 +288,7 @@ class Mrtcade {
   private editingMediaCrop: ProfileMediaCrops = {};
   private appAuthMode: 'login' | 'register' = 'login';
   private appOtpChallengeId = '';
+  private cmdPlayerSearchSeq = 0;
 
   // v2.3.0: Capture, Chat, Lobby & Spectator state
   private mediaRecorder: MediaRecorder | null = null;
@@ -276,8 +296,13 @@ class Mrtcade {
   private chatOpen = false;
   private inAppLobbyTimer: number | null = null;
   private spectatorPcs = new Map<string, RTCPeerConnection>();
+  private spectatorSyncDcs = new Map<string, { dc: RTCDataChannel; ready: boolean; sending: boolean; lastResyncMs: number }>();
   private spectatingCleanup: (() => void) | null = null;
   private spectatingPc: RTCPeerConnection | null = null;
+  private spectateSyncActive = false;
+  private spectateSyncRafId: number | null = null;
+  private spectateSyncFrame = 0;
+  private spectateInputQueue = new Map<number, { p1: number; p2: number }>();
 
   // Unified Archive Library state (Custom Server, NES, GBA, PS1, Flash, or mounted 'key:...')
   private flibMode: string = 'custom';
@@ -298,6 +323,9 @@ class Mrtcade {
   private flibItems: FlashArchiveItem[] = [];
   private flibNesItems: NesArchiveItem[] = [];
   private flibPs1Items: Ps1ArchiveItem[] = [];
+  private flibSteamItems: SteamArchiveGame[] = [];
+  private flibSteamLetter = '';
+  private flibSteamLimit = 60;
   private flibBusy = false;
 
   // Zero-Desync WebRTC Remote Play state (Flash & HTML5)
@@ -318,6 +346,16 @@ class Mrtcade {
   private updatePollTimer: number | null = null;
   private updateCountdownTimer: number | null = null;
   private updateDismissed = false;
+  private speedrun = new SpeedrunTimer();
+  private speedrunHudTimer: number | null = null;
+  private flashTouch = new FlashTouchControls({
+    onKey: (code, pressed, key, keyCode) => {
+      if (this.core instanceof WebGameCore) {
+        this.core.injectRawKey(code, pressed, key, keyCode);
+      }
+      this.input.handleExternalKey(code, pressed, key, keyCode);
+    },
+  });
   private updateApplying = false;
 
   constructor() {
@@ -358,6 +396,7 @@ class Mrtcade {
 
     this.bindGame();
     this.bindConnection();
+    startPresence(() => this.resolveEffectiveServerUrl(), () => this.account.getToken() || '');
     this.bindScreen();
     this.bindVirtualPad();
     this.bindSettingsDialog();
@@ -374,6 +413,21 @@ class Mrtcade {
     this.bindCaptureControls();
     this.bindChat();
     this.bindSpectatorHostHooks();
+    this.roomSignaler.onPeerLeft = (peerRole, reason) => {
+      if (this.connected || this.activeHostedRoomCode) {
+        this.onPeerDisconnected(
+          peerRole === 'host' ? 'Host left the lobby' : 'Guest left the lobby',
+          peerRole
+        );
+      }
+      void reason;
+    };
+    window.addEventListener('pagehide', () => {
+      if (this.connected) this.transport.gracefulLeave('page_closed');
+      if (this.activeHostedRoomCode || this.connected) {
+        this.roomSignaler.sendLeaveRoom(this.activeHostedRoomCode || undefined);
+      }
+    });
     this.bindAudioOutputDevices();
     this.bindV24HubAndCinema();
     this.bindAccountAndFriends();
@@ -382,6 +436,14 @@ class Mrtcade {
     this.bindStationPanel();
     this.bindMobileApkUi();
     this.bindBigPictureMode();
+    // Instant Big Picture entry before async hydration when bpAlwaysStart is already set locally
+    const hasEarlyJoin = new URLSearchParams(window.location.search).has('join');
+    if (this.settings.bpAlwaysStart && this.settings.profileConfigured && !hasEarlyJoin) {
+      void this.bigPicture.enter();
+    }
+    this.bindSpeedrunHud();
+    this.bindRemotePlay();
+    this.bindAndroidErgonomics();
 
     this.populateThemeSelect();
     this.populateIntroSelect();
@@ -399,6 +461,22 @@ class Mrtcade {
   }
 
   private async bootHydrateAndSession(): Promise<void> {
+    // Re-render library & Big Picture whenever Steam playtime sync or Station scan finishes
+    this.station.subscribe(() => {
+      this.renderHubGrid();
+      if (this.bigPicture?.isActive()) this.bigPicture.renderCurrentTab();
+    });
+    // Bind unified live Downloads tracker (Steam appmanifest_*.acf + ROM downloads)
+    this.bindDownloadsModal();
+    downloadManager.bindStation(this.station, (completedAppId) => {
+      // Refresh owned Steam list & Station installed games when a Steam download finishes!
+      const hit = this.flibSteamItems.find((g) => g.appId === completedAppId);
+      if (hit) hit.installed = true;
+      void this.station.scanAll();
+      if (this.flibMode === 'steam' && this.flashLibDialog.open) {
+        this.renderSteamArchiveCards();
+      }
+    });
     // Stage 1: Fast local-only hydration (disk prefs, media cache, scanned Station games) — never waits on internet
     await Promise.all([this.hydrateExePrefs(), mediaBackup.load(), this.station.load()]);
     this.maybeShowOnboarding();
@@ -485,11 +563,22 @@ class Mrtcade {
     return this.resolveSignalingServerUrl();
   }
 
+  private updateVirtualIpDisplay(): void {
+    const el = document.getElementById('net-virtual-ip-val');
+    if (!el) return;
+    if (this.settings.bypassServerDirectP2P) {
+      el.textContent = tr(this.settings.lang, 'pillDirectP2p');
+      el.classList.add('direct');
+    } else {
+      el.textContent = this.localFakeIp || '—';
+      el.classList.remove('direct');
+    }
+  }
+
   private async applyNetworkMode(announce = false): Promise<void> {
     const quick = $<HTMLInputElement>('chk-direct-p2p-quick');
     quick.checked = this.settings.bypassServerDirectP2P;
 
-    const pill = $('fakeip-pill');
     const sigUrl = this.resolveSignalingServerUrl();
     this.account.setBaseUrl(sigUrl);
     if (this.settings.bypassServerDirectP2P) {
@@ -501,16 +590,13 @@ class Mrtcade {
         privacyMode: 'direct-p2p',
         fakeIp: '',
       });
-      pill.textContent = tr(this.settings.lang, 'pillDirectP2p');
-      pill.classList.add('direct');
-      pill.classList.remove('hidden');
+      this.updateVirtualIpDisplay();
       if (announce) {
         this.setStatus(tr(this.settings.lang, 'statusDirectP2pOn'), 'ok');
       }
       return;
     }
 
-    pill.classList.remove('direct');
     const serverUrl = this.resolveEffectiveServerUrl();
     this.roomSignaler.setServerUrl(serverUrl);
     this.transport.configureNetwork({ privacyMode: this.settings.privacyMode });
@@ -524,16 +610,15 @@ class Mrtcade {
           privacyMode: this.settings.privacyMode,
           fakeIp: info.fakeIp,
         });
-        pill.textContent = `${tr(this.settings.lang, 'pillVirtualIp')}: ${info.fakeIp}`;
-        pill.classList.remove('hidden');
+        this.updateVirtualIpDisplay();
         if (announce) {
-          this.setStatus(`${tr(this.settings.lang, 'statusRelayOn')} · ${info.fakeIp}`, 'ok');
+          this.setStatus(`${tr(this.settings.lang, 'statusRelayOn')}`, 'ok');
         }
         return;
       }
     }
 
-    pill.classList.add('hidden');
+    this.updateVirtualIpDisplay();
     if (announce) {
       this.setStatus(tr(this.settings.lang, 'statusServerFallback'));
     }
@@ -871,9 +956,12 @@ class Mrtcade {
     });
 
     this.setStatus(`"${rom.name}" Sıfır-Desync 60fps yayın başlatılıyor…`, 'info');
-    const stream = await webCore.captureGameStream(60);
+    const stream = await webCore.captureGameStream(this.settings.rpFps || 60);
     if (stream && this.remotePlayMode === 'host') {
-      await this.transport.publishHostStream(stream);
+      await this.transport.publishHostStream(stream, {
+        maxBitrateMbps: this.settings.rpBitrateMbps || 6,
+        maxFramerate: this.settings.rpFps || 60,
+      });
       this.setStatus(`"${rom.name}" Sıfır-Desync Yayın aktif (%0 desync · 60fps WebRTC)!`, 'ok');
     } else if (this.remotePlayMode === 'host') {
       this.setStatus('Oyun ekranı yakalanamadı, klasik lockstep moduna geçiliyor…', 'warn');
@@ -1367,7 +1455,14 @@ class Mrtcade {
         libCore.destroy();
         if (this.pendingCore === libCore) this.pendingCore = null;
         if (loadSeq !== this.romLoadSeq) return;
-        this.setStatus(`${rom.consoleType.toUpperCase()} oyunu açılamadı: ${err?.message ?? err}`, 'err');
+        const errMsg = String(err?.message ?? err);
+        if (errMsg.includes('HTML/error page') && rom.hash) {
+          await romCache.remove(rom.hash).catch(() => {});
+          void this.refreshHubLibrary();
+          this.setStatus('Bozuk önbellek temizlendi — oyuna tekrar tıklayarak temiz ROM dosyasını indirebilirsiniz.', 'warn');
+          return;
+        }
+        this.setStatus(`${rom.consoleType.toUpperCase()} oyunu açılamadı: ${errMsg}`, 'err');
         return;
       }
     } else if (rom.consoleType === 'flash' || rom.consoleType === 'web') {
@@ -1463,7 +1558,20 @@ class Mrtcade {
       sampleLocalInput: sampleFn,
       onStatsUpdate: (stats) => this.renderStats(stats),
     });
+    this.engine.onFrameStepped = (frame, p1, p2) => this.broadcastSpectatorInput(frame, p1, p2);
     this.engine.start(connected);
+    this.speedrun.attachGame(rom.hash, rom.name, rom.consoleType, this.core.targetFps ?? 60);
+    if (this.settings.speedrunTimer) {
+      this.startSpeedrunHudLoop();
+    }
+    const isMobOrApk = document.body.classList.contains('is-mobile') || document.body.classList.contains('is-apk');
+    if (isMobOrApk && (rom.consoleType === 'flash' || rom.consoleType === 'web')) {
+      const p: FlashPresetId =
+        this.settings.flashTouchMode === 'auto' ? 'arrows-zx' : this.settings.flashTouchMode;
+      this.flashTouch.mount(this.screen, p);
+    } else {
+      this.flashTouch.unmount();
+    }
     this.screen.classList.remove('paused');
     this.updateWebMouseToolbar();
     this.updateStageStatusOverlay();
@@ -1638,9 +1746,7 @@ class Mrtcade {
       const info = await this.roomSignaler.acquireFakeIpSession(this.settings.nick);
       if (info) {
         this.localFakeIp = info.fakeIp;
-        const pill = $('fakeip-pill');
-        pill.textContent = `${tr(this.settings.lang, 'pillVirtualIp')}: ${info.fakeIp}`;
-        pill.classList.remove('hidden');
+        this.updateVirtualIpDisplay();
       }
     }
     this.transport.configureNetwork({
@@ -1660,10 +1766,7 @@ class Mrtcade {
 
     const modeBadge = chosenMode === 'relay' ? 'Relay' : 'Direct P2P';
     this.setConnLed('wait', `${modeBadge} · ${roomCode}`);
-    this.setStatus(
-      `Davet kodu (${roomCode}) kopyalandı · ${modeBadge}${this.localFakeIp ? ` · Sanal IP: ${this.localFakeIp}` : ''}!`,
-      'ok'
-    );
+    this.setStatus(`Davet kodu (${roomCode}) kopyalandı · ${modeBadge}!`, 'ok');
 
     try {
       const offerPayload = await this.transport.createHostOfferPayload({
@@ -1738,9 +1841,7 @@ class Mrtcade {
           privacyMode: this.settings.privacyMode,
           fakeIp: info.fakeIp,
         });
-        const pill = $('fakeip-pill');
-        pill.textContent = `${tr(this.settings.lang, 'pillVirtualIp')}: ${info.fakeIp}`;
-        pill.classList.remove('hidden');
+        this.updateVirtualIpDisplay();
       }
     } else if (!serverUrl) {
       this.transport.configureNetwork({
@@ -1791,7 +1892,7 @@ class Mrtcade {
   private async onPeerConnected(): Promise<void> {
     this.connected = true;
     this.mouseAuthority = 'host';
-    this.setConnLed('on', this.peerFakeIp ? `bağlı · ${this.peerFakeIp}` : 'bağlı');
+    this.setConnLed('on', 'bağlı');
     $<HTMLButtonElement>('btn-resync').disabled = false;
     this.engine?.setPaused(true);
     this.updateWebMouseToolbar();
@@ -1816,25 +1917,24 @@ class Mrtcade {
     }
   }
 
-  private onPeerDisconnected(reason: string): void {
+  private onPeerDisconnected(reason: string, peerRole?: 'host' | 'guest'): void {
+    const wasHost = this.role === 'host';
+    const hostLeft = peerRole === 'host' || (!wasHost && this.connected);
+    this.stopRoomHeartbeat();
     this.roomSignaler.destroy();
-    if (!this.connected) {
+    this.transport.destroy();
+    if (!this.connected && !this.activeHostedRoomCode) {
       this.setConnLed('err', 'bağlanamadı');
       this.setStatus(`${reason}. Yeni bir davet kodu oluşturup tekrar deneyin.`, 'err');
+      this.updateStageStatusOverlay();
       return;
     }
     this.connected = false;
-    if (this.activeHostedRoomCode) {
-      this.roomSignaler.sendRoomHeartbeat({
-        roomCode: this.activeHostedRoomCode,
-        p2pConnected: false,
-        iceType: 'unknown',
-        rttMs: 0,
-        fps: 0,
-      });
-    }
+    this.activeHostedRoomCode = '';
     this.peerRomHash = '';
     this.peerFakeIp = '';
+    this.manualRomRequiredName = '';
+    document.getElementById('sso-btn-pick-rom')?.classList.add('hidden');
     this.stopRemotePlay(false);
     this.engine?.setConnected(false);
     this.engine?.setPaused(false);
@@ -1843,12 +1943,31 @@ class Mrtcade {
       this.core.setRemotePlayHostMode(false);
       this.core.setMouseAuthority(true);
     }
-    this.manualRomRequiredName = '';
-    document.getElementById('sso-btn-pick-rom')?.classList.add('hidden');
     this.setConnLed('err', 'bağlantı koptu');
     $<HTMLButtonElement>('btn-resync').disabled = true;
     this.updateWebMouseToolbar();
-    this.setStatus('Bağlantı koptu. Oyun tek kişilik devam ediyor.', 'err');
+    this.updateStageStatusOverlay();
+
+    const isEn = this.settings.lang === 'en';
+    if (hostLeft) {
+      this.closeActiveGame();
+      this.setStatus(
+        isEn ? 'Host left the lobby — returning to Hub.' : 'Oda sahibi lobiden ayrıldı — ana menüye dönülüyor.',
+        'warn'
+      );
+      if (this.bigPicture?.isActive()) {
+        this.bigPicture.setTab('lobby');
+      } else {
+        this.setView('hub');
+      }
+      this.syncDiscordPresence('In Lobby', 'mrtcade', false);
+      return;
+    }
+
+    this.setStatus(
+      isEn ? 'Guest left the lobby — continuing solo.' : 'Misafir lobiden ayrıldı — tek kişilik devam ediliyor.',
+      'warn'
+    );
     if (this.currentRom) {
       const cleanName = this.currentRom.name.replace(/\.[^.]+$/, '');
       this.syncDiscordPresence(`Playing ${cleanName}`, `${this.currentRom.consoleType.toUpperCase()} · Solo`, false);
@@ -1863,7 +1982,7 @@ class Mrtcade {
         this.peerRomHash = String(msg.payload?.romHash ?? '');
         if (fip) this.peerFakeIp = fip;
         if (nick) {
-          this.setConnLed('on', fip ? `${nick} · ${fip}` : `bağlı · ${nick}`);
+          this.setConnLed('on', `bağlı · ${nick}`);
         }
         if (this.role === 'host' && this.currentRom) {
           if (this.shouldUseRemotePlay(this.currentRom.consoleType)) {
@@ -2208,6 +2327,14 @@ class Mrtcade {
         break;
       }
 
+      case 'PEER_LEFT': {
+        this.onPeerDisconnected(
+          String(msg.payload?.reason || 'peer_left'),
+          this.role === 'guest' ? 'host' : 'guest'
+        );
+        break;
+      }
+
       case 'CHAT': {
         const nick = String(msg.payload?.nick || 'Arkadaş').slice(0, 24);
         const text = String(msg.payload?.text || '').slice(0, 160);
@@ -2416,7 +2543,7 @@ class Mrtcade {
 
     document.querySelectorAll<HTMLButtonElement>('[data-arch-src]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const src = btn.dataset.archSrc as 'custom' | 'nes' | 'gba' | 'ps1' | 'flash';
+        const src = btn.dataset.archSrc as 'custom' | 'nes' | 'gba' | 'ps1' | 'flash' | 'steam';
         if (src) this.openArchiveLibrary(src);
       });
     });
@@ -2427,10 +2554,29 @@ class Mrtcade {
 
     const form = $<HTMLFormElement>('flib-search-form');
     const searchInput = $<HTMLInputElement>('flib-search-input');
+    let steamSearchTimer: number | null = null;
+    searchInput.addEventListener('input', () => {
+      if (this.flibMode !== 'steam') return;
+      if (steamSearchTimer !== null) clearTimeout(steamSearchTimer);
+      steamSearchTimer = window.setTimeout(() => {
+        this.flibQuery = searchInput.value.trim();
+        this.flibSteamLimit = 60;
+        if (this.flibQuery) this.flibSteamLetter = '';
+        this.renderSteamAlphaBar();
+        this.renderSteamArchiveCards();
+      }, 80);
+    });
     form.addEventListener('submit', (e) => {
       e.preventDefault();
       this.flibQuery = searchInput.value.trim();
       this.flibPage = 1;
+      if (this.flibMode === 'steam') {
+        this.flibSteamLimit = 60;
+        if (this.flibQuery) this.flibSteamLetter = '';
+        this.renderSteamAlphaBar();
+        this.renderSteamArchiveCards();
+        return;
+      }
       if (this.flibQuery) {
         this.flibCategory = '';
       } else if (!this.flibCategory) {
@@ -2440,8 +2586,35 @@ class Mrtcade {
       void this.fetchFlashLibrary(false);
     });
 
+    // Keyboard A–Z quick jump while browsing Steam Archives (when search box is not focused)
+    this.flashLibDialog.addEventListener('keydown', (e) => {
+      if (this.flibMode !== 'steam' || !this.flashLibDialog.open) return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const ae = document.activeElement;
+      if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA')) return;
+      if (e.key === 'Backspace') {
+        if (this.flibSteamLetter) {
+          e.preventDefault();
+          this.jumpToSteamLetter('');
+        }
+        return;
+      }
+      if (/^[a-zA-Z]$/.test(e.key)) {
+        e.preventDefault();
+        this.jumpToSteamLetter(e.key.toUpperCase());
+      } else if (/^[0-9#]$/.test(e.key)) {
+        e.preventDefault();
+        this.jumpToSteamLetter('#');
+      }
+    });
+
     $('btn-flib-more').addEventListener('click', () => {
       if (this.flibBusy) return;
+      if (this.flibMode === 'steam') {
+        this.flibSteamLimit += 60;
+        this.renderSteamArchiveCards();
+        return;
+      }
       this.flibPage++;
       void this.fetchFlashLibrary(true);
     });
@@ -2484,6 +2657,11 @@ class Mrtcade {
       countEl.textContent = tr(lang, 'archGbaSub');
       iconEl.innerHTML = '<rect x="2.5" y="7" width="19" height="10" rx="3"/><path d="M7 12h3M8.5 10.5v3"/>';
       searchInput.placeholder = tr(lang, 'hubSearchPh');
+    } else if (mode === 'steam') {
+      heading.textContent = 'Steam Library';
+      countEl.textContent = 'Owned Steam Games · A–Z Jump · 1-Click Install & Play';
+      iconEl.innerHTML = '<circle cx="12" cy="12" r="9"/><circle cx="15" cy="9.5" r="2.2"/><path d="M7.5 14.5l4-1.8 2.1-2.1"/>';
+      searchInput.placeholder = 'Search your Steam library (e.g. Kingdom Come)…';
     } else if (mode === 'ps1') {
       heading.textContent = tr(lang, 'archPs1Title');
       countEl.textContent = tr(lang, 'archPs1Sub');
@@ -2500,15 +2678,19 @@ class Mrtcade {
       this.flibQuery = '';
       searchInput.value = '';
       this.flibPage = 1;
+      this.flibSteamLetter = '';
+      this.flibSteamLimit = 60;
       this.flibCategory = mode === 'flash' ? 'popular-2p' : mode === 'ps1' ? 'homebrew' : 'all';
       this.renderFlashCategories();
     }
+    const alphaBar = document.getElementById('flib-alpha');
+    if (alphaBar) alphaBar.classList.toggle('hidden', mode !== 'steam');
 
     if (!this.flashLibDialog.open) {
       this.flashLibDialog.showModal();
     }
 
-    if (modeChanged || !this.flibLoadedModes[mode] || this.flibCategory === 'cached' || mode === 'custom' || mode.startsWith('key:')) {
+    if (modeChanged || !this.flibLoadedModes[mode] || this.flibCategory === 'cached' || mode === 'custom' || mode === 'steam' || mode.startsWith('key:')) {
       this.flibLoadedModes[mode] = true;
       void this.fetchFlashLibrary(false);
     }
@@ -2526,14 +2708,22 @@ class Mrtcade {
       { id: 'ps1', label: 'PS1' },
       { id: 'flash', label: 'Flash' },
     ];
+    const steamCats = [
+      { id: 'all', label: tr(this.settings.lang, 'hubAll') },
+      { id: 'not-installed', label: 'Not Installed' },
+      { id: 'installed', label: 'Installed' },
+      { id: 'most-played', label: 'Most Played' },
+    ];
     const cats =
-      this.flibMode === 'custom' || this.flibMode.startsWith('key:')
-        ? customCats
-        : this.flibMode === 'nes' || this.flibMode === 'gba'
-          ? NES_CATEGORIES
-          : this.flibMode === 'ps1'
-            ? PS1_CATEGORIES
-            : FLASH_CATEGORIES;
+      this.flibMode === 'steam'
+        ? steamCats
+        : this.flibMode === 'custom' || this.flibMode.startsWith('key:')
+          ? customCats
+          : this.flibMode === 'nes' || this.flibMode === 'gba'
+            ? NES_CATEGORIES
+            : this.flibMode === 'ps1'
+              ? PS1_CATEGORIES
+              : FLASH_CATEGORIES;
     for (const cat of cats) {
       const btn = document.createElement('button');
       btn.type = 'button';
@@ -2543,9 +2733,16 @@ class Mrtcade {
         this.flibCategory = cat.id;
         this.flibQuery = '';
         this.flibPage = 1;
+        this.flibSteamLimit = 60;
+        if (cat.id === 'most-played') this.flibSteamLetter = '';
         $<HTMLInputElement>('flib-search-input').value = '';
         this.renderFlashCategories();
-        void this.fetchFlashLibrary(false);
+        if (this.flibMode === 'steam') {
+          this.renderSteamAlphaBar();
+          this.renderSteamArchiveCards();
+        } else {
+          void this.fetchFlashLibrary(false);
+        }
       });
       bar.appendChild(btn);
     }
@@ -2606,6 +2803,17 @@ class Mrtcade {
         statusEl.textContent = filtered.length > 0 ? tr(this.settings.lang, 'archDefaultStatus') : tr(this.settings.lang, 'libKeyEmptyGames');
         this.renderCustomArchiveCards(filtered);
         moreBtn.classList.add('hidden');
+        return;
+      }
+
+      if (mode === 'steam') {
+        statusEl.textContent = 'Reading local Steam library…';
+        if (this.flibSteamItems.length === 0) {
+          this.flibSteamItems = await this.station.fetchOwnedSteamLibrary();
+        }
+        this.flibSteamLimit = 60;
+        this.renderSteamAlphaBar();
+        this.renderSteamArchiveCards();
         return;
       }
 
@@ -2799,6 +3007,290 @@ class Mrtcade {
     }
   }
 
+  private getSteamTitleLetters(title: string): string[] {
+    const cleaned = String(title || '').replace(/^[^a-zA-Z0-9]+/, '');
+    const ch = cleaned.charAt(0).toUpperCase();
+    const first = ch >= 'A' && ch <= 'Z' ? ch : '#';
+    const out = [first];
+    const noArt = cleaned.replace(/^(the|a|an)\s+/i, '');
+    if (noArt !== cleaned && noArt.length > 0) {
+      const ch2 = noArt.charAt(0).toUpperCase();
+      const second = ch2 >= 'A' && ch2 <= 'Z' ? ch2 : '#';
+      if (second !== first) out.push(second);
+    }
+    return out;
+  }
+
+  private bindDownloadsModal(): void {
+    const dlg = document.getElementById('downloads-modal') as HTMLDialogElement | null;
+    const body = document.getElementById('desktop-downloads-body');
+    const summaryEl = document.getElementById('desktop-dl-summary');
+    const topBadge = document.getElementById('top-dl-badge');
+
+    const renderDesktopDl = () => {
+      const sum = downloadManager.getSummary();
+      if (topBadge) {
+        if (sum.activeCount > 0) {
+          topBadge.textContent = sum.avgPct > 0 ? `${sum.activeCount} · ${sum.avgPct}%` : String(sum.activeCount);
+          topBadge.classList.remove('hidden');
+        } else {
+          topBadge.classList.add('hidden');
+        }
+      }
+      if (summaryEl) {
+        const spd = formatSpeed(sum.totalSpeedBps);
+        summaryEl.textContent =
+          sum.activeCount > 0
+            ? `${sum.activeCount} active${spd ? ` · ${spd}` : ''} · ${sum.avgPct}%`
+            : 'Live Steam & mrtcade download tracker';
+      }
+      if (body && dlg?.open) {
+        renderDownloadListInto(body, {
+          showHeader: false,
+          onPlaySteam: (appId, title) => {
+            void this.station.openSteamUri(`steam://rungameid/${appId}`, title);
+          },
+          onPlayRom: async (hash) => {
+            dlg.close();
+            const rom = await romCache.get(hash);
+            if (rom) await this.selectAndSyncRom(rom);
+          },
+          onOpenSteamDownloads: () => {
+            void this.station.openSteamUri('steam://open/downloads', 'Steam Downloads');
+          },
+        });
+      }
+    };
+
+    downloadManager.subscribe(renderDesktopDl);
+
+    document.getElementById('btn-downloads-top')?.addEventListener('click', () => {
+      if (!dlg) return;
+      if (!dlg.open) dlg.showModal();
+      downloadManager.setFastPolling(true);
+      renderDesktopDl();
+      void downloadManager.pollNow();
+    });
+    document.getElementById('btn-dl-close')?.addEventListener('click', () => {
+      dlg?.close();
+    });
+    document.getElementById('btn-dl-clear')?.addEventListener('click', () => {
+      downloadManager.clearCompleted();
+    });
+    document.getElementById('btn-dl-open-steam')?.addEventListener('click', () => {
+      void this.station.openSteamUri('steam://open/downloads', 'Steam Downloads');
+    });
+    dlg?.addEventListener('close', () => {
+      downloadManager.setFastPolling(false);
+    });
+    dlg?.addEventListener('click', (e) => {
+      if (e.target === dlg) dlg.close();
+    });
+  }
+
+  private getFilteredSteamBase(): SteamArchiveGame[] {
+    let list = this.flibSteamItems;
+    if (this.flibCategory === 'installed') {
+      list = list.filter((g) => g.installed);
+    } else if (this.flibCategory === 'not-installed') {
+      list = list.filter((g) => !g.installed);
+    } else if (this.flibCategory === 'most-played') {
+      list = [...list].filter((g) => g.playtimeSec > 0).sort((a, b) => b.playtimeSec - a.playtimeSec);
+    }
+    const q = this.flibQuery.trim().toLowerCase();
+    if (q) {
+      list = list.filter((g) => g.title.toLowerCase().includes(q) || g.appId === q);
+    }
+    return list;
+  }
+
+  private jumpToSteamLetter(letter: string): void {
+    this.flibSteamLetter = this.flibSteamLetter === letter ? '' : letter;
+    this.flibSteamLimit = 60;
+    if (this.flibCategory === 'most-played' && this.flibSteamLetter) {
+      this.flibCategory = 'all';
+      this.renderFlashCategories();
+    }
+    this.renderSteamAlphaBar();
+    this.renderSteamArchiveCards();
+    const body = this.flashLibDialog.querySelector<HTMLElement>('.flib-body');
+    if (body) body.scrollTop = 0;
+  }
+
+  private renderSteamAlphaBar(): void {
+    const bar = document.getElementById('flib-alpha');
+    if (!bar) return;
+    if (this.flibMode !== 'steam') {
+      bar.classList.add('hidden');
+      return;
+    }
+    bar.classList.remove('hidden');
+    bar.innerHTML = '';
+
+    const base = this.getFilteredSteamBase();
+    const counts = new Map<string, number>();
+    for (const g of base) {
+      for (const l of this.getSteamTitleLetters(g.title)) {
+        counts.set(l, (counts.get(l) || 0) + 1);
+      }
+    }
+
+    const letters = ['', '#', ...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('')];
+    for (const l of letters) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      const isAll = l === '';
+      const cnt = isAll ? base.length : (counts.get(l) || 0);
+      btn.className = 'flib-alpha-btn' + (this.flibSteamLetter === l ? ' active' : '');
+      btn.textContent = isAll ? 'ALL' : l;
+      btn.disabled = !isAll && cnt === 0;
+      if (!isAll && cnt > 0) btn.title = `${l} (${cnt})`;
+      btn.addEventListener('click', () => {
+        if (isAll) {
+          this.flibSteamLetter = '';
+          this.flibSteamLimit = 60;
+          this.renderSteamAlphaBar();
+          this.renderSteamArchiveCards();
+          const body = this.flashLibDialog.querySelector<HTMLElement>('.flib-body');
+          if (body) body.scrollTop = 0;
+        } else {
+          this.jumpToSteamLetter(l);
+        }
+      });
+      bar.appendChild(btn);
+    }
+  }
+
+  private renderSteamArchiveCards(): void {
+    const grid = $('flib-grid');
+    const countEl = $('flib-count');
+    const statusEl = $('flib-status');
+    const moreBtn = $<HTMLButtonElement>('btn-flib-more');
+    grid.innerHTML = '';
+
+    let filtered = this.getFilteredSteamBase();
+    if (this.flibSteamLetter) {
+      filtered = filtered.filter((g) => this.getSteamTitleLetters(g.title).includes(this.flibSteamLetter));
+    }
+
+    const installedCount = this.flibSteamItems.filter((g) => g.installed).length;
+    countEl.textContent =
+      this.flibSteamLetter
+        ? `${filtered.length} games starting with "${this.flibSteamLetter}" · ${this.flibSteamItems.length} owned (${installedCount} installed)`
+        : `${filtered.length} owned Steam games · ${installedCount} installed`;
+
+    if (this.flibSteamItems.length === 0) {
+      statusEl.textContent = 'No local Steam installation found on this PC.';
+      grid.innerHTML = '<div class="flib-empty">Steam was not detected locally. Install Steam on Windows to browse and 1-click install your Steam library from mrtcade.</div>';
+      moreBtn.classList.add('hidden');
+      return;
+    }
+
+    if (filtered.length === 0) {
+      statusEl.textContent = 'No matching Steam games found.';
+      grid.innerHTML = '<div class="flib-empty">No matching Steam games in this filter. Click ALL or try another letter/search.</div>';
+      moreBtn.classList.add('hidden');
+      return;
+    }
+
+    statusEl.textContent = 'Click any letter (A–Z) or press a key to jump instantly. Click a game to Install or Play via Steam.';
+
+    const slice = filtered.slice(0, this.flibSteamLimit);
+    for (const item of slice) {
+      const card = document.createElement('button');
+      card.type = 'button';
+      card.className = 'fcard';
+
+      const thumb = document.createElement('div');
+      thumb.className = 'fcard-thumb';
+
+      const fallback = document.createElement('div');
+      fallback.className = 'fcard-fallback';
+      fallback.innerHTML = `<svg class="i" style="width:28px;height:28px;color:var(--signal)" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="15" cy="9.5" r="2.2"/><path d="M7.5 14.5l4-1.8 2.1-2.1"/></svg><span>STEAM</span>`;
+
+      const primaryCover = `https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${encodeURIComponent(item.appId)}/library_600x900.jpg`;
+      const fallbacks = buildStationCoverFallbacks({ steamAppId: item.appId });
+      let fbIdx = 0;
+      const img = document.createElement('img');
+      img.referrerPolicy = 'no-referrer';
+      img.src = primaryCover;
+      img.alt = item.title;
+      img.loading = 'lazy';
+      img.onerror = () => {
+        if (fbIdx < fallbacks.length) {
+          img.src = fallbacks[fbIdx++];
+          return;
+        }
+        img.remove();
+        thumb.appendChild(fallback);
+      };
+      thumb.appendChild(img);
+
+      const badge = document.createElement('span');
+      badge.className = 'fcard-badge' + (item.installed ? ' cached' : '');
+      badge.textContent = item.installed ? 'INSTALLED' : 'STEAM';
+      thumb.appendChild(badge);
+
+      if (item.playtimeSec > 0) {
+        const ptTag = document.createElement('span');
+        ptTag.className = 'fcard-dl';
+        ptTag.textContent = formatPlaytime(item.playtimeSec);
+        thumb.appendChild(ptTag);
+      }
+
+      const veil = document.createElement('div');
+      veil.className = 'fcard-play-veil';
+      const pill = document.createElement('span');
+      pill.className = 'fcard-play-pill';
+      pill.textContent = item.installed ? 'PLAY' : 'INSTALL';
+      veil.appendChild(pill);
+      thumb.appendChild(veil);
+
+      const info = document.createElement('div');
+      info.className = 'fcard-info';
+      const ttl = document.createElement('div');
+      ttl.className = 'fcard-title';
+      ttl.textContent = item.title;
+      const meta = document.createElement('div');
+      meta.className = 'fcard-meta';
+      const parts: string[] = [];
+      parts.push(item.installed ? 'Ready to Play' : '1-Click Download');
+      if (item.playtimeSec > 0) parts.push(formatPlaytime(item.playtimeSec));
+      meta.textContent = parts.join(' · ');
+      info.append(ttl, meta);
+
+      card.append(thumb, info);
+      card.addEventListener('click', async () => {
+        if (item.installed) {
+          statusEl.textContent = `Launching ${item.title} via Steam…`;
+          const res = await this.station.openSteamUri(`steam://rungameid/${item.appId}`, item.title);
+          if (!res.ok && res.error) statusEl.textContent = res.error;
+        } else {
+          statusEl.textContent = `Starting fast Steam install for ${item.title} (tracking live in Downloads)…`;
+          const res = await downloadManager.startSteamInstall(item.appId, item.title);
+          if (!res.ok && res.error) {
+            statusEl.textContent = res.error;
+          } else {
+            this.flashLibDialog.close();
+            const dlDlg = document.getElementById('downloads-modal') as HTMLDialogElement | null;
+            if (dlDlg && !dlDlg.open) {
+              dlDlg.showModal();
+              downloadManager.setFastPolling(true);
+              void downloadManager.pollNow();
+            }
+          }
+        }
+      });
+
+      grid.appendChild(card);
+    }
+
+    const remaining = filtered.length - slice.length;
+    moreBtn.classList.toggle('hidden', remaining <= 0);
+    moreBtn.disabled = false;
+    moreBtn.textContent = remaining > 0 ? `${tr(this.settings.lang, 'archMoreBtn')} (+${remaining})` : tr(this.settings.lang, 'archMoreBtn');
+  }
+
   private renderNesCards(): void {
     const grid = $('flib-grid');
     grid.innerHTML = '';
@@ -2871,47 +3363,60 @@ class Mrtcade {
 
   private async launchNesArchiveItem(
     item: NesArchiveItem,
-    card: HTMLButtonElement,
-    thumb: HTMLDivElement
+    card?: HTMLButtonElement,
+    thumb?: HTMLDivElement,
+    overrideCon?: 'nes' | 'gba',
+    onProgress?: (text: string) => void
   ): Promise<void> {
     const launchTok = this.beginExclusiveLaunch(`nes-arch:${item.id}`);
     if (launchTok === null) return;
-    const statusEl = $('flib-status');
+    const statusEl = document.getElementById('flib-status');
 
     if (item.cachedHash) {
       const cached = await romCache.get(item.cachedHash);
       if (launchTok !== this.launchSeq) return;
       if (cached) {
-        this.flashLibDialog.close();
+        if (this.flashLibDialog.open) this.flashLibDialog.close();
         this.roomSignaler.updateActiveGame(cached.name, cached.consoleType);
         await this.selectAndSyncRom(cached);
         return;
       }
     }
 
-    card.classList.add('loading');
-    const prog = document.createElement('div');
-    prog.className = 'fcard-prog';
-    prog.innerHTML = `<span class="fcard-prog-txt">İndiriliyor %0</span><div class="fcard-prog-bar"><div class="fcard-prog-fill"></div></div>`;
-    thumb.appendChild(prog);
-    const txtEl = prog.querySelector('.fcard-prog-txt') as HTMLElement;
-    const fillEl = prog.querySelector('.fcard-prog-fill') as HTMLElement;
+    card?.classList.add('loading');
+    let prog: HTMLDivElement | null = null;
+    let txtEl: HTMLElement | null = null;
+    let fillEl: HTMLElement | null = null;
+    if (thumb) {
+      prog = document.createElement('div');
+      prog.className = 'fcard-prog';
+      prog.innerHTML = `<span class="fcard-prog-txt">İndiriliyor %0</span><div class="fcard-prog-bar"><div class="fcard-prog-fill"></div></div>`;
+      thumb.appendChild(prog);
+      txtEl = prog.querySelector('.fcard-prog-txt') as HTMLElement;
+      fillEl = prog.querySelector('.fcard-prog-fill') as HTMLElement;
+    }
 
+    const dlId = `nes-${item.id}`;
     try {
-      statusEl.textContent = `"${item.title}" Homebrew Hub üzerinden indiriliyor…`;
+      const targetCon: 'nes' | 'gba' = overrideCon || (this.flibMode === 'gba' ? 'gba' : 'nes');
+      downloadManager.beginRomDownload(dlId, item.title, targetCon, item.thumbUrl || '');
+      if (statusEl) statusEl.textContent = `"${item.title}" Homebrew Hub üzerinden indiriliyor…`;
+      onProgress?.('Downloading 0%…');
       const romBytes = await downloadNesRom(item.downloadUrl, (pct) => {
-        txtEl.textContent = `İndiriliyor %${pct}`;
-        fillEl.style.width = `${Math.max(10, pct)}%`;
+        if (txtEl) txtEl.textContent = `İndiriliyor %${pct}`;
+        if (fillEl) fillEl.style.width = `${Math.max(10, pct)}%`;
+        onProgress?.(`Downloading ${pct}%…`);
+        downloadManager.updateRomDownload(dlId, pct, `Downloading ${pct}%`);
       });
       if (launchTok !== this.launchSeq) {
-        prog.remove();
-        card.classList.remove('loading');
+        prog?.remove();
+        card?.classList.remove('loading');
         return;
       }
 
-      txtEl.textContent = 'Hazırlanıyor…';
+      if (txtEl) txtEl.textContent = 'Hazırlanıyor…';
+      onProgress?.('Preparing ROM…');
       const sha256 = await computeSha256Hex(romBytes);
-      const targetCon: 'nes' | 'gba' = this.flibMode === 'gba' ? 'gba' : 'nes';
       const defaultExt = targetCon === 'gba' ? (item.fileName.toLowerCase().endsWith('.gbc') ? '.gbc' : item.fileName.toLowerCase().endsWith('.gb') ? '.gb' : '.gba') : '.nes';
       const safeName = `${item.title.replace(/[\\/:*?"<>|]+/g, '').trim() || item.id}${defaultExt}`;
       const rom: RomInfo = {
@@ -2932,13 +3437,15 @@ class Mrtcade {
       };
 
       void romCache.put(rom);
-      this.flashLibDialog.close();
+      downloadManager.finishRomDownload(dlId, sha256);
+      if (this.flashLibDialog.open) this.flashLibDialog.close();
       this.roomSignaler.updateActiveGame(rom.name, rom.consoleType);
       await this.selectAndSyncRom(rom);
     } catch (err: any) {
-      statusEl.textContent = `"${item.title}" açılamadı: ${err?.message ?? err}`;
-      prog.remove();
-      card.classList.remove('loading');
+      downloadManager.failRomDownload(dlId, err?.message ?? String(err));
+      if (statusEl) statusEl.textContent = `"${item.title}" açılamadı: ${err?.message ?? err}`;
+      prog?.remove();
+      card?.classList.remove('loading');
     }
   }
 
@@ -3013,56 +3520,69 @@ class Mrtcade {
 
   private async launchFlashArchiveItem(
     item: FlashArchiveItem,
-    card: HTMLButtonElement,
-    thumb: HTMLDivElement
+    card?: HTMLButtonElement,
+    thumb?: HTMLDivElement,
+    onProgress?: (text: string) => void
   ): Promise<void> {
     const launchTok = this.beginExclusiveLaunch(`flash-arch:${item.id}`);
     if (launchTok === null) return;
-    const statusEl = $('flib-status');
+    const statusEl = document.getElementById('flib-status');
 
     // Fast path: load straight from local IndexedDB cache
     if (item.cachedHash) {
       const cached = await romCache.get(item.cachedHash);
       if (launchTok !== this.launchSeq) return;
       if (cached) {
-        this.flashLibDialog.close();
+        if (this.flashLibDialog.open) this.flashLibDialog.close();
         this.roomSignaler.updateActiveGame(cached.name, cached.consoleType);
         await this.selectAndSyncRom(cached);
         return;
       }
     }
 
-    card.classList.add('loading');
-    const prog = document.createElement('div');
-    prog.className = 'fcard-prog';
-    prog.innerHTML = `<span class="fcard-prog-txt">SWF bulunuyor…</span><div class="fcard-prog-bar"><div class="fcard-prog-fill"></div></div>`;
-    thumb.appendChild(prog);
-    const txtEl = prog.querySelector('.fcard-prog-txt') as HTMLElement;
-    const fillEl = prog.querySelector('.fcard-prog-fill') as HTMLElement;
+    card?.classList.add('loading');
+    let prog: HTMLDivElement | null = null;
+    let txtEl: HTMLElement | null = null;
+    let fillEl: HTMLElement | null = null;
+    if (thumb) {
+      prog = document.createElement('div');
+      prog.className = 'fcard-prog';
+      prog.innerHTML = `<span class="fcard-prog-txt">SWF bulunuyor…</span><div class="fcard-prog-bar"><div class="fcard-prog-fill"></div></div>`;
+      thumb.appendChild(prog);
+      txtEl = prog.querySelector('.fcard-prog-txt') as HTMLElement;
+      fillEl = prog.querySelector('.fcard-prog-fill') as HTMLElement;
+    }
 
+    const dlId = `flash-${item.id}`;
     try {
-      statusEl.textContent = `"${item.title}" için SWF dosyası aranıyor…`;
+      downloadManager.beginRomDownload(dlId, item.title, 'flash', item.thumbUrl || '');
+      if (statusEl) statusEl.textContent = `"${item.title}" için SWF dosyası aranıyor…`;
+      onProgress?.('Resolving SWF…');
       const { fileName, size } = await resolvePrimarySwfFile(item.id);
       if (launchTok !== this.launchSeq) {
-        prog.remove();
-        card.classList.remove('loading');
+        prog?.remove();
+        card?.classList.remove('loading');
         return;
       }
 
-      txtEl.textContent = 'İndiriliyor %0';
-      statusEl.textContent = `"${item.title}" indiriliyor (${(size / 1024).toFixed(0)} KB)…`;
+      if (txtEl) txtEl.textContent = 'İndiriliyor %0';
+      if (statusEl) statusEl.textContent = `"${item.title}" indiriliyor (${(size / 1024).toFixed(0)} KB)…`;
+      onProgress?.(`Downloading (${(size / 1024).toFixed(0)} KB)…`);
 
       const swfBytes = await downloadFlashSwf(item.id, fileName, size, (pct) => {
-        txtEl.textContent = `İndiriliyor %${pct}`;
-        fillEl.style.width = `${Math.max(8, pct)}%`;
+        if (txtEl) txtEl.textContent = `İndiriliyor %${pct}`;
+        if (fillEl) fillEl.style.width = `${Math.max(8, pct)}%`;
+        onProgress?.(`Downloading ${pct}%…`);
+        downloadManager.updateRomDownload(dlId, pct, `Downloading ${pct}%`, Math.round((pct / 100) * size), size);
       });
       if (launchTok !== this.launchSeq) {
-        prog.remove();
-        card.classList.remove('loading');
+        prog?.remove();
+        card?.classList.remove('loading');
         return;
       }
 
-      txtEl.textContent = 'Hazırlanıyor…';
+      if (txtEl) txtEl.textContent = 'Hazırlanıyor…';
+      onProgress?.('Preparing SWF…');
       const sha256 = await computeSha256Hex(swfBytes);
       const safeName = `${item.title.replace(/[\\/:*?"<>|]+/g, '').trim() || item.id}.swf`;
       const rom: RomInfo = {
@@ -3081,13 +3601,15 @@ class Mrtcade {
       };
 
       void romCache.put(rom);
-      this.flashLibDialog.close();
+      downloadManager.finishRomDownload(dlId, sha256);
+      if (this.flashLibDialog.open) this.flashLibDialog.close();
       this.roomSignaler.updateActiveGame(rom.name, rom.consoleType);
       await this.selectAndSyncRom(rom);
     } catch (err: any) {
-      statusEl.textContent = `"${item.title}" açılamadı: ${err?.message ?? err}`;
-      prog.remove();
-      card.classList.remove('loading');
+      downloadManager.failRomDownload(dlId, err?.message ?? String(err));
+      if (statusEl) statusEl.textContent = `"${item.title}" açılamadı: ${err?.message ?? err}`;
+      prog?.remove();
+      card?.classList.remove('loading');
     }
   }
 
@@ -3572,6 +4094,49 @@ class Mrtcade {
       this.renderStationPanel();
       this.renderHubGrid();
       if (this.bigPicture?.isActive()) this.bigPicture.renderCurrentTab();
+    });
+
+    document.getElementById('btn-station-add-game')?.addEventListener('click', async () => {
+      if (!this.station.isDesktopHostAvailable()) {
+        setSt(tr(this.settings.lang, 'stDesktopOnly'));
+        return;
+      }
+      const picked = await this.station.pickFile('Select Game File (EXE / ISO / CHD / XEX / NSP)', 'game');
+      if (!picked) return;
+      const parts = picked.split(/[\\/]/);
+      const fileName = parts[parts.length - 1] || 'Game';
+      const parentName = parts.length >= 2 ? parts[parts.length - 2] : '';
+      const ext = (fileName.match(/\.([^.]+)$/)?.[1] || '').toLowerCase();
+      let defaultSys = 'pc';
+      if (['rvz', 'wbfs', 'gcm'].includes(ext)) defaultSys = 'gc';
+      else if (['nsp', 'xci'].includes(ext)) defaultSys = 'switch';
+      else if (['xex'].includes(ext)) defaultSys = 'x360';
+      else if (['wua', 'wux'].includes(ext)) defaultSys = 'wiiu';
+      else if (['cso'].includes(ext)) defaultSys = 'psp';
+      else if (['iso', 'chd'].includes(ext)) defaultSys = 'ps2';
+      else if (['nes'].includes(ext)) defaultSys = 'nes';
+      else if (['sfc', 'smc'].includes(ext)) defaultSys = 'snes';
+      else if (['gba'].includes(ext)) defaultSys = 'gba';
+      else if (['md', 'gen'].includes(ext)) defaultSys = 'sega';
+      else if (['swf'].includes(ext)) defaultSys = 'flash';
+
+      const stem = fileName.replace(/\.[^.]+$/, '');
+      const generic = ['default', 'eboot', 'game', 'rdr', 'rdr2', 'launcher', 'start'].includes(stem.toLowerCase());
+      const suggested = generic && parentName ? parentName : stem;
+      const chosenTitle = window.prompt('Game Title:', suggested)?.trim() || suggested;
+      const chosenSys = window.prompt('System ID (pc, ps2, ps3, x360, psp, gc, wii, wiiu, switch, ps1_ext, nes, snes, gba, sega):', defaultSys)?.trim().toLowerCase() || defaultSys;
+      await this.station.addManualGame({ path: picked, title: chosenTitle, system: chosenSys });
+      setSt(`Added "${chosenTitle}" (${chosenSys.toUpperCase()})`);
+      this.renderStationPanel();
+      this.renderHubGrid();
+      if (this.bigPicture?.isActive()) this.bigPicture.renderCurrentTab();
+    });
+
+    document.getElementById('btn-station-restore-hidden')?.addEventListener('click', async () => {
+      await this.station.restoreHiddenGames();
+      setSt('Hidden games restored. Run Scan All Folders to refresh.');
+      this.renderStationPanel();
+      this.renderHubGrid();
     });
 
     // Add Custom System / Emulator Core / Library form
@@ -4456,44 +5021,168 @@ class Mrtcade {
     }
   }
 
+  private spectatingTimeoutId: number | null = null;
+
+  private async sendBinaryChunksToSpectator(
+    dc: RTCDataChannel,
+    kindByte: number,
+    bytes: Uint8Array,
+    doneMsg: Record<string, unknown>
+  ): Promise<void> {
+    const CHUNK = 16000;
+    for (let off = 0; off < bytes.byteLength; off += CHUNK) {
+      if (dc.readyState !== 'open') return;
+      while (dc.bufferedAmount > 256 * 1024 && dc.readyState === 'open') {
+        await new Promise((r) => setTimeout(r, 8));
+      }
+      if (dc.readyState !== 'open') return;
+      const slice = bytes.subarray(off, Math.min(off + CHUNK, bytes.byteLength));
+      const pkt = new Uint8Array(1 + slice.byteLength);
+      pkt[0] = kindByte;
+      pkt.set(slice, 1);
+      dc.send(pkt);
+    }
+    if (dc.readyState === 'open') {
+      dc.send(JSON.stringify(doneMsg));
+    }
+  }
+
+  private async pushSpectatorStateSync(spectatorId: string): Promise<void> {
+    const entry = this.spectatorSyncDcs.get(spectatorId);
+    if (!entry || entry.sending || entry.dc.readyState !== 'open' || !this.core) return;
+    entry.sending = true;
+    try {
+      const frame = this.engine?.getCurrentFrame() ?? 0;
+      const stateBytes = await this.core.saveStateAsync();
+      if (stateBytes && stateBytes.byteLength > 0 && entry.dc.readyState === 'open') {
+        await this.sendBinaryChunksToSpectator(entry.dc, 0x02, stateBytes, {
+          t: 'state_done',
+          frame,
+          size: stateBytes.byteLength,
+        });
+        entry.ready = true;
+        entry.lastResyncMs = performance.now();
+      }
+    } catch {
+      // ignore transient savestate failures
+    } finally {
+      entry.sending = false;
+    }
+  }
+
+  private broadcastSpectatorInput(frame: number, p1: number, p2: number): void {
+    if (this.spectatorSyncDcs.size === 0) return;
+    const pkt = new Uint8Array(13);
+    const dv = new DataView(pkt.buffer);
+    pkt[0] = 0x03;
+    dv.setUint32(1, frame >>> 0, true);
+    dv.setUint32(5, p1 >>> 0, true);
+    dv.setUint32(9, p2 >>> 0, true);
+    const now = performance.now();
+    for (const [sid, entry] of this.spectatorSyncDcs.entries()) {
+      if (!entry.ready || entry.dc.readyState !== 'open') continue;
+      try {
+        if (entry.dc.bufferedAmount < 128 * 1024) {
+          entry.dc.send(pkt);
+        }
+      } catch {}
+      // Periodic 8s deterministic state checkpoint so libretro spectators never drift
+      if (!entry.sending && now - entry.lastResyncMs > 8000) {
+        entry.lastResyncMs = now;
+        void this.pushSpectatorStateSync(sid);
+      }
+    }
+  }
+
   private bindSpectatorHostHooks(): void {
     this.roomSignaler.onSpectateJoin = async (spectatorId, nick) => {
       try {
+        const useDeterministicSync = Boolean(
+          this.core && !(this.core instanceof WebGameCore) && this.currentRom
+        );
         let stream: MediaStream | null = null;
-        if (this.core instanceof WebGameCore) {
-          stream = await this.core.captureGameStream(60);
-        } else if (typeof (this.canvas as any).captureStream === 'function') {
-          stream = (this.canvas as any).captureStream(60);
+        if (!useDeterministicSync) {
+          if (this.core instanceof WebGameCore) {
+            stream = await this.core.captureGameStream(30);
+          } else if (typeof (this.canvas as any).captureStream === 'function') {
+            stream = (this.canvas as any).captureStream(30);
+          }
+          if (!stream) return;
         }
-        if (!stream) return;
 
-        const iceServers = this.roomSignaler.sessionInfo?.iceServers ?? [
-          { urls: 'stun:stun.l.google.com:19302' },
-        ];
+        const iceServers =
+          this.roomSignaler.sessionInfo?.iceServers && this.roomSignaler.sessionInfo.iceServers.length > 0
+            ? this.roomSignaler.sessionInfo.iceServers
+            : [{ urls: 'stun:stun.l.google.com:19302' }, { urls: 'stun:stun.cloudflare.com:3478' }];
         const pc = new RTCPeerConnection({
           iceServers,
-          iceTransportPolicy:
-            this.settings.privacyMode === 'relay-fake-ip' && iceServers.some((s) => String(s.urls).includes('turn:'))
-              ? 'relay'
-              : 'all',
+          iceTransportPolicy: 'all',
         });
         this.spectatorPcs.set(spectatorId, pc);
-        for (const track of stream.getTracks()) {
-          pc.addTrack(track, stream);
-        }
-        const offer = await pc.createOffer();
-        await pc.setLocalDescription(offer);
-        await new Promise<void>((resolve) => {
-          if (pc.iceGatheringState === 'complete') return resolve();
-          const done = () => {
-            if (pc.iceGatheringState === 'complete') {
-              pc.removeEventListener('icegatheringstatechange', done);
-              resolve();
+        pc.onicecandidate = (ev) => {
+          if (ev.candidate) {
+            this.roomSignaler.sendSpectateIce(spectatorId, ev.candidate.toJSON());
+          }
+        };
+        pc.oniceconnectionstatechange = () => {
+          if (pc.iceConnectionState === 'failed' || pc.iceConnectionState === 'closed') {
+            try { pc.close(); } catch {}
+            this.spectatorPcs.delete(spectatorId);
+            this.spectatorSyncDcs.delete(spectatorId);
+          }
+        };
+
+        if (useDeterministicSync && this.currentRom) {
+          const romSnap = this.currentRom;
+          const dc = pc.createDataChannel('spectate-sync', { ordered: true });
+          dc.binaryType = 'arraybuffer';
+          const entry = { dc, ready: false, sending: false, lastResyncMs: performance.now() };
+          this.spectatorSyncDcs.set(spectatorId, entry);
+          dc.onopen = () => {
+            try {
+              dc.send(JSON.stringify({
+                t: 'init',
+                romName: romSnap.name,
+                romHash: romSnap.hash,
+                romSize: romSnap.data.byteLength,
+                consoleType: romSnap.consoleType,
+                frame: this.engine?.getCurrentFrame() ?? 0,
+              }));
+            } catch {}
+          };
+          dc.onclose = () => {
+            this.spectatorSyncDcs.delete(spectatorId);
+          };
+          dc.onmessage = async (ev) => {
+            if (typeof ev.data !== 'string') return;
+            let msg: any;
+            try { msg = JSON.parse(ev.data); } catch { return; }
+            if (msg.t === 'need_rom') {
+              if (!this.settings.allowAutoSendRom || !this.currentRom) {
+                try { dc.send(JSON.stringify({ t: 'rom_denied' })); } catch {}
+                return;
+              }
+              entry.sending = true;
+              try {
+                await this.sendBinaryChunksToSpectator(dc, 0x01, this.currentRom.data, {
+                  t: 'rom_done',
+                  size: this.currentRom.data.byteLength,
+                });
+              } finally {
+                entry.sending = false;
+              }
+            } else if (msg.t === 'ready') {
+              await this.pushSpectatorStateSync(spectatorId);
             }
           };
-          pc.addEventListener('icegatheringstatechange', done);
-          setTimeout(resolve, 2500);
-        });
+        } else if (stream) {
+          for (const track of stream.getTracks()) {
+            pc.addTrack(track, stream);
+          }
+        }
+
+        const offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
         if (pc.localDescription?.sdp) {
           this.roomSignaler.sendSpectateOffer(spectatorId, pc.localDescription.sdp);
           this.setStatus(`${nick} · ${tr(this.settings.lang, 'spectatorJoined')}`, 'info');
@@ -4509,44 +5198,259 @@ class Mrtcade {
       } catch {}
     };
 
+    this.roomSignaler.onSpectateIce = async (spectatorId, candidate) => {
+      const pc = this.spectatorPcs.get(spectatorId);
+      if (!pc) return;
+      try {
+        await pc.addIceCandidate(candidate);
+      } catch {}
+    };
+
     this.roomSignaler.onSpectateLeave = (spectatorId) => {
       const pc = this.spectatorPcs.get(spectatorId);
       if (pc) {
         try { pc.close(); } catch {}
         this.spectatorPcs.delete(spectatorId);
       }
+      this.spectatorSyncDcs.delete(spectatorId);
     };
   }
 
-  private startSpectating(roomCode: string, password: string): void {
+  private startSpectateSyncReplayLoop(): void {
+    if (this.spectateSyncRafId !== null) cancelAnimationFrame(this.spectateSyncRafId);
+    const tick = () => {
+      if (!this.spectateSyncActive || !this.core) return;
+      // Step up to 4 queued frames per RAF to stay tightly synchronized at native 60fps
+      let stepped = 0;
+      const backlog = this.spectateInputQueue.size;
+      const maxSteps = backlog > 6 ? 4 : backlog > 2 ? 2 : 1;
+      while (stepped < maxSteps) {
+        const inp = this.spectateInputQueue.get(this.spectateSyncFrame);
+        if (!inp) break;
+        this.spectateInputQueue.delete(this.spectateSyncFrame);
+        this.spectateSyncFrame++;
+        stepped++;
+        const isLast = stepped === maxSteps || !this.spectateInputQueue.has(this.spectateSyncFrame);
+        try {
+          this.core.stepFrame(inp.p1, inp.p2, isLast);
+        } catch {}
+      }
+      this.spectateSyncRafId = requestAnimationFrame(tick);
+    };
+    this.spectateSyncRafId = requestAnimationFrame(tick);
+  }
+
+  private async startSpectating(roomCode: string, password: string): Promise<void> {
     this.stopSpectating();
-    const serverUrl = this.resolveEffectiveServerUrl();
+    if (this.bigPicture?.isActive()) this.bigPicture.exit();
+    this.setView('play');
+    this.canvas.classList.add('hidden');
+    const ssoTitle = document.getElementById('sso-title');
+    if (ssoTitle) {
+      ssoTitle.textContent = this.settings.lang === 'en' ? 'Syncing live game state…' : 'Canlı oyun durumu senkronize ediliyor…';
+    }
+    this.updateStageStatusOverlay(true);
+
+    const serverUrl = this.resolveEffectiveServerUrl() || this.resolveSignalingServerUrl();
     this.roomSignaler.setServerUrl(serverUrl);
+    if (serverUrl && !this.roomSignaler.sessionInfo?.iceServers?.length) {
+      await this.roomSignaler.acquireFakeIpSession(this.settings.nick).catch(() => null);
+    }
     this.setStatus(`"${roomCode}" odasına seyirci olarak bağlanılıyor…`);
+
+    this.spectatingTimeoutId = window.setTimeout(() => {
+      if (this.spectatingPc && !this.remoteVideo.srcObject && !this.spectateSyncActive) {
+        this.setStatus(
+          this.settings.lang === 'en'
+            ? 'Spectator stream timed out — Host may have blocked capture or left.'
+            : 'Seyirci yayını zaman aşımına uğradı — oda sahibi ayrılmış olabilir.',
+          'err'
+        );
+        this.stopSpectating();
+        this.setView('hub');
+      }
+    }, 15000);
 
     this.spectatingCleanup = this.roomSignaler.spectateRoom(
       roomCode,
       this.settings.nick,
       password,
-      async (offerSdp, romName, consoleType) => {
-        const iceServers = this.roomSignaler.sessionInfo?.iceServers ?? [
-          { urls: 'stun:stun.l.google.com:19302' },
-        ];
+      async (offerSdp, romName, consoleType, sendIce) => {
+        const iceServers =
+          this.roomSignaler.sessionInfo?.iceServers && this.roomSignaler.sessionInfo.iceServers.length > 0
+            ? this.roomSignaler.sessionInfo.iceServers
+            : [{ urls: 'stun:stun.l.google.com:19302' }, { urls: 'stun:stun.cloudflare.com:3478' }];
         const pc = new RTCPeerConnection({
           iceServers,
-          iceTransportPolicy:
-            this.settings.privacyMode === 'relay-fake-ip' && iceServers.some((s) => String(s.urls).includes('turn:'))
-              ? 'relay'
-              : 'all',
+          iceTransportPolicy: 'all',
         });
         this.spectatingPc = pc;
+        pc.onicecandidate = (ev) => {
+          if (ev.candidate) sendIce(ev.candidate.toJSON());
+        };
+        pc.oniceconnectionstatechange = () => {
+          if (pc.iceConnectionState === 'failed' || pc.iceConnectionState === 'closed') {
+            this.setStatus(
+              this.settings.lang === 'en' ? 'Live stream disconnected.' : 'Canlı yayın bağlantısı kesildi.',
+              'warn'
+            );
+            this.stopSpectating();
+            this.setView('hub');
+          }
+        };
+
+        // Deterministic Sync Spectator DataChannel (Retro Cores: NES/SNES/GBA/MegaDrive/PS1)
+        pc.ondatachannel = (ev) => {
+          if (ev.channel.label !== 'spectate-sync') return;
+          const dc = ev.channel;
+          dc.binaryType = 'arraybuffer';
+          let initMeta: { romName: string; romHash: string; romSize: number; consoleType: ConsoleType } | null = null;
+          let romChunks: Uint8Array[] = [];
+          let stateChunks: Uint8Array[] = [];
+          let bootingCore = false;
+
+          const bootSpectatorCore = async (rom: RomInfo) => {
+            if (bootingCore) return;
+            bootingCore = true;
+            try {
+              this.spectateSyncActive = true;
+              this.spectateInputQueue.clear();
+              this.remoteVideo.classList.add('hidden');
+              this.canvas.classList.remove('hidden');
+              await this.loadRom(rom, true);
+              // Pause local NetplayEngine — spectator steps strictly from host input packets!
+              this.engine?.stop();
+              this.engine = null;
+              $('btn-stop-spectate').classList.remove('hidden');
+              $('rom-name-label').textContent = rom.name.replace(/\.[^.]+$/, '');
+              $('console-plate').textContent = `${String(rom.consoleType).toUpperCase()} · SYNC SPECTATE`;
+              if (dc.readyState === 'open') dc.send(JSON.stringify({ t: 'ready' }));
+            } finally {
+              bootingCore = false;
+            }
+          };
+
+          dc.onmessage = async (mev) => {
+            if (mev.data instanceof ArrayBuffer) {
+              const u8 = new Uint8Array(mev.data);
+              if (u8.byteLength === 0) return;
+              const kind = u8[0];
+              if (kind === 0x01) {
+                romChunks.push(u8.slice(1));
+              } else if (kind === 0x02) {
+                stateChunks.push(u8.slice(1));
+              } else if (kind === 0x03 && u8.byteLength >= 13) {
+                const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+                const f = dv.getUint32(1, true);
+                const p1 = dv.getUint32(5, true);
+                const p2 = dv.getUint32(9, true);
+                if (f >= this.spectateSyncFrame) {
+                  this.spectateInputQueue.set(f, { p1, p2 });
+                  // Cap queue to prevent unbounded memory if paused
+                  if (this.spectateInputQueue.size > 600) {
+                    const firstKey = this.spectateInputQueue.keys().next().value;
+                    if (firstKey !== undefined) this.spectateInputQueue.delete(firstKey);
+                  }
+                }
+              }
+              return;
+            }
+            if (typeof mev.data !== 'string') return;
+            let msg: any;
+            try { msg = JSON.parse(mev.data); } catch { return; }
+
+            if (msg.t === 'init') {
+              if (this.spectatingTimeoutId !== null) {
+                clearTimeout(this.spectatingTimeoutId);
+                this.spectatingTimeoutId = null;
+              }
+              initMeta = {
+                romName: String(msg.romName || romName || 'game.rom'),
+                romHash: String(msg.romHash || ''),
+                romSize: Number(msg.romSize || 0),
+                consoleType: (msg.consoleType || consoleType || 'nes') as ConsoleType,
+              };
+              const cached = initMeta.romHash ? await romCache.get(initMeta.romHash) : null;
+              if (cached) {
+                if (ssoTitle) ssoTitle.textContent = 'Syncing live position…';
+                await bootSpectatorCore(cached);
+              } else {
+                if (ssoTitle) ssoTitle.textContent = `Receiving ${initMeta.romName}…`;
+                romChunks = [];
+                if (dc.readyState === 'open') dc.send(JSON.stringify({ t: 'need_rom' }));
+              }
+            } else if (msg.t === 'rom_denied') {
+              this.setStatus('Host disabled auto-ROM sharing — load the same ROM locally to spectate.', 'warn');
+              this.stopSpectating();
+              this.setView('hub');
+            } else if (msg.t === 'rom_done' && initMeta) {
+              const total = romChunks.reduce((a, b) => a + b.byteLength, 0);
+              const merged = new Uint8Array(total);
+              let off = 0;
+              for (const c of romChunks) { merged.set(c, off); off += c.byteLength; }
+              romChunks = [];
+              const rom: RomInfo = {
+                name: initMeta.romName,
+                size: merged.byteLength,
+                data: merged,
+                hash: initMeta.romHash || (await computeSha256Hex(merged)),
+                consoleType: initMeta.consoleType,
+              };
+              void romCache.put(rom).catch(() => {});
+              if (ssoTitle) ssoTitle.textContent = 'Syncing live position…';
+              await bootSpectatorCore(rom);
+            } else if (msg.t === 'state_done') {
+              const total = stateChunks.reduce((a, b) => a + b.byteLength, 0);
+              const merged = new Uint8Array(total);
+              let off = 0;
+              for (const c of stateChunks) { merged.set(c, off); off += c.byteLength; }
+              stateChunks = [];
+              if (this.core && merged.byteLength > 0) {
+                try {
+                  await this.core.loadStateAsync(merged);
+                } catch {}
+                const targetFrame = Number(msg.frame || 0);
+                this.spectateSyncFrame = targetFrame;
+                for (const fk of Array.from(this.spectateInputQueue.keys())) {
+                  if (fk < targetFrame) this.spectateInputQueue.delete(fk);
+                }
+                this.updateStageStatusOverlay(false);
+                this.setStatus(`${initMeta?.romName || romName} · Native 60fps Sync Spectate`, 'ok');
+                this.startSpectateSyncReplayLoop();
+              }
+            }
+          };
+        };
+
+        // Fallback Video Stream Spectator (Flash / Web games)
         pc.ontrack = (ev) => {
+          if (this.spectatingTimeoutId !== null) {
+            clearTimeout(this.spectatingTimeoutId);
+            this.spectatingTimeoutId = null;
+          }
           const stream = ev.streams[0] || new MediaStream([ev.track]);
           this.remoteVideo.srcObject = stream;
           this.remoteVideo.classList.remove('hidden');
           this.remoteVideo.volume = this.effectiveVolume();
           this.remoteVideo.muted = this.settings.muted;
-          this.remoteVideo.play().catch(() => {});
+          this.updateStageStatusOverlay(false);
+          this.remoteVideo.play().catch(() => {
+            this.remoteVideo.muted = true;
+            this.remoteVideo.play().catch(() => {});
+            this.setStatus(
+              this.settings.lang === 'en'
+                ? 'Live stream started (muted) — tap screen to unmute.'
+                : 'Canlı yayın başladı (sessiz) — sesi açmak için ekrana dokun.',
+              'warn'
+            );
+            const unmuteOnce = () => {
+              if (!this.settings.muted) {
+                this.remoteVideo.muted = false;
+                this.remoteVideo.volume = this.effectiveVolume();
+              }
+            };
+            this.screen.addEventListener('pointerdown', unmuteOnce, { once: true });
+          });
           $('btn-stop-spectate').classList.remove('hidden');
           $('rom-name-label').textContent = romName.replace(/\.[^.]+$/, '');
           $('console-plate').textContent = `${String(consoleType).toUpperCase()} · ${tr(this.settings.lang, 'spectatorTag')}`;
@@ -4555,27 +5459,40 @@ class Mrtcade {
         await pc.setRemoteDescription({ type: 'offer', sdp: offerSdp });
         const ans = await pc.createAnswer();
         await pc.setLocalDescription(ans);
-        await new Promise<void>((resolve) => {
-          if (pc.iceGatheringState === 'complete') return resolve();
-          const done = () => {
-            if (pc.iceGatheringState === 'complete') {
-              pc.removeEventListener('icegatheringstatechange', done);
-              resolve();
-            }
-          };
-          pc.addEventListener('icegatheringstatechange', done);
-          setTimeout(resolve, 2500);
-        });
         return pc.localDescription?.sdp ?? '';
       },
       (err) => {
         this.setStatus(err, 'err');
         this.stopSpectating();
+        this.setView('hub');
+      },
+      async (candidate) => {
+        if (!this.spectatingPc) return;
+        try { await this.spectatingPc.addIceCandidate(candidate); } catch {}
+      },
+      () => {
+        this.setStatus(
+          this.settings.lang === 'en' ? 'Match ended — Host left the lobby.' : 'Maç sona erdi — oda sahibi ayrıldı.',
+          'warn'
+        );
+        this.stopSpectating();
+        this.setView('hub');
       }
     );
   }
 
   private stopSpectating(): void {
+    if (this.spectatingTimeoutId !== null) {
+      clearTimeout(this.spectatingTimeoutId);
+      this.spectatingTimeoutId = null;
+    }
+    if (this.spectateSyncRafId !== null) {
+      cancelAnimationFrame(this.spectateSyncRafId);
+      this.spectateSyncRafId = null;
+    }
+    const wasSync = this.spectateSyncActive;
+    this.spectateSyncActive = false;
+    this.spectateInputQueue.clear();
     if (this.spectatingCleanup) {
       this.spectatingCleanup();
       this.spectatingCleanup = null;
@@ -4584,11 +5501,17 @@ class Mrtcade {
       try { this.spectatingPc.close(); } catch {}
       this.spectatingPc = null;
     }
+    if (wasSync && this.core) {
+      try { this.core.destroy(); } catch {}
+      this.core = null;
+    }
+    this.canvas.classList.remove('hidden');
     $('btn-stop-spectate').classList.add('hidden');
     if (this.remotePlayMode === 'none') {
       this.remoteVideo.srcObject = null;
       this.remoteVideo.classList.add('hidden');
     }
+    this.updateStageStatusOverlay();
   }
 
   // =====================================================================
@@ -4946,14 +5869,7 @@ class Mrtcade {
     this.renderHotkeys();
     this.renderKeyLegend();
     this.renderAccountUi();
-    const fakePill = document.getElementById('fakeip-pill');
-    if (fakePill && !fakePill.classList.contains('hidden')) {
-      fakePill.textContent = this.settings.bypassServerDirectP2P
-        ? tr(lang, 'pillDirectP2p')
-        : this.localFakeIp
-          ? `${tr(lang, 'pillVirtualIp')}: ${this.localFakeIp}`
-          : fakePill.textContent;
-    }
+    this.updateVirtualIpDisplay();
     const swTxt = document.getElementById('runtime-switch-text');
     if (swTxt) {
       const isExeMode = new URLSearchParams(window.location.search).get('mode') === 'exe';
@@ -5023,7 +5939,7 @@ class Mrtcade {
       const val = nickInput.value.trim() || tr(this.settings.lang, 'defaultPlayerNick');
       previewChip.innerHTML = `${svgIcon('user', 'i', 14)} <span></span>`;
       const sp = previewChip.querySelector('span');
-      if (sp) sp.textContent = `${val} · ${this.localFakeIp || '10.64.x.y'}`;
+      if (sp) sp.textContent = val;
     };
 
     nickInput.addEventListener('input', () => {
@@ -5090,7 +6006,7 @@ class Mrtcade {
     nickInput.value = defNick;
     previewChip.innerHTML = `${svgIcon('user', 'i', 14)} <span></span>`;
     const prevSp = previewChip.querySelector('span');
-    if (prevSp) prevSp.textContent = `${defNick || tr(this.settings.lang, 'defaultPlayerNick')} · ${this.localFakeIp || '10.64.x.y'}`;
+    if (prevSp) prevSp.textContent = defNick || tr(this.settings.lang, 'defaultPlayerNick');
 
     const obLangSel = document.getElementById('ob-lang') as HTMLSelectElement | null;
     if (obLangSel) obLangSel.value = this.settings.lang;
@@ -5479,8 +6395,29 @@ class Mrtcade {
     const host = $('pad-test');
     host.innerHTML = BUTTONS.map((b) => `<span class="chip" data-bit="${b.bit}">${b.short}</span>`).join('');
     const chips = Array.from(host.querySelectorAll<HTMLElement>('.chip'));
+    const cvHost = document.getElementById('controller-visualizer-host');
+    if (cvHost) {
+      if (!this.controllerVisualizer) {
+        this.controllerVisualizer = new ControllerVisualizer(cvHost);
+      }
+      this.controllerVisualizer.configure({
+        visual: this.settings.controllerVisual || 'auto',
+        deadzone: this.settings.deadzone,
+        padIndex: this.settings.padIndex,
+      });
+      this.controllerVisualizer.start();
+    }
     const loop = () => {
-      if (!this.dialog.open) return;
+      const open = this.dialog.open || this.psDlg.classList.contains('ps-embedded');
+      if (!open) {
+        this.controllerVisualizer?.stop();
+        return;
+      }
+      this.controllerVisualizer?.configure({
+        visual: this.settings.controllerVisual || 'auto',
+        deadzone: this.settings.deadzone,
+        padIndex: this.settings.padIndex,
+      });
       const mask = this.input.samplePhysicalGamepadMask();
       for (const chip of chips) chip.classList.toggle('on', (mask & Number(chip.dataset.bit)) !== 0);
       this.padTestRaf = requestAnimationFrame(loop);
@@ -5492,6 +6429,7 @@ class Mrtcade {
   private stopPadTest(): void {
     if (this.padTestRaf !== null) cancelAnimationFrame(this.padTestRaf);
     this.padTestRaf = null;
+    this.controllerVisualizer?.stop();
   }
 
   private watchGamepads(): void {
@@ -5578,7 +6516,7 @@ class Mrtcade {
     if (!ov) return;
     const hasVisual =
       Boolean(this.currentRom && this.core) ||
-      (this.remotePlayMode === 'guest' && Boolean(this.remoteVideo.srcObject));
+      ((this.remotePlayMode === 'guest' || Boolean(this.spectatingPc)) && Boolean(this.remoteVideo.srcObject));
     const show = this.activeView === 'play' && (forceShow || Boolean(this.manualRomRequiredName) || !hasVisual);
     ov.classList.toggle('hidden', !show);
   }
@@ -5687,6 +6625,7 @@ class Mrtcade {
     this.spectatorPcs.clear();
 
     // Stop NetplayEngine loop and destroy BOTH pending (in-flight) and active emulator cores
+    this.flashTouch.unmount();
     this.engine?.stop();
     this.engine = null;
     if (this.pendingCore) {
@@ -5811,7 +6750,7 @@ class Mrtcade {
 
     document.querySelectorAll<HTMLButtonElement>('[data-open-arch]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const src = btn.dataset.openArch as 'custom' | 'nes' | 'gba' | 'ps1' | 'flash';
+        const src = btn.dataset.openArch as 'custom' | 'nes' | 'gba' | 'ps1' | 'flash' | 'steam';
         if (src) this.openArchiveLibrary(src);
       });
     });
@@ -6078,12 +7017,18 @@ class Mrtcade {
       }
     });
 
-    // Play time tracker (every 30s while an active game is unpaused)
+    // Play time tracker (every 15s while an active game is unpaused; updates in-memory total immediately)
     window.setInterval(() => {
       if (this.currentRom && !this.currentRom.isBuiltIn && this.engine && !this.engine.isPaused()) {
-        void romCache.addPlayTime(this.currentRom.hash, 30);
+        const hash = this.currentRom.hash;
+        void romCache.addPlayTime(hash, 15);
+        const cached = this.cachedHubGames.find((g) => g.hash === hash);
+        if (cached) {
+          cached.playTimeSec = (cached.playTimeSec || 0) + 15;
+          cached.lastPlayedAt = Date.now();
+        }
       }
-    }, 30_000);
+    }, 15_000);
 
     // Initial Hub hydration & periodic live lobby refresh
     void this.refreshHubLibrary();
@@ -6222,7 +7167,7 @@ class Mrtcade {
         : `<div class="hub-hero-disc"><span>${feat.consoleType.toUpperCase()}</span></div>`;
       savesEl.classList.add('hidden');
     } else {
-      titleEl.textContent = 'mrtcade v3.0';
+      titleEl.textContent = 'mrtcade v3.1';
       conEl.textContent = 'NES · SNES · GBA · SEGA · PS1 · FLASH';
       timeEl.textContent = tr(this.settings.lang, 'hubHeroReady');
       subEl.textContent = tr(this.settings.lang, 'hubHeroDefaultSub');
@@ -6285,9 +7230,9 @@ class Mrtcade {
       }
     }
     if (filter === 'all' || filter === 'station') {
-      for (const game of this.station.state.games) {
+      for (const game of this.getCombinedStationGames()) {
         const sysDef = getStationSystem(game.system, this.station.state.customSystems);
-        const qMatch = !q || `${game.title} ${game.system} ${sysDef?.name || ''} ${sysDef?.defaultEmulator || ''}`.toLowerCase().includes(q);
+        const qMatch = !q || `${game.title} ${game.system} ${sysDef?.name || ''} ${sysDef?.defaultEmulator || ''} ${game.remoteHostName || ''}`.toLowerCase().includes(q);
         if (qMatch) entries.push({ kind: 'station', game });
       }
     }
@@ -6342,6 +7287,7 @@ class Mrtcade {
 
       if (cover) {
         const img = document.createElement('img');
+        img.referrerPolicy = 'no-referrer';
         img.src = cover;
         img.alt = title;
         img.loading = 'lazy';
@@ -6395,6 +7341,7 @@ class Mrtcade {
         void mediaBackup.resolveCoverArt(srv, { hash: covHash, title, system: covSys, steamAppId: covSteamId }).then((url) => {
           if (!url || !coverDiv.isConnected || coverDiv.querySelector('img')) return;
           const img = document.createElement('img');
+          img.referrerPolicy = 'no-referrer';
           img.src = url;
           img.alt = title;
           img.loading = 'lazy';
@@ -6407,7 +7354,9 @@ class Mrtcade {
       if (isStation) {
         const srcTag = document.createElement('span');
         srcTag.className = 'gcard-src';
-        srcTag.textContent = stSys?.defaultEmulator || 'STATION';
+        srcTag.textContent = entry.game.remoteHostName
+          ? `ON ${entry.game.remoteHostName}`
+          : (stSys?.defaultEmulator || 'STATION');
         coverDiv.appendChild(srcTag);
       } else if (!isLocal) {
         const srcTag = document.createElement('span');
@@ -6441,18 +7390,39 @@ class Mrtcade {
       const mEl = document.createElement('div');
       mEl.className = 'gcard-meta';
       if (isStation) {
-        const pt = this.station.state.playtimeSec[entry.game.id] || 0;
-        mEl.textContent = `${stSys?.defaultEmulator || 'Station'}${pt > 0 ? ` · ${formatPlaytime(pt)}` : ''}`;
+        const pt = this.station.getEffectivePlaytime(entry.game.id);
+        const srcLabel = entry.game.remoteHostName
+          ? `Remote · ${entry.game.remoteHostName}`
+          : (entry.game.steamAppId ? 'Steam' : (stSys?.defaultEmulator || 'Station'));
+        mEl.textContent = pt > 0 ? `${srcLabel} · ${formatPlaytime(pt)}` : srcLabel;
       } else {
+        const matchedCached = !isLocal
+          ? this.cachedHubGames.find(
+              (c) =>
+                (c.displayTitle || c.name.replace(/\.[^.]+$/, '')).trim().toLowerCase() ===
+                entry.item.title.trim().toLowerCase()
+            )
+          : undefined;
         mEl.textContent = isLocal
           ? `${(entry.meta.size / 1024).toFixed(0)} KB · ${this.formatPlayTime(entry.meta.playTimeSec)}`
-          : entry.item.description || (entry.item.size > 0 ? `${(entry.item.size / 1024).toFixed(0)} KB` : 'mrtcade');
+          : matchedCached && matchedCached.playTimeSec > 0
+            ? `${this.formatPlayTime(matchedCached.playTimeSec)}`
+            : entry.item.description || (entry.item.size > 0 ? `${(entry.item.size / 1024).toFixed(0)} KB` : 'mrtcade');
       }
       body.append(tEl, mEl);
 
       card.append(coverDiv, body);
       card.addEventListener('click', async () => {
         if (isStation) {
+          if (entry.game.remoteHostDeviceId && this.launchRemoteGameFn) {
+            this.launchRemoteGameFn(
+              entry.game.remoteHostDeviceId,
+              entry.game.remoteGameId || entry.game.id,
+              entry.game.title,
+              entry.game.remoteKind
+            );
+            return;
+          }
           const res = await this.station.launchGame(entry.game);
           if (!res.ok && res.error) this.setStatus(res.error, 'err');
         } else if (isLocal) {
@@ -6647,6 +7617,12 @@ class Mrtcade {
         if (txtEl) txtEl.textContent = `İndiriliyor %${pct}`;
         if (fillEl) fillEl.style.width = `${Math.max(10, pct)}%`;
       });
+      if (bytes.byteLength >= 16) {
+        const probe = new TextDecoder('ascii').decode(bytes.subarray(0, Math.min(256, bytes.byteLength))).trimStart().toLowerCase();
+        if (probe.startsWith('<!doctype html') || probe.startsWith('<html') || probe.startsWith('{"ok":false')) {
+          throw new Error('Sunucudan geçerli ROM yerine HTML/hata sayfası geldi. Lütfen ROM bağlantısını kontrol edin.');
+        }
+      }
       if (launchTok !== this.launchSeq) {
         prog?.remove();
         card?.classList.remove('loading');
@@ -6760,54 +7736,67 @@ class Mrtcade {
 
   private async launchPs1ArchiveItem(
     item: Ps1ArchiveItem,
-    card: HTMLButtonElement,
-    thumb: HTMLDivElement
+    card?: HTMLButtonElement,
+    thumb?: HTMLDivElement,
+    onProgress?: (text: string) => void
   ): Promise<void> {
     const launchTok = this.beginExclusiveLaunch(`ps1-arch:${item.id}`);
     if (launchTok === null) return;
-    const statusEl = $('flib-status');
+    const statusEl = document.getElementById('flib-status');
     if (item.cachedHash) {
       const cached = await romCache.get(item.cachedHash);
       if (launchTok !== this.launchSeq) return;
       if (cached) {
-        this.flashLibDialog.close();
+        if (this.flashLibDialog.open) this.flashLibDialog.close();
         this.roomSignaler.updateActiveGame(cached.name, cached.consoleType);
         await this.selectAndSyncRom(cached);
         return;
       }
     }
 
-    card.classList.add('loading');
-    const prog = document.createElement('div');
-    prog.className = 'fcard-prog';
-    prog.innerHTML = `<span class="fcard-prog-txt">PS1 diski bulunuyor…</span><div class="fcard-prog-bar"><div class="fcard-prog-fill"></div></div>`;
-    thumb.appendChild(prog);
-    const txtEl = prog.querySelector('.fcard-prog-txt') as HTMLElement;
-    const fillEl = prog.querySelector('.fcard-prog-fill') as HTMLElement;
+    card?.classList.add('loading');
+    let prog: HTMLDivElement | null = null;
+    let txtEl: HTMLElement | null = null;
+    let fillEl: HTMLElement | null = null;
+    if (thumb) {
+      prog = document.createElement('div');
+      prog.className = 'fcard-prog';
+      prog.innerHTML = `<span class="fcard-prog-txt">PS1 diski bulunuyor…</span><div class="fcard-prog-bar"><div class="fcard-prog-fill"></div></div>`;
+      thumb.appendChild(prog);
+      txtEl = prog.querySelector('.fcard-prog-txt') as HTMLElement;
+      fillEl = prog.querySelector('.fcard-prog-fill') as HTMLElement;
+    }
 
+    const dlId = `ps1-${item.id}`;
     try {
-      statusEl.textContent = `"${item.title}" için oynanabilir PS1 imajı aranıyor…`;
+      downloadManager.beginRomDownload(dlId, item.title, 'ps1', item.thumbUrl || '');
+      if (statusEl) statusEl.textContent = `"${item.title}" için oynanabilir PS1 imajı aranıyor…`;
+      onProgress?.('Finding PS1 image…');
       const { fileName, size } = await resolvePlayablePs1File(item.id);
       if (launchTok !== this.launchSeq) {
-        prog.remove();
-        card.classList.remove('loading');
+        prog?.remove();
+        card?.classList.remove('loading');
         return;
       }
       const mb = (size / (1024 * 1024)).toFixed(1);
-      txtEl.textContent = `İndiriliyor %0 (${mb} MB)`;
-      statusEl.textContent = `"${item.title}" indiriliyor (${mb} MB)…`;
+      if (txtEl) txtEl.textContent = `İndiriliyor %0 (${mb} MB)`;
+      if (statusEl) statusEl.textContent = `"${item.title}" indiriliyor (${mb} MB)…`;
+      onProgress?.(`Downloading 0% (${mb} MB)…`);
 
       const bytes = await downloadPs1Disc(item.id, fileName, size, (pct) => {
-        txtEl.textContent = `İndiriliyor %${pct}`;
-        fillEl.style.width = `${Math.max(6, pct)}%`;
+        if (txtEl) txtEl.textContent = `İndiriliyor %${pct}`;
+        if (fillEl) fillEl.style.width = `${Math.max(6, pct)}%`;
+        onProgress?.(`Downloading ${pct}% (${mb} MB)…`);
+        downloadManager.updateRomDownload(dlId, pct, `Downloading ${pct}% (${mb} MB)`, Math.round((pct / 100) * size), size);
       });
       if (launchTok !== this.launchSeq) {
-        prog.remove();
-        card.classList.remove('loading');
+        prog?.remove();
+        card?.classList.remove('loading');
         return;
       }
 
-      txtEl.textContent = 'Hazırlanıyor…';
+      if (txtEl) txtEl.textContent = 'Hazırlanıyor…';
+      onProgress?.('Preparing PS1 disc…');
       const sha256 = await computeSha256Hex(bytes);
       const ext = fileName.slice(fileName.lastIndexOf('.')) || '.bin';
       const safeName = `${item.title.replace(/[\\/:*?"<>|]+/g, '').trim() || item.id}${ext}`;
@@ -6827,13 +7816,15 @@ class Mrtcade {
         },
       };
       void romCache.put(rom);
-      this.flashLibDialog.close();
+      downloadManager.finishRomDownload(dlId, sha256);
+      if (this.flashLibDialog.open) this.flashLibDialog.close();
       this.roomSignaler.updateActiveGame(rom.name, rom.consoleType);
       await this.selectAndSyncRom(rom);
     } catch (err: any) {
-      statusEl.textContent = `"${item.title}" açılamadı: ${err?.message ?? err}`;
-      prog.remove();
-      card.classList.remove('loading');
+      downloadManager.failRomDownload(dlId, err?.message ?? String(err));
+      if (statusEl) statusEl.textContent = `"${item.title}" açılamadı: ${err?.message ?? err}`;
+      prog?.remove();
+      card?.classList.remove('loading');
     }
   }
 
@@ -6860,6 +7851,7 @@ class Mrtcade {
       { label: tr(lang, 'archGbaTitle'), meta: tr(lang, 'navArchives'), run: () => this.openArchiveLibrary('gba') },
       { label: tr(lang, 'archPs1Title'), meta: tr(lang, 'navArchives'), run: () => this.openArchiveLibrary('ps1') },
       { label: tr(lang, 'archFlashTitle'), meta: tr(lang, 'navArchives'), run: () => this.openArchiveLibrary('flash') },
+      { label: 'Steam Library (A–Z)', meta: tr(lang, 'navArchives'), run: () => this.openArchiveLibrary('steam') },
       { label: `${tr(lang, 'settingsTitle')} · ${tr(lang, 'tabLibraries')}`, meta: tr(lang, 'settingsBtn'), run: () => this.openSettings('libraries') },
       { label: `${tr(lang, 'settingsTitle')} · ${tr(lang, 'tabAudio')}`, meta: tr(lang, 'settingsBtn'), run: () => this.openSettings('audio') },
       { label: `${tr(lang, 'settingsTitle')} · ${tr(lang, 'tabDisplay')}`, meta: tr(lang, 'settingsBtn'), run: () => this.openSettings('display') },
@@ -6895,6 +7887,27 @@ class Mrtcade {
       });
       list.appendChild(btn);
     }
+
+    // Live Public Player Search (works even for logged-out guests)
+    if (q.length >= 2) {
+      const myReq = ++this.cmdPlayerSearchSeq;
+      this.account.setBaseUrl(this.resolveSignalingServerUrl());
+      void this.account.searchPublicPlayers(q, 6).then((users) => {
+        if (myReq !== this.cmdPlayerSearchSeq || !this.cmdPaletteDialog.open || !users.length) return;
+        for (const u of users) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'cmd-item';
+          const statusTxt = u.online ? 'Online' : 'Offline';
+          btn.innerHTML = `<span>@${u.username}</span><small>Player · ${statusTxt} · ${u.trophyCount || 0} trophies</small>`;
+          btn.addEventListener('click', () => {
+            this.cmdPaletteDialog.close();
+            void this.openSteamProfile(u.id);
+          });
+          list.appendChild(btn);
+        }
+      });
+    }
   }
 
   // =====================================================================
@@ -6910,16 +7923,69 @@ class Mrtcade {
 
   private bindMobileApkUi(): void {
     const syncMobileClass = () => {
+      const isCap = Boolean((window as any).Capacitor?.isNativePlatform?.());
+      const isTauri = Boolean((window as any).__TAURI_INTERNALS__ || (window as any).__TAURI__);
+      const isExe = new URLSearchParams(window.location.search).get('mode') === 'exe';
+      const isWeb = !isCap && !isTauri && !isExe;
+      document.body.classList.toggle('is-web', isWeb);
+      document.body.classList.toggle('is-apk', isCap);
+
       const mob = this.isMobileEnvironment();
       document.body.classList.toggle('is-mobile', mob);
       if (mob && !document.body.classList.contains('mob-tab-lobby')) {
         document.body.classList.add('mob-tab-hub');
       }
       if (mob) {
-        $('runtime-badge').textContent = (window as any).Capacitor?.isNativePlatform?.() ? 'APK' : 'MOBILE';
+        $('runtime-badge').textContent = isCap ? 'APK' : 'MOBILE';
+      } else if (isWeb && window.location.pathname.startsWith('/play')) {
+        $('runtime-badge').textContent = 'WEB';
       }
       this.syncTouchGamepadVisibility();
     };
+
+    // Register PWA Service Worker & manifest when running at /play/ for instant repeat loads & cached WASM cores
+    if (
+      typeof navigator !== 'undefined' &&
+      'serviceWorker' in navigator &&
+      window.location.protocol === 'https:' &&
+      window.location.pathname.startsWith('/play')
+    ) {
+      if (!document.querySelector('link[rel="manifest"]')) {
+        const mf = document.createElement('link');
+        mf.rel = 'manifest';
+        mf.href = '/play/manifest.webmanifest';
+        document.head.appendChild(mf);
+      }
+      navigator.serviceWorker
+        .register('/play/sw.js', { scope: '/play/' })
+        .then((reg) => {
+          reg.addEventListener('updatefound', () => {
+            const next = reg.installing;
+            if (!next) return;
+            next.addEventListener('statechange', () => {
+              if (next.state === 'installed' && navigator.serviceWorker.controller) {
+                if (document.getElementById('sw-update-toast')) return;
+                const bar = document.createElement('div');
+                bar.id = 'sw-update-toast';
+                bar.className = 'sw-update-toast';
+                const txt = document.createElement('span');
+                txt.textContent =
+                  this.settings.lang === 'tr' ? 'Yeni web sürümü hazır' : 'New web version ready';
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.textContent = this.settings.lang === 'tr' ? 'Yenile' : 'Reload';
+                btn.addEventListener('click', () => {
+                  next.postMessage({ type: 'SKIP_WAITING' });
+                  window.location.reload();
+                });
+                bar.append(txt, btn);
+                document.body.appendChild(bar);
+              }
+            });
+          });
+        })
+        .catch(() => {});
+    }
 
     syncMobileClass();
     window.addEventListener('resize', syncMobileClass);
@@ -7152,6 +8218,186 @@ class Mrtcade {
   // Steam-Style Big Picture Mode (TV / Gamepad Fullscreen)
   // =====================================================================
 
+  private bindSpeedrunHud(): void {
+    document.getElementById('sr-btn-split')?.addEventListener('click', () => {
+      this.speedrun.triggerSplit();
+      this.renderSpeedrunHud();
+    });
+    document.getElementById('sr-btn-reset')?.addEventListener('click', () => {
+      this.speedrun.reset();
+      this.renderSpeedrunHud();
+    });
+    document.getElementById('sr-btn-hide')?.addEventListener('click', () => {
+      this.settings.speedrunTimer = false;
+      saveSettings(this.settings);
+      document.getElementById('speedrun-hud')?.classList.add('hidden');
+      if (this.speedrunHudTimer !== null) {
+        clearInterval(this.speedrunHudTimer);
+        this.speedrunHudTimer = null;
+      }
+    });
+    window.addEventListener('keydown', (e) => {
+      if (this.activeView !== 'play' || !this.currentRom) return;
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (e.code === 'F8') {
+        e.preventDefault();
+        if (!this.settings.speedrunTimer) {
+          this.settings.speedrunTimer = true;
+          saveSettings(this.settings);
+          this.startSpeedrunHudLoop();
+        }
+        if (e.shiftKey) this.speedrun.reset();
+        else this.speedrun.triggerSplit();
+        this.renderSpeedrunHud();
+      }
+    });
+  }
+
+  private startSpeedrunHudLoop(): void {
+    document.getElementById('speedrun-hud')?.classList.remove('hidden');
+    if (this.speedrunHudTimer !== null) clearInterval(this.speedrunHudTimer);
+    this.speedrunHudTimer = window.setInterval(() => {
+      if (!this.settings.speedrunTimer || this.activeView !== 'play' || !this.core) return;
+      this.speedrun.onFrame(this.core, Boolean(this.engine?.isPaused()));
+      this.renderSpeedrunHud();
+    }, 50);
+  }
+
+  private renderSpeedrunHud(): void {
+    const hud = document.getElementById('speedrun-hud');
+    if (!hud || hud.classList.contains('hidden')) return;
+    const snap = this.speedrun.getSnapshot();
+    const igtEl = document.getElementById('sr-igt');
+    const rtaEl = document.getElementById('sr-rta');
+    const nameEl = document.getElementById('sr-split-name');
+    const deltaEl = document.getElementById('sr-delta');
+    const pbEl = document.getElementById('sr-pb');
+    if (igtEl) igtEl.textContent = formatRunTime(snap.igtMs);
+    if (rtaEl) rtaEl.textContent = `RTA ${formatRunTime(snap.rtaMs)}`;
+    if (nameEl) nameEl.textContent = `${snap.currentSplitName} (${Math.min(snap.splitIndex + 1, Math.max(1, snap.totalSplits))}/${Math.max(1, snap.totalSplits)})`;
+    if (pbEl) pbEl.textContent = snap.pbTotalMs !== null ? `PB ${formatRunTime(snap.pbTotalMs)}` : '';
+    if (deltaEl) {
+      if (snap.lastDeltaMs !== null) {
+        const sign = snap.lastDeltaMs <= 0 ? '-' : '+';
+        deltaEl.textContent = `${sign}${(Math.abs(snap.lastDeltaMs) / 1000).toFixed(2)}s`;
+        deltaEl.className = 'sr-delta ' + (snap.lastIsGold ? 'gold' : snap.lastDeltaMs <= 0 ? 'ahead' : 'behind');
+      } else {
+        deltaEl.textContent = snap.lastIsGold ? 'GOLD' : '';
+        deltaEl.className = 'sr-delta gold';
+      }
+    }
+  }
+
+  private bindAndroidErgonomics(): void {
+    // Track playtime when returning from an external Android emulator
+    onAndroidStationReturn(({ gameId, elapsedSec }) => {
+      if (gameId && elapsedSec > 0) {
+        this.station.recordExternalPlaytime(gameId, elapsedSec);
+        this.renderHubGrid();
+      }
+    });
+
+    // Android Back gesture / button routing
+    window.addEventListener('mrtcade-android-back', () => {
+      const sheet = document.getElementById('mobile-game-sheet');
+      if (sheet && !sheet.classList.contains('hidden')) {
+        sheet.classList.add('hidden');
+        return;
+      }
+      if (this.dialog.open) {
+        this.dialog.close();
+        return;
+      }
+      if (this.activeView === 'play' && this.settings.androidBackOpensQuickMenu) {
+        this.bigPicture?.toggleInGameOverlayFromExternal();
+        return;
+      }
+      if (this.bigPicture?.isActive()) {
+        this.bigPicture.exit();
+        return;
+      }
+      if (this.activeView === 'play') {
+        this.setView('hub');
+      }
+    });
+
+    // Top-center downward swipe in-game opens the Quick Menu (Android Shift+Tab alternative)
+    let swipeStartY = -1;
+    let swipeStartX = -1;
+    this.screen.addEventListener(
+      'touchstart',
+      (e) => {
+        if (this.activeView !== 'play' || e.touches.length !== 1) return;
+        const t = e.touches[0];
+        const w = window.innerWidth || 1;
+        if (t.clientY <= 44 && t.clientX >= w * 0.25 && t.clientX <= w * 0.75) {
+          swipeStartY = t.clientY;
+          swipeStartX = t.clientX;
+        } else {
+          swipeStartY = -1;
+        }
+      },
+      { passive: true }
+    );
+    this.screen.addEventListener(
+      'touchend',
+      (e) => {
+        if (swipeStartY < 0 || this.activeView !== 'play') return;
+        const t = e.changedTouches[0];
+        const dy = t.clientY - swipeStartY;
+        const dx = Math.abs(t.clientX - swipeStartX);
+        swipeStartY = -1;
+        if (dy > 64 && dx < 80 && this.settings.androidGestureQuickMenu === 'top-swipe') {
+          this.bigPicture?.toggleInGameOverlayFromExternal();
+        }
+      },
+      { passive: true }
+    );
+
+    const sheet = document.getElementById('mobile-game-sheet');
+    document.getElementById('mgs-backdrop')?.addEventListener('click', () => sheet?.classList.add('hidden'));
+    document.getElementById('mgs-btn-close')?.addEventListener('click', () => sheet?.classList.add('hidden'));
+  }
+
+  private openMobileGameSheet(opts: {
+    title: string;
+    badge: string;
+    sub: string;
+    coverUrl?: string;
+    onPlay: () => void;
+    onHost?: () => void;
+  }): void {
+    const sheet = document.getElementById('mobile-game-sheet');
+    if (!sheet) { opts.onPlay(); return; }
+    const titleEl = document.getElementById('mgs-title');
+    const badgeEl = document.getElementById('mgs-badge');
+    const subEl = document.getElementById('mgs-sub');
+    const coverEl = document.getElementById('mgs-cover');
+    const playBtn = document.getElementById('mgs-btn-play');
+    const hostBtn = document.getElementById('mgs-btn-host');
+    if (titleEl) titleEl.textContent = opts.title;
+    if (badgeEl) badgeEl.textContent = opts.badge;
+    if (subEl) subEl.textContent = opts.sub;
+    if (coverEl) {
+      coverEl.innerHTML = opts.coverUrl ? `<img src="${opts.coverUrl}" alt="" />` : '';
+    }
+    if (playBtn) {
+      playBtn.onclick = () => {
+        sheet.classList.add('hidden');
+        opts.onPlay();
+      };
+    }
+    if (hostBtn) {
+      hostBtn.style.display = opts.onHost ? '' : 'none';
+      hostBtn.onclick = () => {
+        sheet.classList.add('hidden');
+        opts.onHost?.();
+      };
+    }
+    sheet.classList.remove('hidden');
+  }
+
   private bindBigPictureMode(): void {
     this.bigPicture = new BigPictureController({
       getSettings: () => this.settings,
@@ -7222,24 +8468,118 @@ class Mrtcade {
       openFriendsDrawer: () => {
         this.openFriendsDrawer();
       },
+      openRemotePlay: () => {
+        document.getElementById('btn-remote-play-top')?.click();
+      },
       openOwnProfile: () => {
         if (this.accountUser) void this.openSteamProfile(this.accountUser.id);
         else this.bigPicture.openEmbeddedSettings('profile');
       },
       getStationAllSystems: () => this.station.getAllSystems(),
       getStationCustomSystems: () => this.station.state.customSystems,
-      getStationGames: () => this.station.state.games,
-      getStationPlaytime: (gameId) => this.station.state.playtimeSec[gameId] || 0,
+      getStationGames: () => this.getCombinedStationGames(),
+      getStationPlaytime: (gameId) => this.station.getEffectivePlaytime(gameId),
       getStationConfiguredSystems: () => {
         const set = new Set<string>();
         for (const [k, v] of Object.entries(this.station.state.systems)) {
           if (v && (v.folder || v.exe)) set.add(k);
         }
         if (this.station.state.includeSteam) set.add('pc');
+        for (const g of this.getCombinedStationGames()) {
+          if (g.system) set.add(g.system);
+        }
         return set;
       },
-      launchStationGame: (game, onLifecycle) => this.station.launchGame(game, onLifecycle),
+      launchStationGame: async (game, onLifecycle) => {
+        if (game.remoteHostDeviceId && this.launchRemoteGameFn) {
+          this.launchRemoteGameFn(
+            game.remoteHostDeviceId,
+            game.remoteGameId || game.id,
+            game.title,
+            game.remoteKind
+          );
+          return { ok: true };
+        }
+        return this.station.launchGame(game, onLifecycle);
+      },
       killActiveStationGame: () => this.station.killActive(),
+      fetchOwnedSteamLibrary: () => this.station.fetchOwnedSteamLibrary(),
+      openSteamUri: (uri, title) => this.station.openSteamUri(uri, title),
+      fetchOpenArchive: async (source, opts) => {
+        if (source === 'nes' || source === 'gba') {
+          const cat = NES_CATEGORIES.find((c) => c.id === opts.category);
+          const fetcher = source === 'gba' ? searchGbaArchive : searchNesArchive;
+          const res = await fetcher({
+            query: opts.query,
+            tag: cat?.tag ?? '',
+            page: opts.page,
+            results: 24,
+            serverBaseUrl: this.resolveEffectiveServerUrl(),
+          });
+          const items: BpArchiveRemoteItem[] = res.items.map((it) => ({
+            id: it.id,
+            title: it.title,
+            subtitle: [it.developer, it.year].filter(Boolean).join(' · ') || `${source.toUpperCase()} · Homebrew Hub`,
+            consoleKey: source,
+            badge: source.toUpperCase(),
+            coverUrl: it.thumbUrl || undefined,
+            sizeBytes: it.cachedSize || undefined,
+            cachedHash: it.cachedHash || undefined,
+            raw: it,
+          }));
+          return { items, total: res.totalCount, hasMore: res.pageCurrent < res.pageTotal };
+        }
+        if (source === 'ps1') {
+          const cat = PS1_CATEGORIES.find((c) => c.id === opts.category) || PS1_CATEGORIES[0];
+          const res = await searchPs1Archive({
+            query: opts.query,
+            categoryQuery: cat?.query ?? '',
+            page: opts.page,
+            rows: 24,
+          });
+          const items: BpArchiveRemoteItem[] = res.items.map((it) => ({
+            id: it.id,
+            title: it.title,
+            subtitle: [it.creator, it.year].filter(Boolean).join(' · ') || 'PS1 · Internet Archive',
+            consoleKey: 'ps1',
+            badge: 'PS1',
+            coverUrl: it.thumbUrl || undefined,
+            sizeBytes: it.cachedSize || undefined,
+            cachedHash: it.cachedHash || undefined,
+            raw: it,
+          }));
+          return { items, total: res.total, hasMore: opts.page * 24 < res.total && items.length > 0 };
+        }
+        const cat = FLASH_CATEGORIES.find((c) => c.id === opts.category) || FLASH_CATEGORIES[0];
+        const res = await searchFlashArchive({
+          query: opts.query,
+          categoryQuery: cat?.query ?? '',
+          sort: cat?.sort ?? 'downloads desc',
+          page: opts.page,
+          rows: 24,
+        });
+        const items: BpArchiveRemoteItem[] = res.items.map((it) => ({
+          id: it.id,
+          title: it.title,
+          subtitle: [it.creator, it.year].filter(Boolean).join(' · ') || 'Flash · Internet Archive',
+          consoleKey: 'flash',
+          badge: 'FLASH',
+          coverUrl: it.thumbUrl || undefined,
+          sizeBytes: it.cachedSize || undefined,
+          cachedHash: it.cachedHash || undefined,
+          raw: it,
+        }));
+        return { items, total: res.total, hasMore: opts.page * 24 < res.total && items.length > 0 };
+      },
+      launchOpenArchiveItem: async (source, item, onProgress) => {
+        if (source === 'nes' || source === 'gba') {
+          await this.launchNesArchiveItem(item.raw, undefined, undefined, source, onProgress);
+        } else if (source === 'ps1') {
+          await this.launchPs1ArchiveItem(item.raw, undefined, undefined, onProgress);
+        } else {
+          await this.launchFlashArchiveItem(item.raw, undefined, undefined, onProgress);
+        }
+      },
       refreshData: async () => {
         await Promise.all([this.refreshHubLibrary(), this.refreshHubLobby()]);
       },
@@ -7275,6 +8615,14 @@ class Mrtcade {
           $<HTMLInputElement>('txt-guest-password').value = pw;
         }
         void this.joinWithCode();
+      },
+      spectateLobbyRoom: (room) => {
+        let pw = '';
+        if (room.hasPassword) {
+          pw = window.prompt(tr(this.settings.lang, 'promptRoomPass')) ?? '';
+          if (!pw) return;
+        }
+        void this.startSpectating(room.roomCode, pw);
       },
       openArchive: (src) => {
         this.bigPicture.exit();
@@ -7379,7 +8727,45 @@ class Mrtcade {
       }
     });
 
+    let appOtpResendTimer: number | null = null;
+    const startAppOtpCooldown = (sec = 30) => {
+      const btn = document.getElementById('app-otp-resend') as HTMLButtonElement | null;
+      if (!btn) return;
+      if (appOtpResendTimer) window.clearInterval(appOtpResendTimer);
+      let left = Math.max(1, Math.round(sec));
+      btn.disabled = true;
+      btn.textContent = `Resend (${left}s)`;
+      appOtpResendTimer = window.setInterval(() => {
+        left -= 1;
+        if (left <= 0) {
+          if (appOtpResendTimer) window.clearInterval(appOtpResendTimer);
+          appOtpResendTimer = null;
+          btn.disabled = false;
+          btn.textContent = 'Resend Email';
+        } else {
+          btn.textContent = `Resend (${left}s)`;
+        }
+      }, 1000);
+    };
+
+    document.getElementById('app-otp-resend')?.addEventListener('click', async () => {
+      const msg = document.getElementById('app-auth-msg');
+      if (!this.appOtpChallengeId) return;
+      this.account.setBaseUrl(this.resolveSignalingServerUrl());
+      if (msg) msg.textContent = 'Sending new code…';
+      try {
+        const res = await this.account.resendOtp(this.appOtpChallengeId);
+        if (msg) msg.textContent = `New code sent to ${res.email || 'your email'}.`;
+        startAppOtpCooldown(30);
+      } catch (err: any) {
+        if (msg) msg.textContent = String(err?.message || 'Could not resend code.');
+      }
+    });
+
     document.getElementById('app-otp-back')?.addEventListener('click', () => {
+      if (appOtpResendTimer) { window.clearInterval(appOtpResendTimer); appOtpResendTimer = null; }
+      const btn = document.getElementById('app-otp-resend') as HTMLButtonElement | null;
+      if (btn) { btn.disabled = false; btn.textContent = 'Resend Email'; }
       this.appOtpChallengeId = '';
       document.getElementById('app-otp-form')?.classList.add('hidden');
       document.getElementById('app-auth-form')?.classList.remove('hidden');
@@ -8520,42 +9906,25 @@ class Mrtcade {
       }
     }
 
-    // Left Column: Recent Activity & Rooms (server history for ALL players + local games for self)
+    // Left Column: Total Time Played per Game (aggregated across all lobbies + local ROM cache + Steam hours)
     const recEl = document.getElementById('spf-recent');
     const recCount = document.getElementById('spf-recent-count');
     if (recEl) {
       recEl.innerHTML = '';
-      const rows: { title: string; tag: string; meta: string }[] = [];
-      for (const r of p.recentRooms || []) {
-        const mins = Math.max(1, Math.round((r.durationSec || 0) / 60));
-        const when = r.closedAt ? new Date(r.closedAt).toLocaleDateString() : '';
-        rows.push({
-          title: r.romName || r.code || 'Netplay Room',
-          tag: (r.system || 'NET').toUpperCase(),
-          meta: `${mins}m · ${when}`,
-        });
-      }
-      if (isSelf && rows.length < 6) {
-        for (const g of [...this.cachedHubGames].slice(0, 4)) {
-          rows.push({
-            title: g.displayTitle || g.name.replace(/\.[^.]+$/, ''),
-            tag: g.consoleType.toUpperCase(),
-            meta: this.formatPlayTime(g.playTimeSec),
-          });
-        }
-        for (const g of this.station.state.games.filter((x) => (this.station.state.playtimeSec[x.id] || 0) > 0).slice(0, 3)) {
-          rows.push({
-            title: g.title,
-            tag: g.system.toUpperCase(),
-            meta: formatPlaytime(this.station.state.playtimeSec[g.id] || 0),
-          });
-        }
-      }
+      const rows = this.aggregateGamePlaytimes(
+        (p.recentRooms || []).map((r) => ({
+          romName: r.romName || r.code || 'Netplay Game',
+          system: r.system || 'NET',
+          durationSec: r.durationSec || 0,
+          closedAt: r.closedAt || 0,
+        })),
+        Boolean(isSelf)
+      );
       if (recCount) recCount.textContent = rows.length ? String(rows.length) : '';
       if (!rows.length) {
         recEl.innerHTML = `<div class="hint">${tr(lang, 'frEmptyHistory')}</div>`;
       } else {
-        for (const r of rows.slice(0, 8)) {
+        for (const r of rows.slice(0, 10)) {
           const row = document.createElement('div');
           row.className = 'spf-rec-row';
           const left = document.createElement('span');
@@ -8839,20 +10208,138 @@ class Mrtcade {
 
       const hist = await this.account.fetchRoomHistory();
       histEl.innerHTML = '';
-      if (!hist.length) {
+      const aggregated = this.aggregateGamePlaytimes(
+        hist.map((h) => ({
+          romName: h.romName || h.roomCode || 'Netplay Game',
+          system: h.consoleType || 'NET',
+          durationSec: h.durationSec || 0,
+          closedAt: h.closedAt || 0,
+        })),
+        true
+      );
+      if (!aggregated.length) {
         histEl.innerHTML = `<div class="hint">${tr(this.settings.lang, 'frEmptyHistory')}</div>`;
       } else {
-        for (const h of hist.slice(0, 12)) {
+        for (const item of aggregated.slice(0, 12)) {
           const row = document.createElement('div');
           row.className = 'ps-fr-row';
-          const mins = Math.floor((h.durationSec || 0) / 60);
-          row.innerHTML = `<div><span class="ps-fr-name">${h.romName}</span><span class="ps-fr-sub">${h.consoleType} · ${h.roomCode} · ${mins}m</span></div><span class="ps-status-tag">${new Date(h.closedAt).toLocaleDateString()}</span>`;
+          const info = document.createElement('div');
+          const nm = document.createElement('span');
+          nm.className = 'ps-fr-name';
+          nm.textContent = item.title;
+          const sb = document.createElement('span');
+          sb.className = 'ps-fr-sub';
+          sb.textContent = `${item.tag} · ${item.meta}`;
+          info.append(nm, sb);
+          const right = document.createElement('span');
+          right.className = 'ps-status-tag';
+          right.textContent = item.lastPlayedAt ? new Date(item.lastPlayedAt).toLocaleDateString() : item.tag;
+          row.append(info, right);
           histEl.appendChild(row);
         }
       }
     } catch {
       listEl.innerHTML = `<div class="hint">${tr(this.settings.lang, 'frLoadErr')}</div>`;
     }
+  }
+
+  /**
+   * Aggregates per-lobby room entries into total playtime per game (e.g. all Contra sessions combined)
+   * and merges local ROM cache playtime + Steam localconfig.vdf hours for the active user.
+   */
+  private aggregateGamePlaytimes(
+    rooms: Array<{ romName: string; system?: string; durationSec?: number; closedAt?: number }>,
+    includeLocalAndSteam: boolean
+  ): Array<{ title: string; tag: string; totalSec: number; lastPlayedAt: number; meta: string }> {
+    const cleanTitle = (raw: string) =>
+      String(raw || '')
+        .replace(/\.(nes|sfc|smc|gba|gb|gbc|md|gen|smd|chd|pbp|iso|bin|cue|swf|xex|nsp|xci|rvz|wbfs|exe|html)$/i, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+    const normGameKey = (raw: string) =>
+      cleanTitle(raw)
+        .replace(/\s*\([^)]*\)/g, '')
+        .replace(/\s*\[[^\]]*\]/g, '')
+        .replace(/[^a-z0-9]+/gi, ' ')
+        .trim()
+        .toLowerCase();
+
+    const byKey = new Map<
+      string,
+      { title: string; tag: string; lobbySec: number; localSec: number; lastPlayedAt: number }
+    >();
+
+    for (const r of rooms) {
+      const title = cleanTitle(r.romName) || 'Netplay Game';
+      const key = normGameKey(title) || title.toLowerCase();
+      const dur = Math.max(0, Number(r.durationSec || 0));
+      const ts = Number(r.closedAt || 0);
+      const sysTag = (r.system || 'NET').toUpperCase();
+      const cur = byKey.get(key);
+      if (cur) {
+        cur.lobbySec += dur;
+        if (ts > cur.lastPlayedAt) cur.lastPlayedAt = ts;
+        if (cur.tag === 'NET' && sysTag !== 'NET') cur.tag = sysTag;
+      } else {
+        byKey.set(key, { title, tag: sysTag, lobbySec: dur, localSec: 0, lastPlayedAt: ts });
+      }
+    }
+
+    if (includeLocalAndSteam) {
+      for (const g of this.cachedHubGames) {
+        const title = cleanTitle(g.displayTitle || g.name);
+        if (!title) continue;
+        const key = normGameKey(title) || title.toLowerCase();
+        const pt = Math.max(0, Number(g.playTimeSec || 0));
+        const ts = Number(g.lastPlayedAt || g.savedAt || 0);
+        const tag = g.consoleType.toUpperCase();
+        const cur = byKey.get(key);
+        if (cur) {
+          cur.localSec += pt;
+          if (ts > cur.lastPlayedAt) cur.lastPlayedAt = ts;
+          if (tag) cur.tag = tag;
+        } else if (pt > 0) {
+          byKey.set(key, { title, tag, lobbySec: 0, localSec: pt, lastPlayedAt: ts });
+        }
+      }
+
+      for (const g of this.station.state.games) {
+        // Keep Steam hours in Library only — do not show Steam hours inside player profiles
+        if (g.steamAppId) continue;
+        const pt = this.station.getEffectivePlaytime(g.id);
+        if (pt <= 0) continue;
+        const title = cleanTitle(g.title);
+        if (!title) continue;
+        const key = normGameKey(title) || title.toLowerCase();
+        const ts = Number(this.station.state.lastPlayedAt[g.id] || 0);
+        const tag = g.system.toUpperCase();
+        const cur = byKey.get(key);
+        if (cur) {
+          cur.localSec = Math.max(cur.localSec, pt);
+          if (ts > cur.lastPlayedAt) cur.lastPlayedAt = ts;
+        } else {
+          byKey.set(key, { title, tag, lobbySec: 0, localSec: pt, lastPlayedAt: ts });
+        }
+      }
+    }
+
+    const out = Array.from(byKey.values()).map((v) => {
+      const totalSec = Math.max(v.lobbySec, v.localSec);
+      return {
+        title: v.title,
+        tag: v.tag,
+        totalSec,
+        lastPlayedAt: v.lastPlayedAt,
+        meta: formatPlaytime(totalSec),
+      };
+    });
+
+    out.sort((a, b) => {
+      // Prioritize games with higher total playtime while keeping recently played games surfaced
+      if (b.totalSec !== a.totalSec) return b.totalSec - a.totalSec;
+      return b.lastPlayedAt - a.lastPlayedAt;
+    });
+    return out;
   }
 
   // =========================================================================
@@ -8874,7 +10361,10 @@ class Mrtcade {
       'crt-retro': ex.bootCrt,
       fast: ex.bootFast,
     });
-    const current = this.settings.bpBootStyle === 'steam-pulse' ? 'neon-core' : (this.settings.bpBootStyle || 'neon-core');
+    const current =
+      this.settings.bpBootStyle === 'steam-pulse' || this.settings.bpBootStyle === 'mario-kingdom'
+        ? 'neon-core'
+        : this.settings.bpBootStyle || 'neon-core';
     sel.innerHTML = '';
     for (const o of opts) {
       const opt = document.createElement('option');
@@ -8947,16 +10437,12 @@ class Mrtcade {
       const f = fileInput.files?.[0];
       fileInput.value = '';
       if (!f) return;
-      if (f.size > 128 * 1024) {
+      if (f.size > 4 * 1024 * 1024) {
         if (statusEl) statusEl.textContent = tr(this.settings.lang, 'introTooLarge');
         return;
       }
       try {
-        const rawTxt = await f.text();
-        // Strip optional UTF-8 BOM and trailing commas before } or ] for friendlier hand-edited JSON
-        const cleaned = rawTxt.replace(/^\uFEFF/, '').replace(/,\s*([}\]])/g, '$1');
-        const parsed = JSON.parse(cleaned);
-        const pack = validateIntroPack(parsed);
+        const pack = await parseIntroUploadFile(f);
         saveCustomIntro(pack);
         this.settings.bpBootStyle = `custom:${pack.id}`;
         saveSettings(this.settings);
@@ -9182,6 +10668,1373 @@ class Mrtcade {
       row.append(info, acts);
       list.appendChild(row);
     }
+  }
+
+  private bindRemotePlay(): void {
+    const dlg = document.getElementById('remote-play-modal') as HTMLDialogElement | null;
+    const btnTop = document.getElementById('btn-remote-play-top');
+    const btnClose = document.getElementById('btn-rp-close');
+    const tabClient = document.getElementById('rp-tab-client');
+    const tabHost = document.getElementById('rp-tab-host');
+    const paneClient = document.getElementById('rp-pane-client');
+    const paneHost = document.getElementById('rp-pane-host');
+
+    const pairedView = document.getElementById('rp-paired-view');
+    const pairedHostsList = document.getElementById('rp-paired-hosts-list');
+    const btnRefreshHosts = document.getElementById('btn-rp-refresh-hosts');
+    const directP2PChk = document.getElementById('rp-direct-p2p-chk') as HTMLInputElement | null;
+    const pairCodeInput = document.getElementById('rp-pair-code-input') as HTMLInputElement | null;
+    const btnPairClaim = document.getElementById('btn-rp-pair-claim');
+    const clientStatus = document.getElementById('rp-client-status');
+
+    const remoteLibView = document.getElementById('rp-remote-lib-view');
+    const btnLibBack = document.getElementById('btn-rp-lib-back');
+    const libHostName = document.getElementById('rp-lib-host-name');
+    const btnLibDesktop = document.getElementById('btn-rp-lib-desktop');
+    const btnLibStopGame = document.getElementById('btn-rp-lib-stopgame');
+    const libSearch = document.getElementById('rp-lib-search') as HTMLInputElement | null;
+    const libFilters = document.getElementById('rp-lib-filters');
+    const libStatus = document.getElementById('rp-lib-status');
+    const libGrid = document.getElementById('rp-lib-grid');
+
+    const hostReadyChk = document.getElementById('rp-host-ready-chk') as HTMLInputElement | null;
+    const hostQualityEl = document.getElementById('rp-host-quality') as HTMLSelectElement | null;
+    const permKbd = document.getElementById('rp-perm-kbd') as HTMLInputElement | null;
+    const permMouse = document.getElementById('rp-perm-mouse') as HTMLInputElement | null;
+    const permPad = document.getElementById('rp-perm-pad') as HTMLInputElement | null;
+    const btnPairOpen = document.getElementById('btn-rp-pair-open');
+    const btnManualCapture = document.getElementById('btn-rp-manual-capture');
+    const btnStopHost = document.getElementById('btn-rp-stop-host');
+    const hostCodeBox = document.getElementById('rp-host-code-box');
+    const hostCodeVal = document.getElementById('rp-host-code-val');
+    const btnCopyCode = document.getElementById('btn-rp-copy-code');
+    const hostStatus = document.getElementById('rp-host-status');
+    const vigemStatus = document.getElementById('rp-vigem-status');
+    const pairedClientsList = document.getElementById('rp-paired-clients-list');
+
+    const viewer = document.getElementById('rp-viewer');
+    const video = document.getElementById('rp-video') as HTMLVideoElement | null;
+    const directCanvas = document.getElementById('rp-direct-canvas') as HTMLCanvasElement | null;
+    const directCtx = directCanvas?.getContext('2d', { alpha: false, desynchronized: true }) || null;
+    const loadingOverlay = document.getElementById('rp-loading-overlay');
+    const loadingTitle = document.getElementById('rp-loading-title');
+    const viewerTitle = document.getElementById('rp-viewer-title');
+    const viewerStats = document.getElementById('rp-viewer-stats');
+    const padBadge = document.getElementById('rp-pad-badge');
+    const btnOpenGames = document.getElementById('btn-rp-open-games');
+    const btnStopGameViewer = document.getElementById('btn-rp-stop-game');
+    const viewerResSel = document.getElementById('rp-viewer-res') as HTMLSelectElement | null;
+    const btnTransport = document.getElementById('btn-rp-transport');
+    const btnAudioMute = document.getElementById('btn-rp-audio-mute');
+    const btnPadPreset = document.getElementById('btn-rp-pad-preset');
+    const btnModeMouse = document.getElementById('btn-rp-mode-mouse');
+    const btnModePad = document.getElementById('btn-rp-mode-pad');
+    const btnModeKbd = document.getElementById('btn-rp-mode-kbd');
+    const btnUnmute = document.getElementById('btn-rp-unmute');
+    const btnFull = document.getElementById('btn-rp-fullscreen');
+    const btnDisconnect = document.getElementById('btn-rp-disconnect');
+    const kbdTrap = document.getElementById('rp-kbd-trap') as HTMLInputElement | null;
+    const touchPad = document.getElementById('rp-touch-pad');
+
+    if (!dlg || !btnTop || !viewer || !video) return;
+
+    const myDeviceId = getClientId();
+    const myPlatform = detectPlatform();
+    const rpHost = new SoloRemotePlayHost();
+    const rpClient = new SoloRemotePlayClient();
+
+    type RemoteGameItem = { id: string; title: string; system: string; coverUrl?: string; source?: string; playtimeSec?: number; steamAppId?: string; remoteKind?: 'station' | 'cached' };
+    const hostOnlineMap = new Map<string, { online: boolean; hostName: string }>();
+    let activePairCode = '';
+    let activeStreamClientId = ''; // on PC: currently connected tablet deviceId
+    let activeHostDeviceId = '';   // on Tablet: currently connected/browsing PC deviceId
+    let activePairToken = '';      // on Tablet: pairToken for activeHostDeviceId
+    let remoteLibGames: RemoteGameItem[] = [];
+    let remoteLibFilter = 'all';
+    let inputMode: 'mouse' | 'pad' = 'mouse';
+    let padPreset: 'xbox' | 'kb3d' | 'kb2d' = 'kb3d';
+    let remoteHostHasVigem = false;
+    let lastXboxSig = '';
+    let padPollRaf: number | null = null;
+    let statsTimer: number | null = null;
+    const heldPadKeys = new Set<string>();
+    const heldPadMouseBtns = new Set<number>();
+
+    const updatePadPresetLabel = () => {
+      if (!btnPadPreset) return;
+      if (padPreset === 'xbox') btnPadPreset.textContent = 'Pad: Xbox';
+      else if (padPreset === 'kb3d') btnPadPreset.textContent = 'Pad: KB+Mouse';
+      else btnPadPreset.textContent = 'Pad: Keyboard';
+    };
+    updatePadPresetLabel();
+
+    const refreshVigemStatusUi = async () => {
+      if (!vigemStatus || !this.station.isDesktopHostAvailable()) return;
+      const st = await getNativePadDriverStatus();
+      if (st.vigemInstalled) {
+        vigemStatus.textContent = 'Native Xbox 360 Virtual Controller (ViGEmBus): Ready';
+        vigemStatus.style.color = 'var(--phos)';
+      } else {
+        vigemStatus.innerHTML =
+          'Native Xbox 360 Controller Mode needs open-source <b>ViGEmBus</b> driver (<a href="https://github.com/nefarius/ViGEmBus/releases" target="_blank" rel="noopener" style="color:var(--signal);">Download</a>). PC Keyboard+Mouse mode works without any driver.';
+        vigemStatus.style.color = 'var(--mute)';
+      }
+    };
+
+    if (directP2PChk) {
+      directP2PChk.checked = Boolean(this.settings.rpDirectP2POnly);
+      directP2PChk.addEventListener('change', () => {
+        this.settings.rpDirectP2POnly = directP2PChk.checked;
+        saveSettings(this.settings);
+      });
+    }
+    const isDirectOnly = (): boolean => Boolean(directP2PChk?.checked || this.settings.rpDirectP2POnly);
+
+    const releaseAllPadInputs = () => {
+      for (const code of heldPadKeys) {
+        const vk = codeToWinVk(code);
+        if (vk > 0) rpClient.sendInput({ kind: 'key', code, vk, down: false });
+      }
+      heldPadKeys.clear();
+      for (const btn of heldPadMouseBtns) {
+        rpClient.sendInput({ kind: 'mouse', action: 'up', btn });
+      }
+      heldPadMouseBtns.clear();
+    };
+
+    const setPadKey = (code: string, down: boolean) => {
+      if (down && !heldPadKeys.has(code)) {
+        heldPadKeys.add(code);
+        const vk = codeToWinVk(code);
+        if (vk > 0) rpClient.sendInput({ kind: 'key', code, vk, down: true });
+      } else if (!down && heldPadKeys.has(code)) {
+        heldPadKeys.delete(code);
+        const vk = codeToWinVk(code);
+        if (vk > 0) rpClient.sendInput({ kind: 'key', code, vk, down: false });
+      }
+    };
+
+    const setPadMouseBtn = (btn: number, down: boolean) => {
+      if (down && !heldPadMouseBtns.has(btn)) {
+        heldPadMouseBtns.add(btn);
+        rpClient.sendInput({ kind: 'mouse', action: 'down', btn });
+      } else if (!down && heldPadMouseBtns.has(btn)) {
+        heldPadMouseBtns.delete(btn);
+        rpClient.sendInput({ kind: 'mouse', action: 'up', btn });
+      }
+    };
+
+    const startPadAndStatsLoops = () => {
+      stopPadAndStatsLoops();
+      if (viewerStats) {
+        viewerStats.textContent = 'CONNECTING';
+        viewerStats.className = 'rp-stat-pill';
+      }
+      statsTimer = window.setInterval(async () => {
+        if (viewer.classList.contains('hidden')) return;
+        const st = await rpClient.getLiveStats();
+        if (!viewerStats) return;
+        const mbps = st.kbps > 0 ? `${(st.kbps / 1000).toFixed(1)} Mbps` : '…';
+        const fpsTxt = st.fps > 0 ? `${st.fps}fps` : '';
+        viewerStats.textContent = `${st.path}${st.rttMs ? ` · ${st.rttMs}ms` : ''} · ${mbps}${fpsTxt ? ` · ${fpsTxt}` : ''}`;
+        viewerStats.className =
+          'rp-stat-pill ' +
+          (st.path === 'DIRECT LAN' || st.path === 'DIRECT P2P' ? 'ok' : st.path === 'RELAY' ? 'warn' : '');
+      }, 1500);
+
+      const poll = () => {
+        if (viewer.classList.contains('hidden')) return;
+        // Smart Android/Desktop gamepad picker: ignore virtual sensor/fingerprint devices!
+        const allPads = navigator.getGamepads
+          ? Array.from(navigator.getGamepads()).filter(
+              (g): g is Gamepad =>
+                Boolean(
+                  g &&
+                  g.connected &&
+                  g.buttons.length >= 8 &&
+                  g.axes.length >= 2 &&
+                  !/fingerprint|sensor|gpio|touch|uinput|accel/i.test(g.id || '')
+                )
+            )
+          : [];
+        allPads.sort((a, b) => b.buttons.length - a.buttons.length);
+        const pad = allPads[0] || null;
+        if (pad) {
+          const b = (i: number) => Boolean(pad.buttons[i]?.pressed || (pad.buttons[i]?.value ?? 0) > 0.35);
+          const lx = pad.axes[0] ?? 0;
+          const ly = pad.axes[1] ?? 0;
+          const rx = pad.axes[2] ?? 0;
+          const ry = pad.axes[3] ?? 0;
+          const hatX = pad.axes.length >= 7 ? (pad.axes[6] ?? 0) : 0;
+          const hatY = pad.axes.length >= 8 ? (pad.axes[7] ?? 0) : 0;
+          const dead = 0.26;
+
+          const up = ly < -dead || hatY < -0.5 || b(12);
+          const down = ly > dead || hatY > 0.5 || b(13);
+          const left = lx < -dead || hatX < -0.5 || b(14);
+          const right = lx > dead || hatX > 0.5 || b(15);
+
+          if (padPreset === 'xbox') {
+            // Native Xbox 360 XUSB_REPORT bitmask + full 16-bit analog sticks + 8-bit triggers!
+            let wButtons = 0;
+            if (b(12) || hatY < -0.5) wButtons |= 0x0001; // DPAD_UP
+            if (b(13) || hatY > 0.5) wButtons |= 0x0002;  // DPAD_DOWN
+            if (b(14) || hatX < -0.5) wButtons |= 0x0004; // DPAD_LEFT
+            if (b(15) || hatX > 0.5) wButtons |= 0x0008;  // DPAD_RIGHT
+            if (b(9)) wButtons |= 0x0010;  // START
+            if (b(8)) wButtons |= 0x0020;  // BACK
+            if (b(10)) wButtons |= 0x0040; // L3
+            if (b(11)) wButtons |= 0x0080; // R3
+            if (b(4)) wButtons |= 0x0100;  // LB
+            if (b(5)) wButtons |= 0x0200;  // RB
+            if (b(16)) wButtons |= 0x0400; // GUIDE
+            if (b(0)) wButtons |= 0x1000;  // A
+            if (b(1)) wButtons |= 0x2000;  // B
+            if (b(2)) wButtons |= 0x4000;  // X
+            if (b(3)) wButtons |= 0x8000;  // Y
+
+            const ltVal = Math.max(0, Math.min(255, Math.round((pad.buttons[6]?.value ?? (b(6) ? 1 : 0)) * 255)));
+            const rtVal = Math.max(0, Math.min(255, Math.round((pad.buttons[7]?.value ?? (b(7) ? 1 : 0)) * 255)));
+            const toAxis = (v: number, invert = false) => {
+              const adj = Math.abs(v) < 0.08 ? 0 : (invert ? -v : v);
+              return Math.max(-32768, Math.min(32767, Math.round(adj * 32767)));
+            };
+            const sLX = toAxis(lx, false);
+            const sLY = toAxis(ly, true); // XInput +Y is UP
+            const sRX = toAxis(rx, false);
+            const sRY = toAxis(ry, true);
+            const sig = `${wButtons},${ltVal},${rtVal},${sLX >> 7},${sLY >> 7},${sRX >> 7},${sRY >> 7}`;
+            if (sig !== lastXboxSig) {
+              lastXboxSig = sig;
+              rpClient.sendInput({ kind: 'pad', buttons: wButtons, lt: ltVal, rt: rtVal, lx: sLX, ly: sLY, rx: sRX, ry: sRY });
+            }
+            if (padBadge) {
+              padBadge.classList.remove('hidden');
+              padBadge.textContent = remoteHostHasVigem ? 'XBOX PAD' : 'XBOX (NO DRIVER)';
+            }
+          } else {
+            if (padPreset === 'kb3d') {
+              setPadKey('KeyW', up);
+              setPadKey('KeyS', down);
+              setPadKey('KeyA', left);
+              setPadKey('KeyD', right);
+              setPadKey('Space', b(0));        // A / Cross
+              setPadKey('ControlLeft', b(1));  // B / Circle
+              setPadKey('KeyR', b(2));         // X / Square
+              setPadKey('KeyE', b(3));         // Y / Triangle
+              setPadKey('KeyQ', b(4));         // LB / L1
+              setPadKey('KeyF', b(5));         // RB / R1
+              setPadMouseBtn(2, b(6));         // LT / L2 -> Right Click (Aim)
+              setPadMouseBtn(0, b(7));         // RT / R2 -> Left Click (Fire)
+              setPadKey('Tab', b(8));          // Select / Share
+              setPadKey('Escape', b(9));       // Start / Options
+              setPadKey('ShiftLeft', b(10));   // L3 -> Sprint
+              setPadKey('KeyC', b(11));        // R3 -> Crouch
+            } else {
+              setPadKey('ArrowUp', up);
+              setPadKey('ArrowDown', down);
+              setPadKey('ArrowLeft', left);
+              setPadKey('ArrowRight', right);
+              setPadKey('KeyZ', b(0));
+              setPadKey('KeyX', b(1));
+              setPadKey('KeyA', b(2));
+              setPadKey('KeyS', b(3));
+              setPadKey('KeyQ', b(4));
+              setPadKey('KeyW', b(5));
+              setPadKey('ShiftLeft', b(6));
+              setPadKey('Space', b(7));
+              setPadKey('Escape', b(8));
+              setPadKey('Enter', b(9));
+            }
+
+            // Right stick -> smooth relative mouse delta (3D camera & desktop cursor)
+            const rDead = 0.16;
+            const magX = Math.abs(rx) > rDead ? Math.sign(rx) * Math.pow((Math.abs(rx) - rDead) / (1 - rDead), 1.6) : 0;
+            const magY = Math.abs(ry) > rDead ? Math.sign(ry) * Math.pow((Math.abs(ry) - rDead) / (1 - rDead), 1.6) : 0;
+            const dx = Math.round(magX * 22);
+            const dy = Math.round(magY * 22);
+            if (dx !== 0 || dy !== 0) {
+              rpClient.sendInput({ kind: 'mouse', action: 'delta', dx, dy });
+            }
+
+            if (padBadge) {
+              padBadge.classList.remove('hidden');
+              const activeLbl = Array.from(heldPadKeys)
+                .slice(0, 3)
+                .map((k) => k.replace(/^Key|^Arrow/, ''))
+                .join('+');
+              padBadge.textContent = activeLbl ? `PAD · ${activeLbl}` : 'PAD';
+            }
+          }
+        } else if (padBadge) {
+          padBadge.classList.add('hidden');
+        }
+        padPollRaf = requestAnimationFrame(poll);
+      };
+      padPollRaf = requestAnimationFrame(poll);
+    };
+
+    const stopPadAndStatsLoops = () => {
+      if (padPollRaf !== null) {
+        cancelAnimationFrame(padPollRaf);
+        padPollRaf = null;
+      }
+      if (statsTimer !== null) {
+        clearInterval(statsTimer);
+        statsTimer = null;
+      }
+      releaseAllPadInputs();
+    };
+
+    btnPadPreset?.addEventListener('click', () => {
+      releaseAllPadInputs();
+      if (padPreset === 'xbox') {
+        rpClient.sendInput({ kind: 'pad_unplug' });
+        lastXboxSig = '';
+        padPreset = 'kb3d';
+      } else if (padPreset === 'kb3d') {
+        padPreset = 'kb2d';
+      } else {
+        lastXboxSig = '';
+        padPreset = 'xbox';
+      }
+      updatePadPresetLabel();
+    });
+
+    const genPairToken = (): string => {
+      const buf = new Uint8Array(24);
+      crypto.getRandomValues(buf);
+      return Array.from(buf, (b) => b.toString(16).padStart(2, '0')).join('');
+    };
+
+    const syncPerms = () => {
+      rpHost.permissions.allowKeyboard = permKbd ? permKbd.checked : true;
+      rpHost.permissions.allowMouse = permMouse ? permMouse.checked : true;
+      rpHost.permissions.allowGamepad = permPad ? permPad.checked : true;
+    };
+    permKbd?.addEventListener('change', syncPerms);
+    permMouse?.addEventListener('change', syncPerms);
+    permPad?.addEventListener('change', syncPerms);
+
+    if (hostReadyChk) {
+      hostReadyChk.checked = this.settings.remotePlayHostEnabled !== false;
+    }
+
+    const setTab = (tab: 'client' | 'host') => {
+      tabClient?.classList.toggle('on', tab === 'client');
+      tabHost?.classList.toggle('on', tab === 'host');
+      paneClient?.classList.toggle('hidden', tab !== 'client');
+      paneHost?.classList.toggle('hidden', tab !== 'host');
+    };
+    tabClient?.addEventListener('click', () => setTab('client'));
+    tabHost?.addEventListener('click', () => setTab('host'));
+
+    const showClientHome = () => {
+      pairedView?.classList.remove('hidden');
+      remoteLibView?.classList.add('hidden');
+    };
+    const showRemoteLib = (hostName: string) => {
+      pairedView?.classList.add('hidden');
+      remoteLibView?.classList.remove('hidden');
+      if (libHostName) libHostName.textContent = hostName;
+    };
+
+    const ensureServerConfig = () => {
+      const sigUrl = this.resolveSignalingServerUrl();
+      this.roomSignaler.setServerUrl(sigUrl);
+      this.roomSignaler.setAuthToken(this.account.getToken() || '');
+    };
+
+    const registerThisDeviceOnline = async () => {
+      ensureServerConfig();
+      const hasPeers = (this.settings.pairedRemoteHosts?.length || 0) > 0 || (this.settings.pairedRemoteClients?.length || 0) > 0;
+      const wantAuto = (this.station.isDesktopHostAvailable() && this.settings.remotePlayHostEnabled !== false) || hasPeers;
+      this.roomSignaler.setRemotePlayAutoReconnect(wantAuto);
+      await this.roomSignaler.sendRemotePlay(
+        {
+          type: 'RP_DEVICE_ONLINE',
+          deviceId: myDeviceId,
+          name: `${this.settings.nick || 'My'} ${this.station.isDesktopHostAvailable() ? 'PC' : 'Tablet'}`,
+          platform: myPlatform,
+        },
+        this.settings.nick
+      );
+    };
+
+    this.roomSignaler.onRemotePlayOpen = () => {
+      void this.roomSignaler.sendRemotePlay(
+        {
+          type: 'RP_DEVICE_ONLINE',
+          deviceId: myDeviceId,
+          name: `${this.settings.nick || 'My'} ${this.station.isDesktopHostAvailable() ? 'PC' : 'Tablet'}`,
+          platform: myPlatform,
+        },
+        this.settings.nick
+      );
+    };
+
+    const resToDims = (res: string): { width: number; height: number } => {
+      if (res === '1080p') return { width: 1920, height: 1080 };
+      if (res === '540p') return { width: 960, height: 540 };
+      return { width: 1280, height: 720 };
+    };
+
+    const getQualityParams = () => {
+      const dims = resToDims(this.settings.rpResolution || '720p');
+      const fps = this.settings.rpFps === 30 ? 30 : 60;
+      const quality = Math.max(45, Math.min(90, Number(this.settings.rpJpegQuality || 72)));
+      const maxBitrate = Math.max(2, Math.min(20, Number(this.settings.rpBitrateMbps || 6))) * 1_000_000;
+      const transport = this.settings.rpTransport === 'webrtc-h264' ? 'webrtc-h264' as const : 'direct-fast' as const;
+      const audioEnabled = this.settings.rpAudioEnabled !== false;
+      return { ...dims, fps, quality, maxBitrate, transport, audioEnabled };
+    };
+
+    const pushClientStreamOpts = () => {
+      if (!activeHostDeviceId || !activePairToken) return;
+      const dims = resToDims(this.settings.rpResolution || '720p');
+      void sendSignal(activeHostDeviceId, {
+        cmd: 'UPDATE_STREAM_OPTS',
+        pairToken: activePairToken,
+        opts: {
+          width: dims.width,
+          height: dims.height,
+          fps: this.settings.rpFps === 30 ? 30 : 60,
+          quality: this.settings.rpJpegQuality || 72,
+          maxBitrate: (this.settings.rpBitrateMbps || 6) * 1_000_000,
+          transport: this.settings.rpTransport || 'direct-fast',
+          audioEnabled: this.settings.rpAudioEnabled !== false,
+        },
+      });
+    };
+
+    const syncViewerQuickControls = () => {
+      if (viewerResSel) viewerResSel.value = this.settings.rpResolution || '720p';
+      if (btnTransport) {
+        const isDir = (this.settings.rpTransport || 'direct-fast') === 'direct-fast';
+        btnTransport.textContent = isDir ? 'Direct' : 'H.264';
+        btnTransport.classList.toggle('on', isDir);
+      }
+      if (btnAudioMute) {
+        const on = !rpClient.isAudioMuted && this.settings.rpAudioEnabled !== false;
+        btnAudioMute.textContent = on ? 'Audio: On' : 'Audio: Off';
+        btnAudioMute.classList.toggle('on', on);
+      }
+    };
+    syncViewerQuickControls();
+
+    viewerResSel?.addEventListener('change', () => {
+      this.settings.rpResolution = (viewerResSel.value as any) || '720p';
+      saveSettings(this.settings);
+      pushClientStreamOpts();
+    });
+    btnTransport?.addEventListener('click', () => {
+      this.settings.rpTransport = this.settings.rpTransport === 'webrtc-h264' ? 'direct-fast' : 'webrtc-h264';
+      saveSettings(this.settings);
+      syncViewerQuickControls();
+      pushClientStreamOpts();
+    });
+    btnAudioMute?.addEventListener('click', () => {
+      rpClient.unlockAudio();
+      const nextMuted = !rpClient.isAudioMuted;
+      rpClient.setAudioMuted(nextMuted);
+      video.muted = nextMuted;
+      syncViewerQuickControls();
+    });
+
+    const ensureHostCaptureActive = async (): Promise<boolean> => {
+      if (rpHost.hasStream) return true;
+      if (canNativeCapture()) {
+        const qp = getQualityParams();
+        await rpHost.startNativeCapture(qp);
+        btnStopHost?.classList.remove('hidden');
+        return true;
+      }
+      await rpHost.startCapture({ fps: 60, includeAudio: true });
+      btnStopHost?.classList.remove('hidden');
+      return true;
+    };
+
+    const sendSignal = async (targetDeviceId: string, payload: Record<string, any>) => {
+      await registerThisDeviceOnline();
+      return this.roomSignaler.sendRemotePlay(
+        { type: 'RP_SIGNAL', targetDeviceId, payload },
+        this.settings.nick
+      );
+    };
+
+    const renderPairedClients = () => {
+      if (!pairedClientsList) return;
+      const list = this.settings.pairedRemoteClients || [];
+      if (!list.length) {
+        pairedClientsList.innerHTML = '<div class="rp-empty">No paired tablets yet. Click "Generate 1-Time Pair Code" above.</div>';
+        return;
+      }
+      pairedClientsList.innerHTML = '';
+      for (const c of list) {
+        const row = document.createElement('div');
+        row.className = 'rp-host-item';
+        const info = document.createElement('div');
+        const nm = document.createElement('strong');
+        nm.textContent = c.name || 'Paired Tablet';
+        const sub = document.createElement('small');
+        sub.textContent = `Paired ${new Date(c.pairedAt || Date.now()).toLocaleDateString()}`;
+        info.append(nm, sub);
+        const btnRevoke = document.createElement('button');
+        btnRevoke.type = 'button';
+        btnRevoke.className = 'btn btn-sm btn-danger';
+        btnRevoke.textContent = 'Revoke';
+        btnRevoke.addEventListener('click', () => {
+          this.settings.pairedRemoteClients = (this.settings.pairedRemoteClients || []).filter((x) => x.clientId !== c.clientId);
+          saveSettings(this.settings);
+          if (activeStreamClientId === c.clientId) {
+            activeStreamClientId = '';
+            rpHost.stop();
+          }
+          void sendSignal(c.clientId, { cmd: 'UNPAIRED' });
+          renderPairedClients();
+        });
+        row.append(info, btnRevoke);
+        pairedClientsList.appendChild(row);
+      }
+    };
+
+    const renderPairedHosts = () => {
+      if (!pairedHostsList) return;
+      const list = this.settings.pairedRemoteHosts || [];
+      if (!list.length) {
+        pairedHostsList.innerHTML = '<div class="rp-empty">No paired PCs yet. Generate a 1-time Pair Code on your PC and enter it below.</div>';
+        return;
+      }
+      pairedHostsList.innerHTML = '';
+      for (const h of list) {
+        const st = hostOnlineMap.get(h.hostDeviceId);
+        const isOnline = Boolean(st?.online);
+        const displayName = (st?.hostName || h.hostName || 'Paired PC').trim();
+
+        const row = document.createElement('div');
+        row.className = 'rp-host-item';
+
+        const info = document.createElement('div');
+        info.className = 'rp-host-info';
+        const dot = document.createElement('span');
+        dot.className = 'rp-dot' + (isOnline ? ' online' : '');
+        const txt = document.createElement('div');
+        const nm = document.createElement('strong');
+        nm.textContent = displayName;
+        const sub = document.createElement('small');
+        sub.textContent = isOnline ? 'ONLINE · Ready to launch games' : 'OFFLINE · Open mrtcade on your PC';
+        txt.append(nm, sub);
+        info.append(dot, txt);
+
+        const acts = document.createElement('div');
+        acts.className = 'rp-host-item-acts';
+
+        const btnLib = document.createElement('button');
+        btnLib.type = 'button';
+        btnLib.className = 'btn btn-accent btn-sm';
+        btnLib.textContent = 'Browse PC Games';
+        btnLib.disabled = !isOnline;
+        btnLib.addEventListener('click', () => {
+          activeHostDeviceId = h.hostDeviceId;
+          activePairToken = h.pairToken;
+          remoteLibGames = [];
+          remoteLibFilter = 'all';
+          showRemoteLib(displayName);
+          if (libStatus) libStatus.textContent = 'Loading games from your PC…';
+          if (libGrid) libGrid.innerHTML = '';
+          void sendSignal(h.hostDeviceId, { cmd: 'GET_LIBRARY', pairToken: h.pairToken });
+        });
+
+        const btnDesk = document.createElement('button');
+        btnDesk.type = 'button';
+        btnDesk.className = 'btn btn-sm';
+        btnDesk.textContent = 'Desktop';
+        btnDesk.disabled = !isOnline;
+        btnDesk.addEventListener('click', () => {
+          activeHostDeviceId = h.hostDeviceId;
+          activePairToken = h.pairToken;
+          if (clientStatus) clientStatus.textContent = `Connecting to ${displayName}…`;
+          openViewer(displayName);
+          void sendSignal(h.hostDeviceId, { cmd: 'STREAM_DESKTOP', pairToken: h.pairToken, directP2POnly: isDirectOnly() });
+        });
+
+        const btnUnpair = document.createElement('button');
+        btnUnpair.type = 'button';
+        btnUnpair.className = 'btn btn-ghost btn-sm';
+        btnUnpair.textContent = 'Unpair';
+        btnUnpair.addEventListener('click', () => {
+          this.settings.pairedRemoteHosts = (this.settings.pairedRemoteHosts || []).filter((x) => x.hostDeviceId !== h.hostDeviceId);
+          saveSettings(this.settings);
+          renderPairedHosts();
+        });
+
+        acts.append(btnLib, btnDesk, btnUnpair);
+        row.append(info, acts);
+        pairedHostsList.appendChild(row);
+      }
+    };
+
+    const queryPairedHostStatuses = async () => {
+      renderPairedHosts();
+      const list = this.settings.pairedRemoteHosts || [];
+      if (!list.length) return;
+      await registerThisDeviceOnline();
+      await this.roomSignaler.sendRemotePlay(
+        { type: 'RP_QUERY_HOSTS', hostDeviceIds: list.map((h) => h.hostDeviceId) },
+        this.settings.nick
+      );
+    };
+
+    const renderRemoteLibGrid = () => {
+      if (!libGrid || !libFilters) return;
+      const q = (libSearch?.value || '').trim().toLowerCase();
+      const systems = Array.from(new Set(remoteLibGames.map((g) => g.system || 'pc'))).sort();
+      libFilters.innerHTML = '';
+      const makeChip = (id: string, label: string) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'rp-lib-chip' + (remoteLibFilter === id ? ' on' : '');
+        b.textContent = label;
+        b.addEventListener('click', () => {
+          remoteLibFilter = id;
+          renderRemoteLibGrid();
+        });
+        libFilters.appendChild(b);
+      };
+      makeChip('all', `All (${remoteLibGames.length})`);
+      for (const s of systems) {
+        const cnt = remoteLibGames.filter((g) => (g.system || 'pc') === s).length;
+        makeChip(s, `${s.toUpperCase()} (${cnt})`);
+      }
+
+      const filtered = remoteLibGames.filter((g) => {
+        if (remoteLibFilter !== 'all' && (g.system || 'pc') !== remoteLibFilter) return false;
+        if (q && !g.title.toLowerCase().includes(q) && !(g.system || '').toLowerCase().includes(q)) return false;
+        return true;
+      });
+      if (!filtered.length) {
+        libGrid.innerHTML = '<div class="rp-empty" style="grid-column:1/-1;">No matching games found on this PC. You can still tap "Stream Desktop" above.</div>';
+        return;
+      }
+      libGrid.innerHTML = '';
+      for (const g of filtered) {
+        const card = document.createElement('button');
+        card.type = 'button';
+        card.className = 'rp-game-card';
+        const cov = document.createElement('div');
+        cov.className = 'rp-game-cover';
+        if (g.coverUrl) {
+          const img = document.createElement('img');
+          img.src = g.coverUrl;
+          img.alt = g.title;
+          img.loading = 'lazy';
+          cov.appendChild(img);
+        }
+        const sys = document.createElement('span');
+        sys.className = 'rp-game-sys';
+        sys.textContent = (g.system || 'pc').toUpperCase();
+        cov.appendChild(sys);
+
+        const meta = document.createElement('div');
+        meta.className = 'rp-game-meta';
+        const title = document.createElement('strong');
+        title.textContent = g.title;
+        const cta = document.createElement('span');
+        cta.textContent = 'Play on PC';
+        meta.append(title, cta);
+        card.append(cov, meta);
+
+        card.addEventListener('click', () => {
+          if (!activeHostDeviceId || !activePairToken) return;
+          if (libStatus) libStatus.textContent = `Booting ${g.title} on PC & starting stream…`;
+          openViewer(g.title);
+          void sendSignal(activeHostDeviceId, {
+            cmd: 'LAUNCH_AND_STREAM',
+            pairToken: activePairToken,
+            gameId: g.id,
+            directP2POnly: isDirectOnly(),
+          });
+        });
+        libGrid.appendChild(card);
+      }
+    };
+    libSearch?.addEventListener('input', renderRemoteLibGrid);
+
+    const revealVideoWhenReady = () => {
+      if (video.videoWidth > 0 && directCanvas?.classList.contains('hidden')) {
+        video.classList.remove('hidden');
+        video.classList.add('ready');
+        loadingOverlay?.classList.add('hidden');
+      }
+    };
+    video.addEventListener('loadeddata', revealVideoWhenReady);
+    video.addEventListener('playing', revealVideoWhenReady);
+    video.addEventListener('resize', revealVideoWhenReady);
+
+    rpClient.onDirectFrame = (bmp) => {
+      if (directCanvas && directCtx) {
+        if (directCanvas.width !== bmp.width || directCanvas.height !== bmp.height) {
+          directCanvas.width = bmp.width;
+          directCanvas.height = bmp.height;
+        }
+        directCtx.drawImage(bmp, 0, 0);
+        if (directCanvas.classList.contains('hidden')) {
+          directCanvas.classList.remove('hidden');
+          directCanvas.classList.add('ready');
+          video.classList.add('hidden');
+          video.classList.remove('ready');
+          loadingOverlay?.classList.add('hidden');
+        }
+      }
+      bmp.close();
+    };
+
+    const openViewer = (title: string) => {
+      // Immediately stop any Big Picture background trailer / YouTube / OST music on Android & PC!
+      this.bigPicture?.pauseBackgroundMedia();
+      // Unlock Tablet AudioContext synchronously inside user click/tap gesture!
+      rpClient.unlockAudio();
+      rpClient.setAudioVolume((this.settings.rpAudioVolume ?? 100) / 100);
+      rpClient.setAudioMuted(this.settings.rpAudioEnabled === false);
+      syncViewerQuickControls();
+      if (dlg.open) dlg.close();
+      if (viewerTitle) viewerTitle.textContent = title;
+      if (loadingTitle) loadingTitle.textContent = `Connecting to ${title}…`;
+      video.classList.remove('ready', 'hidden');
+      directCanvas?.classList.add('hidden');
+      directCanvas?.classList.remove('ready');
+      loadingOverlay?.classList.remove('hidden');
+      viewer.classList.remove('hidden');
+      viewer.setAttribute('aria-hidden', 'false');
+      startPadAndStatsLoops();
+    };
+
+    const closeViewer = (sendStop = true) => {
+      if (padPreset === 'xbox') rpClient.sendInput({ kind: 'pad_unplug' });
+      lastXboxSig = '';
+      stopPadAndStatsLoops();
+      if (sendStop && activeHostDeviceId && activePairToken) {
+        void sendSignal(activeHostDeviceId, { cmd: 'STOP_STREAM', pairToken: activePairToken });
+      }
+      rpClient.stop();
+      video.classList.remove('ready', 'hidden');
+      video.srcObject = null;
+      directCanvas?.classList.add('hidden');
+      directCanvas?.classList.remove('ready');
+      loadingOverlay?.classList.remove('hidden');
+      viewer.classList.add('hidden');
+      viewer.setAttribute('aria-hidden', 'true');
+      if (document.fullscreenElement === viewer) {
+        document.exitFullscreen().catch(() => {});
+      }
+    };
+
+    rpHost.onIceCandidate = (candidate) => {
+      if (!activeStreamClientId) return;
+      void sendSignal(activeStreamClientId, { cmd: 'ICE', candidate });
+    };
+    rpHost.onClientConnected = () => {
+      if (hostStatus) hostStatus.textContent = 'Paired tablet connected · streaming live!';
+    };
+    rpHost.onClientDisconnected = () => {
+      if (hostStatus) hostStatus.textContent = 'Tablet disconnected. PC stays ready for next session.';
+      if (rpHost.captureKind === 'native') {
+        rpHost.stop();
+        btnStopHost?.classList.add('hidden');
+      }
+    };
+
+    rpClient.onIceCandidate = (candidate) => {
+      if (!activeHostDeviceId || !activePairToken) return;
+      void sendSignal(activeHostDeviceId, { cmd: 'ICE', pairToken: activePairToken, candidate });
+    };
+    rpClient.onStream = (stream) => {
+      video.srcObject = stream;
+      video.muted = false;
+      video.play().then(() => {
+        btnUnmute?.classList.add('hidden');
+      }).catch(() => {
+        video.muted = true;
+        btnUnmute?.classList.remove('hidden');
+        video.play().catch(() => {});
+      });
+    };
+
+    const verifyPairedClient = (fromDeviceId: string, token: string): boolean => {
+      if (!fromDeviceId || !token) return false;
+      return (this.settings.pairedRemoteClients || []).some(
+        (c) => c.clientId === fromDeviceId && c.pairToken === token
+      );
+    };
+
+    this.roomSignaler.onRemotePlayMessage = async (msg: any) => {
+      if (msg.type === 'RP_PAIR_CODE' && msg.code) {
+        activePairCode = String(msg.code);
+        if (hostCodeVal) hostCodeVal.textContent = activePairCode;
+        hostCodeBox?.classList.remove('hidden');
+        if (hostStatus) hostStatus.textContent = 'Enter this 1-time code on your tablet. Valid for 5 minutes.';
+      } else if (msg.type === 'RP_PAIR_REQUEST' && msg.clientId) {
+        const clientId = String(msg.clientId);
+        const clientName = String(msg.clientName || 'Paired Tablet');
+        const pairToken = genPairToken();
+        // Bidirectional symmetric pairing: save peer in BOTH clients & hosts so BOTH devices see each other's games!
+        const clients = (this.settings.pairedRemoteClients || []).filter((c) => c.clientId !== clientId);
+        clients.unshift({ clientId, name: clientName, pairToken, pairedAt: Date.now() });
+        this.settings.pairedRemoteClients = clients;
+        const hosts = (this.settings.pairedRemoteHosts || []).filter((h) => h.hostDeviceId !== clientId);
+        hosts.unshift({ hostDeviceId: clientId, hostName: clientName, pairToken, pairedAt: Date.now() });
+        this.settings.pairedRemoteHosts = hosts;
+        saveSettings(this.settings);
+        hostOnlineMap.set(clientId, { online: true, hostName: clientName });
+        activePairCode = '';
+        hostCodeBox?.classList.add('hidden');
+        renderPairedClients();
+        renderPairedHosts();
+        if (hostStatus) hostStatus.textContent = `Paired both ways with ${clientName}! Games sync automatically into Home, Library & Systems.`;
+        await this.roomSignaler.sendRemotePlay(
+          {
+            type: 'RP_PAIR_CONFIRM',
+            targetDeviceId: clientId,
+            hostDeviceId: myDeviceId,
+            hostName: `${this.settings.nick || 'My'} ${this.station.isDesktopHostAvailable() ? 'PC' : 'Tablet'}`,
+            pairToken,
+          },
+          this.settings.nick
+        );
+        // Immediately pull peer's library into our Home / Library / Systems!
+        void sendSignal(clientId, { cmd: 'GET_LIBRARY', pairToken });
+      } else if (msg.type === 'RP_PAIR_CONFIRMED' && msg.hostDeviceId && msg.pairToken) {
+        const hostDeviceId = String(msg.hostDeviceId);
+        const hostName = String(msg.hostName || 'Paired PC');
+        const pairToken = String(msg.pairToken);
+        // Bidirectional symmetric pairing: save peer in BOTH hosts & clients!
+        const hosts = (this.settings.pairedRemoteHosts || []).filter((h) => h.hostDeviceId !== hostDeviceId);
+        hosts.unshift({ hostDeviceId, hostName, pairToken, pairedAt: Date.now() });
+        this.settings.pairedRemoteHosts = hosts;
+        const clients = (this.settings.pairedRemoteClients || []).filter((c) => c.clientId !== hostDeviceId);
+        clients.unshift({ clientId: hostDeviceId, name: hostName, pairToken, pairedAt: Date.now() });
+        this.settings.pairedRemoteClients = clients;
+        saveSettings(this.settings);
+        hostOnlineMap.set(hostDeviceId, { online: true, hostName });
+        if (pairCodeInput) pairCodeInput.value = '';
+        if (clientStatus) clientStatus.textContent = `Paired both ways with ${hostName}! PC games are now loading into your Home, Library & Systems tabs.`;
+        renderPairedHosts();
+        renderPairedClients();
+        // Immediately pull PC's games into Home / Library / Systems!
+        void sendSignal(hostDeviceId, { cmd: 'GET_LIBRARY', pairToken });
+      } else if (msg.type === 'RP_HOSTS_STATUS' && Array.isArray(msg.statuses)) {
+        let changed = false;
+        for (const s of msg.statuses) {
+          const hid = String(s.hostDeviceId);
+          const isOn = Boolean(s.online);
+          const hName = String(s.hostName || '');
+          hostOnlineMap.set(hid, { online: isOn, hostName: hName });
+          if (isOn) {
+            const peer = (this.settings.pairedRemoteHosts || []).find((h) => h.hostDeviceId === hid);
+            if (peer && !this.remotePeerGames.has(hid)) {
+              void sendSignal(hid, { cmd: 'GET_LIBRARY', pairToken: peer.pairToken });
+            }
+          } else if (this.remotePeerGames.has(hid)) {
+            this.remotePeerGames.delete(hid);
+            changed = true;
+          }
+        }
+        renderPairedHosts();
+        if (changed) {
+          this.renderHubGrid();
+          this.bigPicture?.renderCurrentTab();
+        }
+      } else if (msg.type === 'RP_SIGNAL' && msg.fromDeviceId && msg.payload) {
+        const fromId = String(msg.fromDeviceId);
+        const p = msg.payload as Record<string, any>;
+        const ice = Array.isArray(msg.iceServers) ? msg.iceServers : [];
+
+        // --- Host-side commands from a paired peer (works BOTH PC -> Tablet AND Tablet -> PC!) ---
+        if (p.cmd === 'GET_LIBRARY') {
+          if (!verifyPairedClient(fromId, String(p.pairToken || ''))) return;
+          if (!this.station.state.games.length && this.station.isDesktopHostAvailable()) {
+            await this.station.load().catch(() => {});
+          }
+          const games: RemoteGameItem[] = (this.station.state.games || []).slice(0, 350).map((g) => {
+            let coverUrl = '';
+            if (g.steamAppId) {
+              coverUrl = `https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${encodeURIComponent(g.steamAppId)}/library_600x900.jpg`;
+            } else if (g.coverPath && (/^https?:\/\//i.test(g.coverPath) || g.coverPath.startsWith('data:'))) {
+              coverUrl = g.coverPath;
+            }
+            return {
+              id: g.id,
+              title: g.title,
+              system: g.system,
+              coverUrl,
+              source: g.steamAppId ? 'steam' : 'local',
+              steamAppId: g.steamAppId || '',
+              playtimeSec: this.station.getEffectivePlaytime(g.id),
+              remoteKind: 'station' as const,
+            };
+          });
+          // Also include cached retro/Flash games so Tablet -> PC shows Tablet's games too!
+          try {
+            const cachedList = await romCache.listMeta();
+            for (const c of cachedList.slice(0, 150)) {
+              const title = c.displayTitle || c.name.replace(/\.[^.]+$/, '');
+              games.push({
+                id: c.hash,
+                title,
+                system: c.consoleType || 'nes',
+                coverUrl: c.coverUrl && /^https?:\/\//i.test(c.coverUrl) ? c.coverUrl : '',
+                source: 'cached',
+                playtimeSec: c.playTimeSec || 0,
+                remoteKind: 'cached',
+              });
+            }
+          } catch {}
+          await sendSignal(fromId, { cmd: 'LIBRARY', games });
+          return;
+        }
+        if (p.cmd === 'LAUNCH_AND_STREAM' || p.cmd === 'STREAM_DESKTOP') {
+          if (!verifyPairedClient(fromId, String(p.pairToken || ''))) return;
+          syncPerms();
+          activeStreamClientId = fromId;
+          let launchedTitle = '';
+          let useCanvasHost = false;
+          if (p.cmd === 'LAUNCH_AND_STREAM' && p.gameId) {
+            if (p.remoteKind === 'cached') {
+              const rom = await romCache.get(String(p.gameId));
+              if (rom) {
+                launchedTitle = rom.name.replace(/\.[^.]+$/, '');
+                await this.selectAndSyncRom(rom);
+                useCanvasHost = !canNativeCapture();
+              }
+            } else {
+              if (!this.station.state.games.length) {
+                await this.station.load().catch(() => {});
+              }
+              const game = (this.station.state.games || []).find((g) => g.id === p.gameId);
+              if (game) {
+                launchedTitle = game.title;
+                void this.station.launchGame(game);
+              }
+            }
+          }
+          try {
+            if (useCanvasHost && this.canvas) {
+              rpHost.startCanvasStream(this.canvas, 60);
+              btnStopHost?.classList.remove('hidden');
+            } else {
+              await ensureHostCaptureActive();
+            }
+            const directOnly = Boolean(p.directP2POnly);
+            const padDriver = await getNativePadDriverStatus();
+            const sdp = await rpHost.createOffer(ice.length ? ice : undefined, { directP2POnly: directOnly });
+            await sendSignal(fromId, { cmd: 'OFFER', sdp, title: launchedTitle, directP2POnly: directOnly, vigemInstalled: padDriver.vigemInstalled });
+            if (hostStatus) hostStatus.textContent = launchedTitle ? `Launched ${launchedTitle} · streaming live…` : 'Streaming desktop to paired device…';
+          } catch (err) {
+            await sendSignal(fromId, { cmd: 'STREAM_ERROR', error: (err as Error).message });
+          }
+          return;
+        }
+        if (p.cmd === 'STOP_GAME') {
+          if (!verifyPairedClient(fromId, String(p.pairToken || ''))) return;
+          await this.station.killActive().catch(() => {});
+          return;
+        }
+        if (p.cmd === 'UPDATE_STREAM_OPTS' && p.opts) {
+          if (!verifyPairedClient(fromId, String(p.pairToken || ''))) return;
+          rpHost.setStreamOptions(p.opts);
+          return;
+        }
+        if (p.cmd === 'STOP_STREAM') {
+          if (!verifyPairedClient(fromId, String(p.pairToken || ''))) return;
+          if (activeStreamClientId === fromId) activeStreamClientId = '';
+          if (rpHost.captureKind === 'native' || rpHost.captureKind === 'canvas') {
+            rpHost.stop();
+            btnStopHost?.classList.add('hidden');
+          } else {
+            rpHost.closePeer();
+          }
+          if (hostStatus) hostStatus.textContent = 'Stream ended. Device remains ready for paired peers.';
+          return;
+        }
+        if (p.cmd === 'ANSWER' && p.sdp) {
+          if (!verifyPairedClient(fromId, String(p.pairToken || ''))) return;
+          await rpHost.acceptAnswer(String(p.sdp));
+          return;
+        }
+
+        // --- Client-side responses from a paired peer ---
+        if (p.cmd === 'LIBRARY') {
+          const peerInfo = (this.settings.pairedRemoteHosts || []).find((h) => h.hostDeviceId === fromId);
+          const peerName = (hostOnlineMap.get(fromId)?.hostName || peerInfo?.hostName || 'Paired PC').trim();
+          const rawGames = Array.isArray(p.games) ? (p.games as RemoteGameItem[]) : [];
+          // Merge into unified Home / Library / Systems tabs automatically!
+          const mapped: StationScannedGame[] = rawGames.map((g) => ({
+            id: `remote_${fromId}_${g.id}`,
+            title: g.title,
+            system: (g.system || 'pc').toLowerCase(),
+            path: '',
+            size: 0,
+            coverPath: g.coverUrl || '',
+            steamAppId: g.steamAppId || undefined,
+            steamPlaytimeSec: g.playtimeSec || 0,
+            remoteHostDeviceId: fromId,
+            remoteHostName: peerName,
+            remoteGameId: g.id,
+            remoteKind: g.remoteKind || 'station',
+          }));
+          this.remotePeerGames.set(fromId, mapped);
+          this.renderHubGrid();
+          this.bigPicture?.renderCurrentTab();
+
+          if (fromId === activeHostDeviceId) {
+            remoteLibGames = rawGames;
+            if (libStatus) {
+              libStatus.textContent = remoteLibGames.length
+                ? `${remoteLibGames.length} games synced into your Home, Library & Systems tabs!`
+                : 'No scanned games yet on this device, or tap "Stream Desktop".';
+            }
+            btnLibStopGame?.classList.remove('hidden');
+            renderRemoteLibGrid();
+          }
+          return;
+        }
+        if (p.cmd === 'OFFER' && p.sdp && fromId === activeHostDeviceId) {
+          try {
+            if (p.title && viewerTitle) viewerTitle.textContent = String(p.title);
+            remoteHostHasVigem = Boolean(p.vigemInstalled);
+            if (remoteHostHasVigem && padPreset === 'kb3d') {
+              padPreset = 'xbox';
+              updatePadPresetLabel();
+            }
+            const directOnly = Boolean(p.directP2POnly) || isDirectOnly();
+            const answerSdp = await rpClient.acceptOffer(String(p.sdp), ice.length ? ice : undefined, { directP2POnly: directOnly });
+            await sendSignal(fromId, { cmd: 'ANSWER', pairToken: activePairToken, sdp: answerSdp });
+            pushClientStreamOpts();
+          } catch (err) {
+            if (clientStatus) clientStatus.textContent = `Stream error: ${(err as Error).message}`;
+            closeViewer(true);
+          }
+          return;
+        }
+        if (p.cmd === 'STREAM_ERROR') {
+          closeViewer(false);
+          if (clientStatus) clientStatus.textContent = String(p.error || 'PC could not start screen capture.');
+          if (libStatus) libStatus.textContent = String(p.error || 'PC could not start screen capture.');
+          return;
+        }
+        if (p.cmd === 'UNPAIRED') {
+          this.settings.pairedRemoteHosts = (this.settings.pairedRemoteHosts || []).filter((h) => h.hostDeviceId !== fromId);
+          saveSettings(this.settings);
+          if (activeHostDeviceId === fromId) closeViewer(false);
+          showClientHome();
+          renderPairedHosts();
+          if (clientStatus) clientStatus.textContent = 'Pairing was revoked by the PC.';
+          return;
+        }
+        if (p.cmd === 'ICE' && p.candidate) {
+          if (fromId === activeStreamClientId) {
+            await rpHost.addIceCandidate(p.candidate as RTCIceCandidateInit);
+          }
+          if (fromId === activeHostDeviceId) {
+            await rpClient.addIceCandidate(p.candidate as RTCIceCandidateInit);
+          }
+        }
+      } else if (msg.type === 'RP_ERROR') {
+        const errTxt = String(msg.error || 'Remote Play error.');
+        if (clientStatus) clientStatus.textContent = errTxt;
+        if (libStatus) libStatus.textContent = errTxt;
+      }
+    };
+
+    // Expose launcher so Home, Library, and Systems (Desktop + Big Picture) can boot & stream remote games directly!
+    this.launchRemoteGameFn = (hostDeviceId, gameId, title, remoteKind) => {
+      const peer = (this.settings.pairedRemoteHosts || []).find((h) => h.hostDeviceId === hostDeviceId);
+      if (!peer) return;
+      activeHostDeviceId = hostDeviceId;
+      activePairToken = peer.pairToken;
+      openViewer(title);
+      void sendSignal(hostDeviceId, {
+        cmd: 'LAUNCH_AND_STREAM',
+        pairToken: peer.pairToken,
+        gameId,
+        remoteKind: remoteKind || 'station',
+        directP2POnly: isDirectOnly(),
+      });
+    };
+
+    // Auto-keep PC & paired devices online in background + sync remote libraries into Home / Library / Systems!
+    const hasPaired = (this.settings.pairedRemoteHosts?.length || 0) > 0 || (this.settings.pairedRemoteClients?.length || 0) > 0;
+    if ((this.station.isDesktopHostAvailable() && this.settings.remotePlayHostEnabled !== false) || hasPaired) {
+      window.setTimeout(() => {
+        void registerThisDeviceOnline().then(() => void queryPairedHostStatuses());
+      }, 1400);
+      window.setInterval(() => {
+        if ((this.settings.pairedRemoteHosts?.length || 0) > 0) {
+          void queryPairedHostStatuses();
+        }
+      }, 25000);
+    }
+
+    btnTop.addEventListener('click', () => {
+      showClientHome();
+      renderPairedClients();
+      renderPairedHosts();
+      void refreshVigemStatusUi();
+      if (!dlg.open) dlg.showModal();
+      setTab(this.station.isDesktopHostAvailable() && !this.isMobileEnvironment() && !(this.settings.pairedRemoteHosts || []).length ? 'host' : 'client');
+      void queryPairedHostStatuses();
+    });
+    btnClose?.addEventListener('click', () => dlg.close());
+    dlg.addEventListener('click', (e) => { if (e.target === dlg) dlg.close(); });
+    btnRefreshHosts?.addEventListener('click', () => void queryPairedHostStatuses());
+    btnLibBack?.addEventListener('click', showClientHome);
+
+    btnLibDesktop?.addEventListener('click', () => {
+      if (!activeHostDeviceId || !activePairToken) return;
+      openViewer(libHostName?.textContent || 'PC Desktop');
+      void sendSignal(activeHostDeviceId, { cmd: 'STREAM_DESKTOP', pairToken: activePairToken, directP2POnly: isDirectOnly() });
+    });
+    btnLibStopGame?.addEventListener('click', () => {
+      if (!activeHostDeviceId || !activePairToken) return;
+      void sendSignal(activeHostDeviceId, { cmd: 'STOP_GAME', pairToken: activePairToken });
+      if (libStatus) libStatus.textContent = 'Sent stop signal to active PC game.';
+    });
+
+    const claimPairCode = async () => {
+      const code = (pairCodeInput?.value || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+      if (code.length !== 6) {
+        if (clientStatus) clientStatus.textContent = 'Enter the 6-character 1-time code shown on your PC.';
+        return;
+      }
+      if (clientStatus) clientStatus.textContent = `Pairing with ${code}…`;
+      await registerThisDeviceOnline();
+      const ok = await this.roomSignaler.sendRemotePlay(
+        {
+          type: 'RP_PAIR_CLAIM',
+          code,
+          clientId: myDeviceId,
+          clientName: `${this.settings.nick || 'My'} ${this.isMobileEnvironment() ? 'Tablet' : 'Device'}`,
+          platform: myPlatform,
+        },
+        this.settings.nick
+      );
+      if (!ok && clientStatus) clientStatus.textContent = 'Could not reach server. Check Settings → Network.';
+    };
+    btnPairClaim?.addEventListener('click', () => void claimPairCode());
+    pairCodeInput?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') void claimPairCode();
+    });
+
+    hostReadyChk?.addEventListener('change', () => {
+      this.settings.remotePlayHostEnabled = hostReadyChk.checked;
+      saveSettings(this.settings);
+      if (hostReadyChk.checked) {
+        void registerThisDeviceOnline();
+        if (hostStatus) hostStatus.textContent = 'PC is online & ready for paired tablets.';
+      } else {
+        rpHost.stop();
+        this.roomSignaler.closeRemotePlay();
+        if (hostStatus) hostStatus.textContent = 'Remote Play host disabled on this PC.';
+      }
+    });
+
+    btnPairOpen?.addEventListener('click', async () => {
+      this.settings.remotePlayHostEnabled = true;
+      if (hostReadyChk) hostReadyChk.checked = true;
+      saveSettings(this.settings);
+      await registerThisDeviceOnline();
+      const ok = await this.roomSignaler.sendRemotePlay(
+        {
+          type: 'RP_PAIR_OPEN',
+          deviceId: myDeviceId,
+          hostName: `${this.settings.nick || 'My'} PC`,
+          platform: myPlatform,
+        },
+        this.settings.nick
+      );
+      if (!ok && hostStatus) hostStatus.textContent = 'Could not reach signaling server.';
+    });
+
+    btnManualCapture?.addEventListener('click', async () => {
+      syncPerms();
+      try {
+        await rpHost.startCapture({ fps: 60, includeAudio: true });
+        btnStopHost?.classList.remove('hidden');
+        if (hostStatus) hostStatus.textContent = '60 FPS + Audio capture active! Paired tablets will use this stream.';
+      } catch (err) {
+        if (hostStatus) hostStatus.textContent = `Capture cancelled: ${(err as Error).message}`;
+      }
+    });
+
+    btnStopHost?.addEventListener('click', () => {
+      rpHost.stop();
+      btnStopHost.classList.add('hidden');
+      if (hostStatus) hostStatus.textContent = 'Capture stopped. PC remains paired & ready.';
+    });
+
+    btnCopyCode?.addEventListener('click', () => {
+      if (!activePairCode) return;
+      navigator.clipboard?.writeText(activePairCode).catch(() => {});
+      const old = btnCopyCode.textContent;
+      btnCopyCode.textContent = 'Copied';
+      window.setTimeout(() => { btnCopyCode.textContent = old || 'Copy'; }, 1200);
+    });
+
+    // Viewer controls
+    btnOpenGames?.addEventListener('click', () => {
+      if (!activeHostDeviceId || !activePairToken) return;
+      viewer.classList.add('hidden');
+      viewer.setAttribute('aria-hidden', 'true');
+      setTab('client');
+      showRemoteLib(libHostName?.textContent || 'PC Library');
+      if (!dlg.open) dlg.showModal();
+      void sendSignal(activeHostDeviceId, { cmd: 'GET_LIBRARY', pairToken: activePairToken });
+    });
+    btnStopGameViewer?.addEventListener('click', () => {
+      if (!activeHostDeviceId || !activePairToken) return;
+      void sendSignal(activeHostDeviceId, { cmd: 'STOP_GAME', pairToken: activePairToken });
+    });
+    btnModeMouse?.addEventListener('click', () => {
+      inputMode = 'mouse';
+      btnModeMouse.classList.add('on');
+      btnModePad?.classList.remove('on');
+      touchPad?.classList.add('hidden');
+    });
+    btnModePad?.addEventListener('click', () => {
+      inputMode = 'pad';
+      btnModePad.classList.add('on');
+      btnModeMouse?.classList.remove('on');
+      touchPad?.classList.remove('hidden');
+    });
+    btnModeKbd?.addEventListener('click', () => {
+      kbdTrap?.focus();
+    });
+    kbdTrap?.addEventListener('input', () => {
+      const val = kbdTrap.value;
+      kbdTrap.value = '';
+      if (!val || !activeHostDeviceId) return;
+      for (const ch of val) {
+        const up = ch.toUpperCase();
+        let vk = 0;
+        if (up >= 'A' && up <= 'Z') vk = up.charCodeAt(0);
+        else if (up >= '0' && up <= '9') vk = up.charCodeAt(0);
+        else if (ch === ' ') vk = 0x20;
+        if (vk > 0) {
+          rpClient.sendInput({ kind: 'key', vk, down: true });
+          window.setTimeout(() => rpClient.sendInput({ kind: 'key', vk, down: false }), 35);
+        }
+      }
+    });
+    btnUnmute?.addEventListener('click', () => {
+      video.muted = false;
+      video.play().catch(() => {});
+      btnUnmute.classList.add('hidden');
+    });
+    btnFull?.addEventListener('click', () => {
+      if (document.fullscreenElement === viewer) {
+        document.exitFullscreen().catch(() => {});
+      } else {
+        viewer.requestFullscreen?.().catch(() => {});
+      }
+    });
+    btnDisconnect?.addEventListener('click', () => closeViewer(true));
+
+    const getNormVideoCoords = (clientX: number, clientY: number): { nx: number; ny: number } | null => {
+      const useCanvas = Boolean(directCanvas && !directCanvas.classList.contains('hidden'));
+      const el = useCanvas ? directCanvas! : video;
+      const rect = el.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return null;
+      const vw = useCanvas ? (directCanvas!.width || rect.width) : (video.videoWidth || rect.width);
+      const vh = useCanvas ? (directCanvas!.height || rect.height) : (video.videoHeight || rect.height);
+      const scale = Math.min(rect.width / vw, rect.height / vh);
+      const drawW = vw * scale;
+      const drawH = vh * scale;
+      const offsetX = rect.left + (rect.width - drawW) / 2;
+      const offsetY = rect.top + (rect.height - drawH) / 2;
+      const nx = Math.max(0, Math.min(1, (clientX - offsetX) / drawW));
+      const ny = Math.max(0, Math.min(1, (clientY - offsetY) / drawH));
+      return { nx, ny };
+    };
+
+    let pointerDown = false;
+    const onSurfaceDown = (e: PointerEvent) => {
+      rpClient.unlockAudio();
+      if (inputMode !== 'mouse' || viewer.classList.contains('hidden')) return;
+      e.preventDefault();
+      pointerDown = true;
+      const pt = getNormVideoCoords(e.clientX, e.clientY);
+      if (!pt) return;
+      rpClient.sendInput({ kind: 'mouse', action: 'down', nx: pt.nx, ny: pt.ny, btn: e.button || 0 });
+    };
+    const onSurfaceMove = (e: PointerEvent) => {
+      if (inputMode !== 'mouse' || viewer.classList.contains('hidden')) return;
+      if (e.pointerType === 'touch' && !pointerDown) return;
+      const pt = getNormVideoCoords(e.clientX, e.clientY);
+      if (!pt) return;
+      rpClient.sendInput({ kind: 'mouse', action: 'move', nx: pt.nx, ny: pt.ny });
+    };
+    const endPointer = (e: PointerEvent) => {
+      if (!pointerDown || viewer.classList.contains('hidden')) return;
+      pointerDown = false;
+      const pt = getNormVideoCoords(e.clientX, e.clientY);
+      rpClient.sendInput({ kind: 'mouse', action: 'up', nx: pt?.nx, ny: pt?.ny, btn: e.button || 0 });
+    };
+    const onSurfaceWheel = (e: WheelEvent) => {
+      if (viewer.classList.contains('hidden')) return;
+      e.preventDefault();
+      rpClient.sendInput({ kind: 'scroll', delta: e.deltaY < 0 ? 120 : -120 });
+    };
+    for (const surf of [video, directCanvas].filter(Boolean) as HTMLElement[]) {
+      surf.addEventListener('pointerdown', onSurfaceDown);
+      surf.addEventListener('pointermove', onSurfaceMove);
+      surf.addEventListener('pointerup', endPointer);
+      surf.addEventListener('pointercancel', endPointer);
+      surf.addEventListener('contextmenu', (e) => { if (!viewer.classList.contains('hidden')) e.preventDefault(); });
+      surf.addEventListener('wheel', onSurfaceWheel, { passive: false });
+    }
+
+    touchPad?.querySelectorAll<HTMLButtonElement>('[data-rp-key]').forEach((btn) => {
+      const code = btn.dataset.rpKey || '';
+      const vk = codeToWinVk(code);
+      const send = (down: boolean) => {
+        btn.classList.toggle('active', down);
+        if (vk > 0) rpClient.sendInput({ kind: 'key', code, vk, down });
+      };
+      btn.addEventListener('pointerdown', (e) => { e.preventDefault(); e.stopPropagation(); btn.setPointerCapture?.(e.pointerId); send(true); });
+      btn.addEventListener('pointerup', (e) => { e.preventDefault(); e.stopPropagation(); send(false); });
+      btn.addEventListener('pointercancel', () => send(false));
+    });
+    touchPad?.querySelectorAll<HTMLButtonElement>('[data-rp-mbtn]').forEach((btn) => {
+      const mbtn = Number(btn.dataset.rpMbtn || '0');
+      const send = (down: boolean) => {
+        btn.classList.toggle('active', down);
+        rpClient.sendInput({ kind: 'mouse', action: down ? 'down' : 'up', btn: mbtn });
+      };
+      btn.addEventListener('pointerdown', (e) => { e.preventDefault(); e.stopPropagation(); btn.setPointerCapture?.(e.pointerId); send(true); });
+      btn.addEventListener('pointerup', (e) => { e.preventDefault(); e.stopPropagation(); send(false); });
+      btn.addEventListener('pointercancel', () => send(false));
+    });
+
+    window.addEventListener('keydown', (e) => {
+      if (viewer.classList.contains('hidden')) return;
+      const vk = codeToWinVk(e.code);
+      if (vk > 0) {
+        e.preventDefault();
+        rpClient.sendInput({ kind: 'key', code: e.code, vk, down: true });
+      }
+    });
+    window.addEventListener('keyup', (e) => {
+      if (viewer.classList.contains('hidden')) return;
+      const vk = codeToWinVk(e.code);
+      if (vk > 0) {
+        e.preventDefault();
+        rpClient.sendInput({ kind: 'key', code: e.code, vk, down: false });
+      }
+    });
+    window.addEventListener('pagehide', () => {
+      rpHost.stop();
+      if (!viewer.classList.contains('hidden')) closeViewer(true);
+    });
   }
 
   private renderArchiveKeyTabs(): void {

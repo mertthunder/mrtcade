@@ -1,5 +1,6 @@
 import { customAlphabet } from 'nanoid';
 import type { ConsoleType, SignalingPayload } from '../types';
+import { detectPlatform, getClientId } from './presence';
 
 const generateId = customAlphabet(
   '23456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz',
@@ -111,7 +112,16 @@ export class NanoidRoomSignaler {
   public sessionInfo: ServerSessionInfo | null = null;
   public onSpectateJoin?: (spectatorId: string, nick: string) => void;
   public onSpectateAnswer?: (spectatorId: string, sdp: string) => void;
+  public onSpectateIce?: (spectatorId: string, candidate: RTCIceCandidateInit) => void;
   public onSpectateLeave?: (spectatorId: string) => void;
+  public onPeerLeft?: (role: 'host' | 'guest', reason: string) => void;
+  public onRemotePlayMessage?: (msg: any) => void;
+  public onRemotePlayOpen?: () => void;
+  private rpWs: WebSocket | null = null;
+  private rpPingTimer: number | null = null;
+  private rpReconnectTimer: number | null = null;
+  private rpAutoReconnect = false;
+  private rpNick = 'Oyuncu';
 
   public setServerUrl(url: string): void {
     this.serverUrl = url.trim();
@@ -140,7 +150,7 @@ export class NanoidRoomSignaler {
       try {
         const ws = new WebSocket(wsUrl);
         ws.onopen = () => {
-          ws.send(JSON.stringify({ type: 'HELLO_CLIENT', nick, authToken: this.authToken || undefined }));
+          ws.send(JSON.stringify({ type: 'HELLO_CLIENT', nick, authToken: this.authToken || undefined, clientId: getClientId(), platform: detectPlatform() }));
         };
         ws.onmessage = (ev) => {
           try {
@@ -208,7 +218,7 @@ export class NanoidRoomSignaler {
             this.serverWs = sws;
             sws.onopen = () => {
               if (this.authToken) {
-                sws.send(JSON.stringify({ type: 'HELLO_CLIENT', nick: this.activeHostNick, authToken: this.authToken }));
+                sws.send(JSON.stringify({ type: 'HELLO_CLIENT', nick: this.activeHostNick, authToken: this.authToken, clientId: getClientId(), platform: detectPlatform() }));
               }
               sws.send(
                 JSON.stringify({
@@ -254,8 +264,14 @@ export class NanoidRoomSignaler {
                   this.onSpectateJoin?.(String(msg.spectatorId), String(msg.nick || 'Seyirci'));
                 } else if (msg.type === 'SPECTATE_ANSWER' && msg.spectatorId && msg.sdp) {
                   this.onSpectateAnswer?.(String(msg.spectatorId), String(msg.sdp));
+                } else if (msg.type === 'SPECTATE_ICE' && msg.spectatorId && msg.candidate) {
+                  this.onSpectateIce?.(String(msg.spectatorId), msg.candidate as RTCIceCandidateInit);
                 } else if (msg.type === 'SPECTATE_LEAVE' && msg.spectatorId) {
                   this.onSpectateLeave?.(String(msg.spectatorId));
+                } else if (msg.type === 'PEER_LEFT') {
+                  this.onPeerLeft?.(msg.role === 'host' ? 'host' : 'guest', String(msg.reason || 'peer_left'));
+                } else if (typeof msg.type === 'string' && msg.type.startsWith('RP_')) {
+                  this.onRemotePlayMessage?.(msg);
                 }
               } catch {}
             };
@@ -387,7 +403,7 @@ export class NanoidRoomSignaler {
           this.serverWs = sws;
           sws.onopen = () => {
             if (this.authToken) {
-              sws.send(JSON.stringify({ type: 'HELLO_CLIENT', nick: guestNick, authToken: this.authToken }));
+              sws.send(JSON.stringify({ type: 'HELLO_CLIENT', nick: guestNick, authToken: this.authToken, clientId: getClientId(), platform: detectPlatform() }));
             }
             sws.send(
               JSON.stringify({
@@ -532,6 +548,14 @@ export class NanoidRoomSignaler {
     }
   }
 
+  public sendLeaveRoom(roomCode?: string): void {
+    if (this.serverWs && this.serverWs.readyState === WebSocket.OPEN) {
+      try {
+        this.serverWs.send(JSON.stringify({ type: 'LEAVE_ROOM', roomCode }));
+      } catch {}
+    }
+  }
+
   public sendSpectateOffer(spectatorId: string, sdp: string): void {
     if (this.serverWs && this.serverWs.readyState === WebSocket.OPEN) {
       try {
@@ -540,12 +564,27 @@ export class NanoidRoomSignaler {
     }
   }
 
+  public sendSpectateIce(spectatorId: string, candidate: RTCIceCandidateInit): void {
+    if (this.serverWs && this.serverWs.readyState === WebSocket.OPEN) {
+      try {
+        this.serverWs.send(JSON.stringify({ type: 'SPECTATE_ICE', spectatorId, candidate }));
+      } catch {}
+    }
+  }
+
   public spectateRoom(
     roomCode: string,
     nick: string,
     password: string,
-    onOffer: (sdp: string, romName: string, consoleType: ConsoleType) => Promise<string>,
-    onError: (err: string) => void
+    onOffer: (
+      sdp: string,
+      romName: string,
+      consoleType: ConsoleType,
+      sendIce: (candidate: RTCIceCandidateInit) => void
+    ) => Promise<string>,
+    onError: (err: string) => void,
+    onIce?: (candidate: RTCIceCandidateInit) => void,
+    onEnded?: (reason: string) => void
   ): () => void {
     const wsUrl = toWsUrl(this.serverUrl);
     if (!wsUrl) {
@@ -554,6 +593,11 @@ export class NanoidRoomSignaler {
     }
     const ws = new WebSocket(wsUrl);
     let pingTimer: number | null = null;
+    const sendIce = (candidate: RTCIceCandidateInit) => {
+      if (ws.readyState === WebSocket.OPEN) {
+        try { ws.send(JSON.stringify({ type: 'SPECTATE_ICE', candidate })); } catch {}
+      }
+    };
     ws.onopen = () => {
       ws.send(
         JSON.stringify({
@@ -572,6 +616,15 @@ export class NanoidRoomSignaler {
     ws.onmessage = async (ev) => {
       try {
         const msg = JSON.parse(String(ev.data));
+        if (msg.type === 'SESSION_ASSIGNED' && msg.fakeIp) {
+          this.sessionInfo = {
+            fakeIp: String(msg.fakeIp),
+            iceServers: Array.isArray(msg.iceServers) ? msg.iceServers : [],
+            onlineCount: Number(msg.onlineCount || 1),
+            roomCount: Number(msg.roomCount || 1),
+          };
+          return;
+        }
         if (msg.type === 'ROOM_ERROR' && msg.error) {
           onError(String(msg.error));
           ws.close();
@@ -581,9 +634,15 @@ export class NanoidRoomSignaler {
           const answerSdp = await onOffer(
             String(msg.sdp),
             String(msg.romName || 'Canlı Maç'),
-            (msg.consoleType || 'nes') as ConsoleType
+            (msg.consoleType || 'nes') as ConsoleType,
+            sendIce
           );
           ws.send(JSON.stringify({ type: 'SPECTATE_ANSWER', roomCode: roomCode.trim(), sdp: answerSdp }));
+        } else if (msg.type === 'SPECTATE_ICE' && msg.candidate) {
+          onIce?.(msg.candidate as RTCIceCandidateInit);
+        } else if (msg.type === 'SPECTATE_ENDED') {
+          onEnded?.(String(msg.reason || 'host_left'));
+          ws.close();
         }
       } catch (e: any) {
         onError(e?.message || 'Seyirci bağlantısı kurulamadı.');
@@ -640,6 +699,116 @@ export class NanoidRoomSignaler {
       } catch {}
     }
     this.sockets = [];
+  }
+
+  public setRemotePlayAutoReconnect(enabled: boolean): void {
+    this.rpAutoReconnect = enabled;
+    if (!enabled && this.rpReconnectTimer !== null) {
+      clearTimeout(this.rpReconnectTimer);
+      this.rpReconnectTimer = null;
+    }
+  }
+
+  public async connectRemotePlay(nick: string): Promise<WebSocket | null> {
+    this.rpNick = nick.trim().slice(0, 24) || 'Oyuncu';
+    if (this.rpWs && this.rpWs.readyState === WebSocket.OPEN) return this.rpWs;
+    const wsUrl = toWsUrl(this.serverUrl);
+    if (!wsUrl) return null;
+    if (this.rpWs && this.rpWs.readyState === WebSocket.CONNECTING) {
+      return new Promise((resolve) => {
+        const ws = this.rpWs!;
+        const t = window.setTimeout(() => resolve(null), 6000);
+        ws.addEventListener('open', () => { clearTimeout(t); resolve(ws); }, { once: true });
+        ws.addEventListener('error', () => { clearTimeout(t); resolve(null); }, { once: true });
+      });
+    }
+    return new Promise((resolve) => {
+      let settled = false;
+      const done = (sock: WebSocket | null) => {
+        if (settled) return;
+        settled = true;
+        resolve(sock);
+      };
+      const t = window.setTimeout(() => done(null), 6000);
+      try {
+        const ws = new WebSocket(wsUrl);
+        this.rpWs = ws;
+        ws.onopen = () => {
+          clearTimeout(t);
+          try {
+            ws.send(JSON.stringify({
+              type: 'HELLO_CLIENT',
+              nick: this.rpNick,
+              authToken: this.authToken || undefined,
+              clientId: getClientId(),
+              platform: detectPlatform(),
+            }));
+          } catch {}
+          if (this.rpPingTimer !== null) clearInterval(this.rpPingTimer);
+          this.rpPingTimer = window.setInterval(() => {
+            if (ws.readyState === WebSocket.OPEN) {
+              try { ws.send(JSON.stringify({ type: 'PING' })); } catch {}
+            }
+          }, 25000);
+          try { this.onRemotePlayOpen?.(); } catch {}
+          done(ws);
+        };
+        ws.onmessage = (ev) => {
+          try {
+            const msg = JSON.parse(String(ev.data));
+            if (typeof msg?.type === 'string' && msg.type.startsWith('RP_')) {
+              this.onRemotePlayMessage?.(msg);
+            }
+          } catch {}
+        };
+        ws.onerror = () => { clearTimeout(t); done(null); };
+        ws.onclose = () => {
+          if (this.rpPingTimer !== null) {
+            clearInterval(this.rpPingTimer);
+            this.rpPingTimer = null;
+          }
+          if (this.rpWs === ws) this.rpWs = null;
+          done(null);
+          if (this.rpAutoReconnect) {
+            if (this.rpReconnectTimer !== null) clearTimeout(this.rpReconnectTimer);
+            this.rpReconnectTimer = window.setTimeout(() => {
+              this.rpReconnectTimer = null;
+              if (this.rpAutoReconnect) void this.connectRemotePlay(this.rpNick);
+            }, 3500);
+          }
+        };
+      } catch {
+        clearTimeout(t);
+        done(null);
+      }
+    });
+  }
+
+  public async sendRemotePlay(payload: Record<string, any>, nick?: string): Promise<boolean> {
+    const ws = await this.connectRemotePlay(nick || this.rpNick || this.activeHostNick);
+    if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+    try {
+      ws.send(JSON.stringify(payload));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  public closeRemotePlay(): void {
+    this.rpAutoReconnect = false;
+    if (this.rpReconnectTimer !== null) {
+      clearTimeout(this.rpReconnectTimer);
+      this.rpReconnectTimer = null;
+    }
+    if (this.rpPingTimer !== null) {
+      clearInterval(this.rpPingTimer);
+      this.rpPingTimer = null;
+    }
+    if (this.rpWs) {
+      try { this.rpWs.close(); } catch {}
+      this.rpWs = null;
+    }
   }
 
   public destroy(): void {

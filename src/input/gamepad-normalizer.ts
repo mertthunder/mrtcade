@@ -36,26 +36,65 @@ function decodeHatAxis(v: number | undefined): { up: boolean; down: boolean; lef
   return { up, down, left, right };
 }
 
+export type DetectedControllerFamily = 'dualsense' | 'dualshock4' | 'xbox' | 'switch' | 'arcade';
+
+export function detectControllerFamily(id: string | undefined | null): DetectedControllerFamily {
+  const s = String(id || '').toLowerCase();
+  if (s.includes('dualsense') || s.includes('0ce6') || s.includes('0df2') || s.includes('ps5')) return 'dualsense';
+  if (s.includes('dualshock') || s.includes('09cc') || s.includes('05c4') || s.includes('ps4') || s.includes('054c')) return 'dualshock4';
+  if (s.includes('pro controller') || s.includes('joy-con') || s.includes('nintendo') || s.includes('057e') || s.includes('switch')) return 'switch';
+  if (s.includes('arcade') || s.includes('fightstick') || s.includes('hori') || s.includes('mayflash') || s.includes('8bitdo arcade')) return 'arcade';
+  return 'xbox';
+}
+
 function isSonyBtRawPad(pad: Gamepad): boolean {
   if (pad.mapping === 'standard') return false;
   const id = (pad.id || '').toLowerCase();
   const isSony =
     id.includes('054c') ||
+    id.includes('0ce6') ||
+    id.includes('0df2') ||
     id.includes('dualsense') ||
     id.includes('dualshock') ||
     id.includes('wireless controller') ||
     id.includes('ps5') ||
     id.includes('ps4');
   if (isSony) return true;
-  // Fallback heuristic: non-standard pad with 10+ axes where axes[9] is a HAT resting > 1.2 or in [-1..1]
-  if (pad.axes.length >= 10 && pad.buttons.length >= 12 && pad.buttons.length <= 15) {
+  if (pad.axes.length >= 8 && pad.buttons.length >= 12 && pad.buttons.length <= 16) {
     return true;
   }
   return false;
 }
 
 export function normalizeGamepad(pad: Gamepad): Gamepad {
-  if (!pad || pad.mapping === 'standard' || !isSonyBtRawPad(pad)) {
+  if (!pad) return pad;
+  // Android Bluetooth standard-mapped DualSense sometimes also puts D-Pad on axes[6]/axes[7]
+  if (pad.mapping === 'standard') {
+    if (pad.axes.length >= 8 && pad.buttons.length >= 16) {
+      const hx = pad.axes[6] ?? 0;
+      const hy = pad.axes[7] ?? 0;
+      if (Math.abs(hx) > 0.5 || Math.abs(hy) > 0.5) {
+        const cloned = pad.buttons.slice();
+        if (hy < -0.5) cloned[12] = btn(true, 1);
+        if (hy > 0.5) cloned[13] = btn(true, 1);
+        if (hx < -0.5) cloned[14] = btn(true, 1);
+        if (hx > 0.5) cloned[15] = btn(true, 1);
+        return {
+          id: pad.id,
+          index: pad.index,
+          connected: pad.connected,
+          timestamp: pad.timestamp,
+          mapping: 'standard',
+          axes: [pad.axes[0] ?? 0, pad.axes[1] ?? 0, pad.axes[2] ?? 0, pad.axes[3] ?? 0],
+          buttons: cloned,
+          hapticActuators: (pad as any).hapticActuators ?? [],
+          vibrationActuator: (pad as any).vibrationActuator,
+        } as Gamepad;
+      }
+    }
+    return pad;
+  }
+  if (!isSonyBtRawPad(pad)) {
     return pad;
   }
 
@@ -64,16 +103,24 @@ export function normalizeGamepad(pad: Gamepad): Gamepad {
   const bPressed = (idx: number) => Boolean(rawB[idx] && (rawB[idx].pressed || rawB[idx].value > 0.5));
 
   // Analog trigger values: raw HID rests at -1.0 and goes to +1.0 when pulled
-  const l2Analog = rawA.length >= 4 && rawA[3] !== undefined ? (rawA[3] + 1) * 0.5 : bPressed(6) ? 1 : 0;
-  const r2Analog = rawA.length >= 5 && rawA[4] !== undefined ? (rawA[4] + 1) * 0.5 : bPressed(7) ? 1 : 0;
+  const isAndroid8Axis = rawA.length >= 8 && rawA.length < 10;
+  const l2Raw = isAndroid8Axis ? rawA[4] : rawA[3];
+  const r2Raw = isAndroid8Axis ? rawA[5] : rawA[4];
+  const l2Analog = l2Raw !== undefined ? (l2Raw + 1) * 0.5 : bPressed(6) ? 1 : 0;
+  const r2Analog = r2Raw !== undefined ? (r2Raw + 1) * 0.5 : bPressed(7) ? 1 : 0;
   const l2Val = Math.max(bPressed(6) ? 1 : 0, l2Analog > 0.08 ? l2Analog : 0);
   const r2Val = Math.max(bPressed(7) ? 1 : 0, r2Analog > 0.08 ? r2Analog : 0);
 
-  const hat = decodeHatAxis(rawA.length >= 10 ? rawA[9] : undefined);
+  const hat = isAndroid8Axis
+    ? {
+        up: (rawA[7] ?? 0) < -0.5,
+        down: (rawA[7] ?? 0) > 0.5,
+        left: (rawA[6] ?? 0) < -0.5,
+        right: (rawA[6] ?? 0) > 0.5,
+      }
+    : decodeHatAxis(rawA.length >= 10 ? rawA[9] : undefined);
 
-  // Map raw Sony BT DirectInput layout -> W3C Standard 17-button layout:
-  // 0=Cross(A), 1=Circle(B), 2=Square(X), 3=Triangle(Y), 4=L1, 5=R1, 6=L2, 7=R2,
-  // 8=Create(Back), 9=Options(Start), 10=L3, 11=R3, 12=Up, 13=Down, 14=Left, 15=Right, 16=PS
+  // Map raw Sony BT DirectInput layout -> W3C Standard 17-button layout
   const stdButtons: GamepadButton[] = [
     btn(bPressed(1)),              // 0: A / Cross
     btn(bPressed(2)),              // 1: B / Circle
@@ -97,8 +144,8 @@ export function normalizeGamepad(pad: Gamepad): Gamepad {
   // Standard 4 axes: [LX, LY, RX, RY]
   const lx = rawA[0] ?? 0;
   const ly = rawA[1] ?? 0;
-  const rx = rawA.length >= 6 ? (rawA[2] ?? 0) : (rawA[2] ?? 0);
-  const ry = rawA.length >= 6 ? (rawA[5] ?? 0) : (rawA[3] ?? 0);
+  const rx = rawA[2] ?? 0;
+  const ry = isAndroid8Axis ? (rawA[3] ?? 0) : (rawA.length >= 6 ? (rawA[5] ?? 0) : (rawA[3] ?? 0));
 
   return {
     id: pad.id,

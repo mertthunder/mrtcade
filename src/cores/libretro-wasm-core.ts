@@ -141,8 +141,17 @@ export class LibretroWasmCore implements EmulatorCore {
     this.installVirtualGamepads();
   }
 
+  private lastPadChangeMs = 0;
+  private lastPadSig = -1;
+
   private getDeterministicTimestampMs(): number {
-    return (this.frameCounter * 1000) / Math.max(1, this.targetFps);
+    const sig = ((this.p1Mask & 0xffff) | ((this.p2Mask & 0xffff) << 16)) >>> 0;
+    const base = (this.frameCounter * 1000) / Math.max(1, this.targetFps);
+    if (sig !== this.lastPadSig) {
+      this.lastPadSig = sig;
+      this.lastPadChangeMs = Math.max(this.lastPadChangeMs + 0.5, base);
+    }
+    return Math.max(base, this.lastPadChangeMs);
   }
 
   private installVirtualGamepads(): void {
@@ -190,6 +199,14 @@ export class LibretroWasmCore implements EmulatorCore {
   }
 
   public async loadRom(rom: RomInfo): Promise<void> {
+    // Guard against corrupted HTML error pages (e.g. broken external/Google Docs links) causing black screens
+    if (rom.data.length >= 16) {
+      const head = new TextDecoder('ascii').decode(rom.data.subarray(0, Math.min(256, rom.data.length))).trimStart().toLowerCase();
+      if (head.startsWith('<!doctype html') || head.startsWith('<html') || head.startsWith('{"ok":false')) {
+        throw new Error('Downloaded file is an HTML/error page instead of a valid ROM binary. Clear cache or check the download link.');
+      }
+    }
+
     const timing = detectGameTiming(this.consoleType, rom.name, rom.data);
     this.targetFps = timing.fps;
     this.timingInfo = timing;
@@ -209,7 +226,13 @@ export class LibretroWasmCore implements EmulatorCore {
     this.abortController?.abort();
     this.abortController = new AbortController();
     this.destroyed = false;
-    this.virtualPadsActive = false;
+    // Enable virtual gamepads BEFORE Nostalgist.launch() so RetroArch rwebinput_joypad_init()
+    // and postRun() register Virtual Pad #0 (P1) and Virtual Pad #1 (P2) from Frame 0.
+    this.virtualPadsActive = true;
+    this.p1Mask = 0;
+    this.p2Mask = 0;
+    this.lastPadSig = -1;
+    this.lastPadChangeMs = 0;
 
     const romFile = new File([rom.data as unknown as BlobPart], rom.name, {
       type: 'application/octet-stream',
@@ -223,15 +246,52 @@ export class LibretroWasmCore implements EmulatorCore {
       ps1: 'pcsx_rearmed',
     };
     const coreName = coreMap[this.consoleType];
+
+    // Lock down ALL 16 W3C standard buttons for both P1 (index 0) and P2 (index 1),
+    // and clear EVERY keyboard binding to 'nul' so Guest keyboard NEVER bleeds into P1!
+    const dualPadConfig: Record<string, string | number | boolean> = {
+      input_max_users: 2,
+      input_autodetect_enable: false,
+      input_player1_joypad_index: 0,
+      input_player2_joypad_index: 1,
+      input_libretro_device_p1: 1,
+      input_libretro_device_p2: 1,
+      input_player1_analog_dpad_mode: 0,
+      input_player2_analog_dpad_mode: 0,
+    };
+    const btnMap: Array<[string, number]> = [
+      ['b', 0],
+      ['a', 1],
+      ['y', 2],
+      ['x', 3],
+      ['l', 4],
+      ['r', 5],
+      ['l2', 6],
+      ['r2', 7],
+      ['select', 8],
+      ['start', 9],
+      ['l3', 10],
+      ['r3', 11],
+      ['up', 12],
+      ['down', 13],
+      ['left', 14],
+      ['right', 15],
+    ];
+    for (const p of [1, 2]) {
+      for (const [name, btnIdx] of btnMap) {
+        dualPadConfig[`input_player${p}_${name}`] = 'nul';
+        dualPadConfig[`input_player${p}_${name}_btn`] = btnIdx;
+      }
+    }
+
     const launchOpts: any = {
       element: this.canvas,
       core: coreName,
       rom: romFile,
       signal: this.abortController.signal,
+      respondToGlobalEvents: false,
       retroarchConfig: {
-        input_max_users: 2,
-        input_player1_joypad_index: 0,
-        input_player2_joypad_index: 1,
+        ...dualPadConfig,
         video_vsync: this.soloNativeLoop,
         audio_sync: this.soloNativeLoop,
         fastforward_ratio: 1.0,
@@ -250,7 +310,17 @@ export class LibretroWasmCore implements EmulatorCore {
     }
 
     const beforeCtxs = new Set(trackedAudioContexts);
-    const launched = await Nostalgist.launch(launchOpts);
+    let launched: Nostalgist;
+    try {
+      launched = await Nostalgist.launch(launchOpts);
+    } catch (firstErr) {
+      if (this.consoleType === 'sega' && coreName === 'genesis_plus_gx') {
+        launchOpts.core = 'picodrive';
+        launched = await Nostalgist.launch(launchOpts);
+      } else {
+        throw firstErr;
+      }
+    }
     for (const ctx of trackedAudioContexts) {
       if (!beforeCtxs.has(ctx) && !(ctx as any).__mrtUiSfx) {
         this.ownedAudioContexts.add(ctx);
@@ -423,7 +493,6 @@ export class LibretroWasmCore implements EmulatorCore {
     this.p1Mask = p1Mask;
     this.p2Mask = p2Mask;
     this.frameCounter++;
-    this.mirrorKeyboardToCore(p1Mask);
 
     if (!this.nostalgist || !this.usingManualMainLoop) return;
 

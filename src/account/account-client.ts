@@ -292,6 +292,26 @@ export class AccountClient {
     return res;
   }
 
+  public async resendOtp(challengeId: string): Promise<{ ok: boolean; email?: string; retryAfterSec?: number }> {
+    return this.api<any>('/api/user/resend-otp', 'POST', { challengeId });
+  }
+
+  public async searchPublicPlayers(
+    query: string,
+    limit = 10,
+  ): Promise<Array<{ id: string; username: string; displayName?: string; avatarPhoto?: string; online?: boolean; trophyCount?: number; supporter?: boolean }>> {
+    const q = query.trim();
+    if (!q) return [];
+    try {
+      const res = await this.api<{ ok: boolean; users?: any[] }>(
+        `/api/players/search?q=${encodeURIComponent(q)}&limit=${limit}`,
+      );
+      return Array.isArray(res.users) ? res.users : [];
+    } catch {
+      return [];
+    }
+  }
+
   public async logout(): Promise<void> {
     try {
       if (this.token) await this.api('/api/user/logout', 'POST');

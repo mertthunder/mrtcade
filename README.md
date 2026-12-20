@@ -4,9 +4,9 @@
 
 <p align="center">
   <a href="https://mrtcade.online"><img src="https://img.shields.io/badge/website-mrtcade.online-ff6a2b?style=flat-square" alt="Website" /></a>
-  <a href="https://github.com/mertthunder/mrtcade/releases"><img src="https://img.shields.io/badge/release-v3.0.0-a3e36b?style=flat-square&labelColor=1e1d1b" alt="Release v3.0.0" /></a>
+  <a href="https://github.com/mertthunder/mrtcade/releases"><img src="https://img.shields.io/badge/release-v3.1.0-a3e36b?style=flat-square&labelColor=1e1d1b" alt="Release v3.1.0" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-1e1d1b?style=flat-square" alt="MIT License" /></a>
-  <img src="https://img.shields.io/badge/platforms-Windows%20(Rust%20%2B%20EXE)%20%C2%B7%20Android%20APK%20%C2%B7%20Web-1e1d1b?style=flat-square" alt="Platforms" />
+  <img src="https://img.shields.io/badge/platforms-Windows%20(Rust%20%2B%20EXE)%20%C2%B7%20Linux%20%C2%B7%20Android%20APK%20%C2%B7%20Web-1e1d1b?style=flat-square" alt="Platforms" />
   <img src="https://img.shields.io/badge/consoles-NES%20%C2%B7%20SNES%20%C2%B7%20GBA%20%C2%B7%20SEGA%20%C2%B7%20PS1%20%C2%B7%20Flash-2b2926?style=flat-square" alt="Consoles" />
   <img src="https://img.shields.io/badge/languages-9%20(TR%20EN%20DE%20ES%20FR%20RU%20ZH%20KO%20JA)-3178c6?style=flat-square" alt="Languages" />
   <a href="https://buymeacoffee.com/mertthunder"><img src="https://img.shields.io/badge/Buy%20Me%20a%20Coffee-FFDD00?style=flat-square&logo=buy-me-a-coffee&logoColor=black" alt="Buy Me a Coffee" /></a>
@@ -31,13 +31,25 @@ Every build connects to the same live lobbies and supports full **cross-platform
 
 | Build | Channel | Runtime | Highlights |
 | :--- | :--- | :--- | :--- |
-| **Portable Windows EXE** (`mrtcade.exe` / `mrtcade-beta.exe`) | Stable / Beta | Lightweight C# Loopback Host | Zero-install single executable (`~1.2 MB`), **mrtcade Station** unified launcher, native `F11` fullscreen, XInput/laptop battery HUD, Discord Rich Presence, SHA-256 auto-updater |
-| **Native Rust Desktop** (`mrtcade-rust.exe`) | Unstable | Rust + Tauri v2 + WebView2 | Standalone native Rust binary (`~4.5 MB`) with native Station Root Folder / external emulator backend, Discord Rich Presence, and shared `%LOCALAPPDATA%\mrtcade\station.json` |
-| **Android APK** (`mrtcade.apk` / `mrtcade-beta.apk`) | Stable / Beta | Capacitor Native Android | Ergonomic multi-touch gamepad, landscape play mode, deep links (`mrtcade://join/...`), cross-platform rooms with Windows PC players |
+| **Portable Windows EXE** (`mrtcade.exe`) | Stable v3.1.0 | Lightweight C# Loopback Host | Zero-install single executable (`~2.2 MB`), **mrtcade Station** unified launcher, instant fullscreen Big Picture, Discord Rich Presence, PC ↔ Tablet Remote Play (Experimental) |
+| **Native Rust Desktop** (`mrtcade-rust.exe`) | Stable v3.1.0 | Rust + Tauri v2 + WebView2 | Standalone native Rust binary (`~5.0 MB`) with GPU-native DXGI Desktop Duplication & WASAPI audio capture, instant fullscreen Big Picture boot, and anti-junk Root Scanner |
+| **Android APK** (`mrtcade.apk`) | Stable v3.1.0 | Capacitor Native Android | Upgraded 8-way slide D-Pad & 5 customizable Flash touch presets, Bluetooth DualSense support, native emulator launching (25+ emulators), mobile Big Picture, and Remote Play |
+| **Linux Desktop** (`.AppImage` / `.deb`) | Stable v3.1.0 | Rust + Tauri v2 + WebKitGTK | Automated GitHub Actions Linux build (`x86_64`) plus instant Browser PWA at `https://mrtcade.online/play/` |
+| **Self-Host Server GUI** (`mrtcade-server.exe` / `server-gui/`) | Open Source | Native Windows GUI + Node/Docker | Run your own private P2P signaling relay, Remote Play broker, custom ROM library keys (`key@host`), and friends hub |
 
 ---
 
-## What's New in v3.0.0 & Key Features
+## What's New in v3.1.0 (Unified Stable Release)
+
+- **Unified Stable Release & Self-Host Server GUI (`mrtcade-server.exe` + `server-gui/`):** All official builds are now unified on the single Stable `v3.1.0` channel (with clear in-app notices on experimental features), joined by a zero-setup standalone Windows Server GUI executable and Node/Docker self-host package.
+- **Deterministic Sync Spectator Mode:** Spectating **NES, SNES, GBA, Mega Drive, and PS1** lobbies synchronizes live save-states and frame-by-frame inputs over a WebRTC DataChannel so spectators run the game locally at native 60 FPS (with automatic video fallback for Flash games).
+- **PC ↔ Tablet Remote Play Overhaul *(Experimental)*:** Zero-gesture-deadlock Windows WASAPI Loopback PCM audio streamed over a dedicated DataChannel directly to the tablet, GPU-native DXGI Desktop Duplication capture, Ultra-Low-Latency Direct single-encode video transport, bidirectional PC ↔ Tablet library sync, Xbox / KB+Mouse / Keyboard input modes, and live Resolution / FPS / Bitrate / Audio controls.
+- **Instant True Fullscreen Big Picture Boot:** Fixed startup window flashing across Windows EXE, Native Rust, Android, and Browser when *Always Start in Big Picture* is enabled.
+- **Interactive 60fps SVG Controller Visualizer & Android Bluetooth DualSense:** Pick your controller (**PS5 DualSense**, DualShock 4, Xbox, Switch Pro, or Retro Arcade) in Settings → Pad to test live sticks, deadzones, buttons, and analog triggers across every platform, with Android Bluetooth DualSense HAT normalization.
+- **Upgraded Android Flash Touch Controls:** True 8-way slide D-Pad with diagonal tracking, 5 presets (Platformer, WASD, Arena, Mouse, Mini Keys), quick Enter/Pause/Esc pills, and a live Edit Mode to drag clusters and adjust scale & opacity.
+- **Core Stability Promotions, Public Player Search & 2FA Resend:** **NES, SNES, GBA, Mega Drive, and Flash** are now Stable; **PlayStation 1** is Early Beta; **PS2 & Xbox** are listed under Planned. Added guest-accessible Public Player Search across web & app (`Ctrl+K`) and a 2FA Resend Email fallback with 30s cooldown.
+
+## Previous Highlights (v3.0.0) & Core Features
 
 ### Steam-Style Animated Profiles, GIF Cropper & Zero-Storage P2P Chat
 - **Animated Profile Showcases:** Full 2-column player profiles with 60fps Canvas banner scenes (8-Bit Sakura Fall, Aurora Ribbons, Starfield Meteors, Cyber Rain), **Procedural Animated PFP Outline Generator** (with Randomize), Supporter animated backgrounds/frames, Favorite Game Showcase, Trophy progress, Recent Rooms, and clickable Friends preview.

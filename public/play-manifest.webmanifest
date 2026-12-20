@@ -1,0 +1,25 @@
+{
+  "name": "mrtcade",
+  "short_name": "mrtcade",
+  "description": "Cross-platform P2P retro & Flash netplay client (NES, SNES, GBA, SEGA, PS1, Flash).",
+  "start_url": "/play/",
+  "scope": "/play/",
+  "display": "standalone",
+  "background_color": "#11100f",
+  "theme_color": "#11100f",
+  "orientation": "any",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Big Picture Mode",
+      "url": "/play/?bp=1"
+    }
+  ]
+}

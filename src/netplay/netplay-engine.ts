@@ -78,6 +78,7 @@ export class NetplayEngine {
   private lastFpsUpdateTime = performance.now();
   private sampleLocalInputFn: () => number;
   private onStatsUpdate: (stats: NetplayStats) => void;
+  public onFrameStepped?: (frame: number, p1: number, p2: number) => void;
 
   constructor(options: {
     core: EmulatorCore;
@@ -420,6 +421,7 @@ export class NetplayEngine {
     const mouse = this.resolveMouseForFrame(f);
 
     this.core.stepFrame(p1, p2, render, mouse);
+    this.onFrameStepped?.(f, p1, p2);
     this.currentFrame++;
 
     if (this.stats.connected && this.currentFrame % 60 === 0) {
@@ -477,7 +479,9 @@ export class NetplayEngine {
     const p1 = this.playersSwapped ? rawP2 : rawP1;
     const p2 = this.playersSwapped ? rawP1 : rawP2;
 
+    const curF = this.currentFrame;
     this.core.stepFrame(p1, p2, render);
+    this.onFrameStepped?.(curF, p1, p2);
     this.currentFrame++;
 
     if (

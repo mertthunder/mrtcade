@@ -19,9 +19,12 @@ export interface SavedGameMedia {
   description?: string;
   autoResolvedAt?: number;
   coverCheckedAt?: number;
+  coverVer?: number;
   autoVer?: number;
   updatedAt: number;
 }
+
+const COVER_CACHE_VER = 5;
 
 interface MediaBackupFile {
   version: number;
@@ -147,6 +150,7 @@ class MediaBackupStore {
       description?: string;
       autoResolvedAt?: number;
       coverCheckedAt?: number;
+      coverVer?: number;
       autoVer?: number;
     }
   ): void {
@@ -169,6 +173,7 @@ class MediaBackupStore {
       description: meta.description || undefined,
       autoResolvedAt: meta.autoResolvedAt || undefined,
       coverCheckedAt: meta.coverCheckedAt || undefined,
+      coverVer: meta.coverVer || undefined,
       autoVer: meta.autoVer || undefined,
       updatedAt: Date.now(),
     };
@@ -252,7 +257,12 @@ class MediaBackupStore {
 
     const existing = this.lookup(opts.hash, title);
     if (!opts.force && existing?.coverUrl) return existing.coverUrl;
-    if (!opts.force && existing?.coverCheckedAt && Date.now() - existing.coverCheckedAt < 7 * 24 * 60 * 60 * 1000) {
+    if (
+      !opts.force &&
+      existing?.coverVer === COVER_CACHE_VER &&
+      existing?.coverCheckedAt &&
+      Date.now() - existing.coverCheckedAt < 7 * 24 * 60 * 60 * 1000
+    ) {
       return '';
     }
 
@@ -263,25 +273,35 @@ class MediaBackupStore {
 
     const base = (serverBaseUrl || 'https://mrtcade.online').replace(/\/+$/, '');
     const work = (async (): Promise<string> => {
+      let coverUrl = '';
       try {
         const qs = new URLSearchParams();
         if (title) qs.set('title', title);
         if (opts.system) qs.set('system', opts.system);
         if (steamAppId) qs.set('steamAppId', steamAppId);
-        const res = await fetch(`${base}/api/media/cover?${qs.toString()}`);
-        if (!res.ok) return '';
-        const data = await res.json();
-        const coverUrl = String(data?.coverUrl || '').trim();
+        qs.set('v', String(COVER_CACHE_VER));
+        const res = await fetch(`${base}/api/media/cover?${qs.toString()}`, { cache: 'no-store' });
+        if (res.ok) {
+          const data = await res.json();
+          coverUrl = String(data?.coverUrl || '').trim();
+        }
+      } catch {}
+
+      // Direct client-side Wikipedia fallback (CORS origin=*) if server returned empty or was unreachable
+      if (!coverUrl && title) {
+        coverUrl = await this.resolveWikipediaCoverDirect(title);
+      }
+
+      if (coverUrl || !existing?.coverUrl) {
         this.record(opts.hash || (steamAppId ? `STEAM_${steamAppId}` : ''), {
           ...(existing || {}),
           title: existing?.title || title,
           coverUrl: coverUrl || existing?.coverUrl || undefined,
           coverCheckedAt: Date.now(),
+          coverVer: COVER_CACHE_VER,
         });
-        return coverUrl;
-      } catch {
-        return '';
       }
+      return coverUrl;
     })();
 
     this.coverInFlight.set(inflightKey, work);
@@ -290,6 +310,40 @@ class MediaBackupStore {
     } finally {
       this.coverInFlight.delete(inflightKey);
     }
+  }
+
+  private async resolveWikipediaCoverDirect(rawTitle: string): Promise<string> {
+    const clean = String(rawTitle || '')
+      .replace(/\.[^.]{1,5}$/i, '')
+      .replace(/\s*\([^)]*\)/g, ' ')
+      .replace(/\s*\[[^\]]*\]/g, ' ')
+      .replace(/[_]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!clean || clean.length < 2) return '';
+    const badTitleRe = /\b(controller|console|hardware|list of|soundtrack|discography|characters in|development of)\b/i;
+    const queries = [`${clean} video game`, clean];
+    for (const q of queries) {
+      try {
+        const apiUrl =
+          'https://en.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch=' +
+          encodeURIComponent(q) +
+          '&gsrlimit=6&prop=pageimages&piprop=thumbnail&pithumbsize=520&pilicense=any&format=json&origin=*';
+        const res = await fetch(apiUrl, { cache: 'no-store' });
+        if (!res.ok) continue;
+        const data = await res.json();
+        const pages = Object.values((data?.query?.pages || {}) as Record<string, any>).sort(
+          (a, b) => (a.index || 99) - (b.index || 99)
+        );
+        for (const p of pages) {
+          if (badTitleRe.test(String(p?.title || ''))) continue;
+          const src = String(p?.thumbnail?.source || '');
+          if (!src || /\.svg(\?|$)/i.test(src) || /commons-logo|wiki|flag_of|crystal_clear|padlock/i.test(src)) continue;
+          return src;
+        }
+      } catch {}
+    }
+    return '';
   }
 
   /**

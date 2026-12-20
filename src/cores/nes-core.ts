@@ -216,6 +216,12 @@ export class NesEmulatorCore implements EmulatorCore {
     return hash >>> 0;
   }
 
+  public readRamByte(addr: number): number | null {
+    if (!this.nes || !this.nes.cpu || !this.nes.cpu.mem) return null;
+    const v = this.nes.cpu.mem[addr & 0x07ff];
+    return typeof v === 'number' ? v & 0xff : null;
+  }
+
   public reset(): void {
     this.nes?.reset();
   }

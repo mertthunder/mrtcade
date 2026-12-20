@@ -1,0 +1,14 @@
+{
+  "name": "mrtcade-server-gui",
+  "version": "1.0.0",
+  "private": false,
+  "license": "MIT",
+  "type": "module",
+  "description": "Open-source self-hostable mrtcade Server GUI for custom game libraries, library keys, and friends.",
+  "scripts": {
+    "start": "node index.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

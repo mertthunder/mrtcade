@@ -46,6 +46,34 @@ export interface StationScannedGame {
   size: number;
   coverPath: string;
   steamAppId?: string;
+  steamPlaytimeSec?: number;
+  steamLastPlayedAt?: number;
+  remoteHostDeviceId?: string;
+  remoteHostName?: string;
+  remoteGameId?: string;
+  remoteKind?: 'station' | 'cached';
+}
+
+export interface SteamArchiveGame {
+  appId: string;
+  title: string;
+  installed: boolean;
+  playtimeSec: number;
+  lastPlayedAt: number;
+  size: number;
+}
+
+export interface SteamDownloadStatus {
+  appId: string;
+  title: string;
+  stateFlags: number;
+  state: string;
+  installed: boolean;
+  bytesDownloaded: number;
+  bytesToDownload: number;
+  bytesStaged: number;
+  bytesToStage: number;
+  sizeOnDisk: number;
 }
 
 export interface StationConfigState {
@@ -54,6 +82,8 @@ export interface StationConfigState {
   customSystems: CustomStationSystem[];
   includeSteam: boolean;
   games: StationScannedGame[];
+  manualGames?: StationScannedGame[];
+  hiddenGameIds?: string[];
   playtimeSec: Record<string, number>;
   lastPlayedAt: Record<string, number>;
   lastScanAt: number;
@@ -289,6 +319,8 @@ function createDefaultState(): StationConfigState {
     customSystems: [],
     includeSteam: true,
     games: [],
+    manualGames: [],
+    hiddenGameIds: [],
     playtimeSec: {},
     lastPlayedAt: {},
     lastScanAt: 0,
@@ -296,6 +328,9 @@ function createDefaultState(): StationConfigState {
 }
 
 export function buildStationCoverUrl(game: StationScannedGame, customSystems: CustomStationSystem[] = []): string {
+  if (game.coverPath && (/^https?:\/\//i.test(game.coverPath) || game.coverPath.startsWith('data:'))) {
+    return game.coverPath;
+  }
   if (game.coverPath && new URLSearchParams(window.location.search).get('mode') === 'exe') {
     return `/api/station/media?path=${encodeURIComponent(game.coverPath)}`;
   }
@@ -334,6 +369,7 @@ export function formatPlaytime(seconds: number): string {
   if (mins < 60) return `${mins}m`;
   const hrs = Math.floor(mins / 60);
   const rem = mins % 60;
+  if (hrs >= 100) return `${hrs.toLocaleString()}h`;
   return rem > 0 ? `${hrs}h ${rem}m` : `${hrs}h`;
 }
 
@@ -398,6 +434,8 @@ export class StationManager {
         : [],
       includeSteam: typeof raw?.includeSteam === 'boolean' ? raw.includeSteam : true,
       games: Array.isArray(raw?.games) ? raw!.games : [],
+      manualGames: Array.isArray(raw?.manualGames) ? raw!.manualGames : [],
+      hiddenGameIds: Array.isArray(raw?.hiddenGameIds) ? raw!.hiddenGameIds.filter((s) => typeof s === 'string') : [],
       playtimeSec: raw?.playtimeSec && typeof raw.playtimeSec === 'object' ? { ...raw.playtimeSec } : {},
       lastPlayedAt: raw?.lastPlayedAt && typeof raw.lastPlayedAt === 'object' ? { ...raw.lastPlayedAt } : {},
       lastScanAt: Number(raw?.lastScanAt || 0),
@@ -443,7 +481,142 @@ export class StationManager {
     }
     this.state = this.normalize(raw);
     this.emit();
+    // Refresh local Steam playtime hours in background without blocking startup
+    if (this.state.includeSteam && this.state.games.some((g) => Boolean(g.steamAppId))) {
+      void this.syncSteamPlaytime();
+    }
     return this.state;
+  }
+
+  /** Total merged playtime for a Station game (merges local Steam localconfig.vdf hours + mrtcade tracked time). */
+  public getEffectivePlaytime(gameId: string): number {
+    const tracked = this.state.playtimeSec[gameId] || 0;
+    const game = this.state.games.find((g) => g.id === gameId);
+    const steamSec = Number(game?.steamPlaytimeSec || 0);
+    return Math.max(tracked, steamSec);
+  }
+
+  /** Live-sync Steam playtime hours from localconfig.vdf onto already-scanned Steam games. */
+  public async syncSteamPlaytime(): Promise<boolean> {
+    let playtime: Record<string, { sec?: number; lastPlayedMs?: number }> | null = null;
+    const tauri = getTauriInvoke();
+    if (tauri) {
+      try {
+        const res = await tauri('station_steam_playtime');
+        if (res?.ok && res.playtime && typeof res.playtime === 'object') {
+          playtime = res.playtime;
+        }
+      } catch {}
+    } else if (this.isExeHost()) {
+      try {
+        const res = await fetch('/api/station/steam-playtime', { cache: 'no-store' });
+        if (res.ok) {
+          const data = await res.json();
+          if (data?.ok && data.playtime && typeof data.playtime === 'object') {
+            playtime = data.playtime;
+          }
+        }
+      } catch {}
+    }
+    if (!playtime) return false;
+    let changed = false;
+    for (const g of this.state.games) {
+      if (!g.steamAppId) continue;
+      const hit = playtime[g.steamAppId];
+      if (!hit) continue;
+      const nextSec = Math.max(0, Number(hit.sec || 0));
+      const nextLast = Math.max(0, Number(hit.lastPlayedMs || 0));
+      if (nextSec > 0 && g.steamPlaytimeSec !== nextSec) {
+        g.steamPlaytimeSec = nextSec;
+        changed = true;
+      }
+      if (nextLast > 0 && g.steamLastPlayedAt !== nextLast) {
+        g.steamLastPlayedAt = nextLast;
+        if (nextLast > (this.state.lastPlayedAt[g.id] || 0)) {
+          this.state.lastPlayedAt[g.id] = nextLast;
+        }
+        changed = true;
+      }
+    }
+    if (changed) {
+      this.emit();
+      await this.save();
+    }
+    return changed;
+  }
+
+  /** Pulls the user's full owned Steam library (installed + uninstalled) locally from Steam appinfo + localconfig. */
+  public async fetchOwnedSteamLibrary(): Promise<SteamArchiveGame[]> {
+    const tauri = getTauriInvoke();
+    if (tauri) {
+      try {
+        const res = await tauri('station_steam_library');
+        if (res?.ok && Array.isArray(res.games)) return res.games as SteamArchiveGame[];
+      } catch {}
+    } else if (this.isExeHost()) {
+      try {
+        const res = await fetch('/api/station/steam-library', { cache: 'no-store' });
+        if (res.ok) {
+          const data = await res.json();
+          if (data?.ok && Array.isArray(data.games)) return data.games as SteamArchiveGame[];
+        }
+      } catch {}
+    }
+    return [];
+  }
+
+  /** Polls live Steam appmanifest_*.acf download progress across all Steam library folders. */
+  public async fetchSteamDownloads(watchAppIds: string[] = []): Promise<SteamDownloadStatus[]> {
+    const tauri = getTauriInvoke();
+    if (tauri) {
+      try {
+        const res = await tauri('station_steam_downloads', { watchAppIds });
+        if (res?.ok && Array.isArray(res.items)) return res.items as SteamDownloadStatus[];
+      } catch {}
+    } else if (this.isExeHost()) {
+      try {
+        const qs = watchAppIds.length ? `?watch=${encodeURIComponent(watchAppIds.join(','))}` : '';
+        const res = await fetch(`/api/station/steam-downloads${qs}`, { cache: 'no-store' });
+        if (res.ok) {
+          const data = await res.json();
+          if (data?.ok && Array.isArray(data.items)) return data.items as SteamDownloadStatus[];
+        }
+      } catch {}
+    }
+    return [];
+  }
+
+  /** Opens a Steam protocol URI such as steam://install/<appId> or steam://rungameid/<appId>. */
+  public async openSteamUri(uri: string, title = 'Steam'): Promise<{ ok: boolean; error?: string }> {
+    const tauri = getTauriInvoke();
+    if (tauri) {
+      try {
+        const res = await tauri('station_launch', {
+          payload: { id: uri, title, system: 'pc', rom: uri, exe: '', core: '', args: '', steamAppId: '' },
+        });
+        return { ok: Boolean(res?.ok), error: res?.error };
+      } catch (err: any) {
+        return { ok: false, error: err?.message || 'Could not launch Steam URI' };
+      }
+    } else if (this.isExeHost()) {
+      try {
+        const res = await fetch('/api/station/launch', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id: uri, title, system: 'pc', rom: uri, exe: '', core: '', args: '', steamAppId: '' }),
+        });
+        const data = await res.json();
+        return { ok: Boolean(data?.ok), error: data?.error };
+      } catch (err: any) {
+        return { ok: false, error: err?.message || 'Could not launch Steam URI' };
+      }
+    }
+    try {
+      window.location.href = uri;
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'Desktop app required for Steam launch' };
+    }
   }
 
   public async save(): Promise<void> {
@@ -489,7 +662,7 @@ export class StationManager {
     }
   }
 
-  public async pickFile(title?: string, kind: 'exe' | 'core' | 'img' = 'exe'): Promise<string> {
+  public async pickFile(title?: string, kind: 'exe' | 'core' | 'img' | 'game' = 'exe'): Promise<string> {
     const tauri = getTauriInvoke();
     if (tauri) {
       try {
@@ -657,12 +830,79 @@ export class StationManager {
       data = await res.json();
     }
     if (data?.ok && Array.isArray(data.games)) {
-      this.state.games = data.games;
+      const hidden = new Set(this.state.hiddenGameIds || []);
+      const manual = Array.isArray(this.state.manualGames) ? this.state.manualGames : [];
+      const seenPaths = new Set<string>();
+      const merged: StationScannedGame[] = [];
+      for (const m of manual) {
+        if (!m || hidden.has(m.id)) continue;
+        seenPaths.add(String(m.path || '').toLowerCase());
+        merged.push(m);
+      }
+      for (const g of data.games) {
+        if (!g || hidden.has(g.id)) continue;
+        const pk = String(g.path || '').toLowerCase();
+        if (pk && seenPaths.has(pk)) continue;
+        seenPaths.add(pk);
+        merged.push(g);
+      }
+      this.state.games = merged;
       this.state.lastScanAt = Date.now();
       await this.save();
-      return data.games.length;
+      return merged.length;
     }
     return 0;
+  }
+
+  public async addManualGame(input: {
+    path: string;
+    title: string;
+    system: string;
+    coverPath?: string;
+  }): Promise<StationScannedGame> {
+    const cleanPath = input.path.trim();
+    const id = `man_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const game: StationScannedGame = {
+      id,
+      title: input.title.trim() || cleanPath.split(/[\\/]/).pop()?.replace(/\.[^.]+$/, '') || 'Game',
+      system: input.system || 'pc',
+      path: cleanPath,
+      size: 0,
+      coverPath: (input.coverPath || '').trim(),
+    };
+    if (!Array.isArray(this.state.manualGames)) this.state.manualGames = [];
+    this.state.manualGames = [
+      game,
+      ...this.state.manualGames.filter((g) => g.path.toLowerCase() !== cleanPath.toLowerCase()),
+    ];
+    this.state.games = [
+      game,
+      ...this.state.games.filter((g) => g.path.toLowerCase() !== cleanPath.toLowerCase()),
+    ];
+    await this.save();
+    return game;
+  }
+
+  public async hideOrRemoveGame(id: string): Promise<void> {
+    if (Array.isArray(this.state.manualGames)) {
+      this.state.manualGames = this.state.manualGames.filter((g) => g.id !== id);
+    }
+    if (!Array.isArray(this.state.hiddenGameIds)) this.state.hiddenGameIds = [];
+    if (!this.state.hiddenGameIds.includes(id)) this.state.hiddenGameIds.push(id);
+    this.state.games = this.state.games.filter((g) => g.id !== id);
+    await this.save();
+  }
+
+  public async restoreHiddenGames(): Promise<void> {
+    this.state.hiddenGameIds = [];
+    await this.save();
+  }
+
+  public recordExternalPlaytime(gameId: string, elapsedSec: number): void {
+    if (!gameId || elapsedSec <= 0) return;
+    this.state.playtimeSec[gameId] = (this.state.playtimeSec[gameId] || 0) + elapsedSec;
+    this.state.lastPlayedAt[gameId] = Date.now();
+    void this.save();
   }
 
   public async launchGame(

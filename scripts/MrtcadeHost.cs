@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
 using System.Drawing.Text;
 using System.IO;
 using System.Net;
@@ -20,8 +21,8 @@ using Microsoft.Win32.SafeHandles;
 [assembly: AssemblyTitle("mrtcade")]
 [assembly: AssemblyDescription("mrtcade — Hibrit Retro & Tarayıcı Oyun İstasyonu")]
 [assembly: AssemblyProduct("mrtcade")]
-[assembly: AssemblyVersion("3.0.0.0")]
-[assembly: AssemblyFileVersion("3.0.0.0")]
+[assembly: AssemblyVersion("3.1.0.0")]
+[assembly: AssemblyFileVersion("3.1.0.0")]
 
 namespace MrtcadeHost
 {
@@ -612,7 +613,7 @@ namespace MrtcadeHost
 
                 bool startFull = ShouldStartBigPictureFullscreen();
                 string url = "http://127.0.0.1:" + _port + (startFull ? "/?mode=exe&autobp=1" : "/?mode=exe");
-                string sizeFlag = startFull ? "--start-maximized" : "--window-size=1380,860";
+                string sizeFlag = startFull ? "--start-fullscreen" : "--window-size=1380,860";
                 string args = string.Format(
                     "--app=\"{0}\" {2} --user-data-dir=\"{1}\" --no-first-run --no-default-browser-check --disable-features=Translate",
                     url,
@@ -812,6 +813,68 @@ namespace MrtcadeHost
                             Match mEp = Regex.Match(bodyText ?? "", "\"startEpoch\"\\s*:\\s*(\\d+)");
                             if (mEp.Success) long.TryParse(mEp.Groups[1].Value, out startEp);
                             ThreadPool.QueueUserWorkItem(_ => DiscordSetPresence(det, st, startEp));
+                            WriteResponse(stream, "200 OK", "application/json", Encoding.UTF8.GetBytes("{\"ok\":true}"));
+                        }
+                        else if (path == "/api/remote-frame")
+                        {
+                            _closeRequested = false;
+                            int fw = 1280, fh = 720, fq = 76;
+                            Match mw = Regex.Match(query ?? "", "(?:^|&)w=(\\d+)");
+                            Match mh = Regex.Match(query ?? "", "(?:^|&)h=(\\d+)");
+                            Match mq = Regex.Match(query ?? "", "(?:^|&)q=(\\d+)");
+                            if (mw.Success) int.TryParse(mw.Groups[1].Value, out fw);
+                            if (mh.Success) int.TryParse(mh.Groups[1].Value, out fh);
+                            if (mq.Success) int.TryParse(mq.Groups[1].Value, out fq);
+                            try
+                            {
+                                EnsureBgCaptureRunning(fw, fh, fq);
+                                byte[] jpg = _latestFrameJpeg;
+                                if (jpg == null || jpg.Length == 0) jpg = CaptureDesktopJpeg(fw, fh, fq);
+                                WriteResponse(stream, "200 OK", "image/jpeg", jpg);
+                            }
+                            catch
+                            {
+                                WriteResponse(stream, "500 Internal Server Error", "application/json", Encoding.UTF8.GetBytes("{\"ok\":false}"));
+                            }
+                        }
+                        else if (path == "/api/remote-audio")
+                        {
+                            _closeRequested = false;
+                            try
+                            {
+                                byte[] pkt = DrainWasapiAudioPacket();
+                                WriteResponse(stream, "200 OK", "application/octet-stream", pkt);
+                            }
+                            catch
+                            {
+                                WriteResponse(stream, "200 OK", "application/octet-stream", new byte[8]);
+                            }
+                        }
+                        else if (path == "/api/remote-pad-status")
+                        {
+                            _closeRequested = false;
+                            bool inst = !string.IsNullOrEmpty(FindVigemBusDevicePath());
+                            bool plugged = _vigemHandle != IntPtr.Zero && _vigemSerial != 0;
+                            string json = "{\"vigemInstalled\":" + (inst ? "true" : "false") + ",\"plugged\":" + (plugged ? "true" : "false") + "}";
+                            WriteResponse(stream, "200 OK", "application/json", Encoding.UTF8.GetBytes(json));
+                        }
+                        else if (path == "/api/remote-input")
+                        {
+                            _closeRequested = false;
+                            string bodyText = "";
+                            if (method == "POST" && contentLength > 0 && contentLength <= 16384)
+                            {
+                                char[] chars = new char[contentLength];
+                                int read = 0;
+                                while (read < contentLength)
+                                {
+                                    int n = reader.Read(chars, read, contentLength - read);
+                                    if (n <= 0) break;
+                                    read += n;
+                                }
+                                bodyText = new string(chars, 0, read);
+                            }
+                            HandleRemoteInput(bodyText);
                             WriteResponse(stream, "200 OK", "application/json", Encoding.UTF8.GetBytes("{\"ok\":true}"));
                         }
                         else if (path.StartsWith("/api/station/", StringComparison.OrdinalIgnoreCase))
@@ -1401,6 +1464,568 @@ namespace MrtcadeHost
         [DllImport("user32.dll")]
         private static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
 
+        [DllImport("user32.dll")]
+        private static extern void mouse_event(uint dwFlags, int dx, int dy, uint dwData, UIntPtr dwExtraInfo);
+
+        [DllImport("user32.dll")]
+        private static extern bool SetCursorPos(int X, int Y);
+
+        [DllImport("user32.dll")]
+        private static extern int GetSystemMetrics(int nIndex);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetDC(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern int ReleaseDC(IntPtr hWnd, IntPtr hDC);
+
+        [DllImport("gdi32.dll")]
+        private static extern int GetDeviceCaps(IntPtr hdc, int nIndex);
+
+        [DllImport("gdi32.dll")]
+        private static extern int SetStretchBltMode(IntPtr hdc, int iStretchMode);
+
+        [DllImport("gdi32.dll")]
+        private static extern bool StretchBlt(
+            IntPtr hdcDest, int nXOriginDest, int nYOriginDest, int nWidthDest, int nHeightDest,
+            IntPtr hdcSrc, int nXOriginSrc, int nYOriginSrc, int nWidthSrc, int nHeightSrc, uint dwRop);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern uint SendInput(uint nInputs, WinInput[] pInputs, int cbSize);
+
+        [DllImport("user32.dll")]
+        private static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct WinInput
+        {
+            public uint type;
+            public WinInputUnion u;
+        }
+
+        [StructLayout(LayoutKind.Explicit)]
+        private struct WinInputUnion
+        {
+            [FieldOffset(0)] public WinMouseInput mi;
+            [FieldOffset(0)] public WinKeybdInput ki;
+            [FieldOffset(0)] public WinHardwareInput hi;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct WinMouseInput
+        {
+            public int dx;
+            public int dy;
+            public uint mouseData;
+            public uint dwFlags;
+            public uint time;
+            public UIntPtr dwExtraInfo;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct WinKeybdInput
+        {
+            public ushort wVk;
+            public ushort wScan;
+            public uint dwFlags;
+            public uint time;
+            public UIntPtr dwExtraInfo;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct WinHardwareInput
+        {
+            public uint uMsg;
+            public ushort wParamL;
+            public ushort wParamH;
+        }
+
+        private static bool IsExtendedVk(int vk)
+        {
+            return vk == 0x21 || vk == 0x22 || vk == 0x23 || vk == 0x24 ||
+                   vk == 0x25 || vk == 0x26 || vk == 0x27 || vk == 0x28 ||
+                   vk == 0x2D || vk == 0x2E || vk == 0xA3 || vk == 0xA5 ||
+                   vk == 0x5B || vk == 0x5C;
+        }
+
+        private static void SendHardwareKey(int vk, bool down)
+        {
+            ushort scan = (ushort)MapVirtualKey((uint)vk, 0);
+            uint flags = 0x0008u; // KEYEVENTF_SCANCODE (required by DirectInput / RawInput / RDR2 / Steam games!)
+            if (IsExtendedVk(vk)) flags |= 0x0001u; // KEYEVENTF_EXTENDEDKEY
+            if (!down) flags |= 0x0002u; // KEYEVENTF_KEYUP
+            WinInput[] inp = new WinInput[1];
+            inp[0].type = 1u; // INPUT_KEYBOARD
+            inp[0].u.ki.wVk = (ushort)vk;
+            inp[0].u.ki.wScan = scan;
+            inp[0].u.ki.dwFlags = flags;
+            inp[0].u.ki.time = 0;
+            inp[0].u.ki.dwExtraInfo = UIntPtr.Zero;
+            SendInput(1u, inp, Marshal.SizeOf(typeof(WinInput)));
+        }
+
+        private static void SendHardwareMouse(uint flags, int dx, int dy, uint data)
+        {
+            WinInput[] inp = new WinInput[1];
+            inp[0].type = 0u; // INPUT_MOUSE
+            inp[0].u.mi.dx = dx;
+            inp[0].u.mi.dy = dy;
+            inp[0].u.mi.mouseData = data;
+            inp[0].u.mi.dwFlags = flags;
+            inp[0].u.mi.time = 0;
+            inp[0].u.mi.dwExtraInfo = UIntPtr.Zero;
+            SendInput(1u, inp, Marshal.SizeOf(typeof(WinInput)));
+        }
+
+        private static ImageCodecInfo _jpegCodec = null;
+        private static readonly object _capLock = new object();
+        private static Bitmap _capReuseBmp = null;
+        private static int _capReuseW = 0;
+        private static int _capReuseH = 0;
+        private static MemoryStream _capReuseMs = new MemoryStream(131072);
+        private static byte[] _latestFrameJpeg = null;
+        private static long _lastFrameReqTicks = 0;
+        private static int _bgCapW = 1280;
+        private static int _bgCapH = 720;
+        private static int _bgCapQ = 76;
+        private static int _bgCapRunning = 0;
+
+        // ---- Unattended WASAPI Loopback PC System Audio Capture ----
+        [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")]
+        private class MMDeviceEnumeratorCom { }
+
+        [ComImport, Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IMMDeviceEnumerator
+        {
+            int EnumAudioEndpoints(int dataFlow, int dwStateMask, out IntPtr ppDevices);
+            int GetDefaultAudioEndpoint(int dataFlow, int role, out IMMDevice ppEndpoint);
+        }
+
+        [ComImport, Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IMMDevice
+        {
+            int Activate(ref Guid iid, int dwClsCtx, IntPtr pActivationParams, [MarshalAs(UnmanagedType.IUnknown)] out object ppInterface);
+        }
+
+        [ComImport, Guid("1CB9AD4C-DBFA-4c32-B178-C2F568A703B2"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IAudioClient
+        {
+            int Initialize(int shareMode, int streamFlags, long hnsBufferDuration, long hnsPeriodicity, IntPtr pFormat, IntPtr audioSessionGuid);
+            int GetBufferSize(out uint pNumBufferFrames);
+            int GetStreamLatency(out long phnsLatency);
+            int GetCurrentPadding(out uint pNumPaddingFrames);
+            int IsFormatSupported(int shareMode, IntPtr pFormat, out IntPtr ppClosestMatch);
+            int GetMixFormat(out IntPtr ppDeviceFormat);
+            int GetDevicePeriod(out long phnsDefaultDevicePeriod, out long phnsMinimumDevicePeriod);
+            int Start();
+            int Stop();
+            int Reset();
+            int SetEventHandle(IntPtr eventHandle);
+            int GetService(ref Guid riid, [MarshalAs(UnmanagedType.IUnknown)] out object ppv);
+        }
+
+        [ComImport, Guid("C8ADBD64-E71E-48a0-A4DE-185C395CD317"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IAudioCaptureClient
+        {
+            int GetBuffer(out IntPtr ppData, out uint pNumFramesToRead, out uint pdwFlags, out ulong pu64DevicePosition, out ulong pu64QPCPosition);
+            int ReleaseBuffer(uint numFramesRead);
+            int GetNextPacketSize(out uint pNumFramesInNextPacket);
+        }
+
+        private static readonly object _audioLock = new object();
+        private static MemoryStream _audioRing = new MemoryStream(262144);
+        private static int _audioSampleRate = 48000;
+        private static long _lastAudioReqTicks = 0;
+        private static int _audioLoopRunning = 0;
+
+        private static void EnsureWasapiLoopbackRunning()
+        {
+            Interlocked.Exchange(ref _lastAudioReqTicks, DateTime.UtcNow.Ticks);
+            if (Interlocked.CompareExchange(ref _audioLoopRunning, 1, 0) != 0) return;
+            Thread t = new Thread(() =>
+            {
+                try
+                {
+                    IMMDeviceEnumerator enumerator = (IMMDeviceEnumerator)(new MMDeviceEnumeratorCom());
+                    IMMDevice device;
+                    if (enumerator.GetDefaultAudioEndpoint(0, 0, out device) != 0 || device == null) return;
+                    Guid iidAudioClient = new Guid("1CB9AD4C-DBFA-4c32-B178-C2F568A703B2");
+                    object objClient;
+                    if (device.Activate(ref iidAudioClient, 23, IntPtr.Zero, out objClient) != 0 || objClient == null) return;
+                    IAudioClient client = (IAudioClient)objClient;
+                    IntPtr fmtPtr;
+                    if (client.GetMixFormat(out fmtPtr) != 0 || fmtPtr == IntPtr.Zero) return;
+                    try
+                    {
+                        ushort wTag = (ushort)Marshal.ReadInt16(fmtPtr, 0);
+                        ushort nCh = (ushort)Marshal.ReadInt16(fmtPtr, 2);
+                        int sr = Marshal.ReadInt32(fmtPtr, 4);
+                        ushort bps = (ushort)Marshal.ReadInt16(fmtPtr, 14);
+                        bool isFloat = (wTag == 3) || (wTag == 0xFFFE && Marshal.ReadInt32(fmtPtr, 24) == 3);
+                        if (sr < 8000 || sr > 192000) sr = 48000;
+                        if (nCh < 1) nCh = 2;
+                        _audioSampleRate = sr;
+
+                        // AUDCLNT_SHAREMODE_SHARED = 0, AUDCLNT_STREAMFLAGS_LOOPBACK = 0x00020000
+                        if (client.Initialize(0, 0x00020000, 1000000, 0, fmtPtr, IntPtr.Zero) != 0) return;
+                        Guid iidCap = new Guid("C8ADBD64-E71E-48a0-A4DE-185C395CD317");
+                        object objCap;
+                        if (client.GetService(ref iidCap, out objCap) != 0 || objCap == null) return;
+                        IAudioCaptureClient cap = (IAudioCaptureClient)objCap;
+                        if (client.Start() != 0) return;
+
+                        byte[] rawBuf = new byte[65536];
+                        byte[] pcmOut = new byte[65536];
+                        try
+                        {
+                            while (DateTime.UtcNow.Ticks - Interlocked.Read(ref _lastAudioReqTicks) < 40000000L) // 4s idle timeout
+                            {
+                                uint pktFrames = 0;
+                                cap.GetNextPacketSize(out pktFrames);
+                                if (pktFrames == 0)
+                                {
+                                    Thread.Sleep(8);
+                                    continue;
+                                }
+                                while (pktFrames > 0)
+                                {
+                                    IntPtr dataPtr;
+                                    uint frames;
+                                    uint flags;
+                                    ulong devPos, qpcPos;
+                                    if (cap.GetBuffer(out dataPtr, out frames, out flags, out devPos, out qpcPos) != 0) break;
+                                    try
+                                    {
+                                        int bytesPerSample = Math.Max(1, bps / 8);
+                                        int srcBytes = (int)(frames * nCh * bytesPerSample);
+                                        int outBytes = (int)(frames * 4); // stereo Int16
+                                        if (outBytes > pcmOut.Length) pcmOut = new byte[outBytes];
+                                        if ((flags & 2u) != 0 || dataPtr == IntPtr.Zero)
+                                        {
+                                            Array.Clear(pcmOut, 0, outBytes);
+                                        }
+                                        else
+                                        {
+                                            if (srcBytes > rawBuf.Length) rawBuf = new byte[srcBytes];
+                                            Marshal.Copy(dataPtr, rawBuf, 0, srcBytes);
+                                            int stride = nCh * bytesPerSample;
+                                            for (int f = 0; f < (int)frames; f++)
+                                            {
+                                                int off = f * stride;
+                                                short sl = 0, srS = 0;
+                                                if (isFloat && bytesPerSample == 4)
+                                                {
+                                                    float fl = BitConverter.ToSingle(rawBuf, off);
+                                                    float fr = nCh >= 2 ? BitConverter.ToSingle(rawBuf, off + 4) : fl;
+                                                    if (fl > 1f) fl = 1f; else if (fl < -1f) fl = -1f;
+                                                    if (fr > 1f) fr = 1f; else if (fr < -1f) fr = -1f;
+                                                    sl = (short)(fl * 32767f);
+                                                    srS = (short)(fr * 32767f);
+                                                }
+                                                else if (bytesPerSample == 2)
+                                                {
+                                                    sl = BitConverter.ToInt16(rawBuf, off);
+                                                    srS = nCh >= 2 ? BitConverter.ToInt16(rawBuf, off + 2) : sl;
+                                                }
+                                                int o = f * 4;
+                                                pcmOut[o] = (byte)(sl & 0xFF);
+                                                pcmOut[o + 1] = (byte)((sl >> 8) & 0xFF);
+                                                pcmOut[o + 2] = (byte)(srS & 0xFF);
+                                                pcmOut[o + 3] = (byte)((srS >> 8) & 0xFF);
+                                            }
+                                        }
+                                        lock (_audioLock)
+                                        {
+                                            if (_audioRing.Length > 192000) _audioRing.SetLength(0); // cap latency < 1s
+                                            _audioRing.Write(pcmOut, 0, outBytes);
+                                        }
+                                    }
+                                    finally
+                                    {
+                                        cap.ReleaseBuffer(frames);
+                                    }
+                                    cap.GetNextPacketSize(out pktFrames);
+                                }
+                            }
+                        }
+                        finally
+                        {
+                            try { client.Stop(); } catch { }
+                        }
+                    }
+                    finally
+                    {
+                        Marshal.FreeCoTaskMem(fmtPtr);
+                    }
+                }
+                catch { }
+                finally
+                {
+                    Interlocked.Exchange(ref _audioLoopRunning, 0);
+                }
+            });
+            t.IsBackground = true;
+            t.SetApartmentState(ApartmentState.MTA);
+            t.Start();
+        }
+
+        private static byte[] DrainWasapiAudioPacket()
+        {
+            EnsureWasapiLoopbackRunning();
+            lock (_audioLock)
+            {
+                int pcmLen = (int)_audioRing.Length;
+                byte[] outBuf = new byte[8 + pcmLen];
+                byte[] srB = BitConverter.GetBytes(_audioSampleRate);
+                byte[] chB = BitConverter.GetBytes(2);
+                Buffer.BlockCopy(srB, 0, outBuf, 0, 4);
+                Buffer.BlockCopy(chB, 0, outBuf, 4, 4);
+                if (pcmLen > 0)
+                {
+                    Buffer.BlockCopy(_audioRing.GetBuffer(), 0, outBuf, 8, pcmLen);
+                    _audioRing.SetLength(0);
+                    _audioRing.Position = 0;
+                }
+                return outBuf;
+            }
+        }
+
+        private static void EnsureBgCaptureRunning(int w, int h, int q)
+        {
+            _bgCapW = w;
+            _bgCapH = h;
+            _bgCapQ = q;
+            Interlocked.Exchange(ref _lastFrameReqTicks, DateTime.UtcNow.Ticks);
+            if (Interlocked.CompareExchange(ref _bgCapRunning, 1, 0) != 0) return;
+            Thread t = new Thread(() =>
+            {
+                try
+                {
+                    while (DateTime.UtcNow.Ticks - Interlocked.Read(ref _lastFrameReqTicks) < 35000000L) // 3.5s idle timeout
+                    {
+                        long t0 = Stopwatch.GetTimestamp();
+                        try
+                        {
+                            byte[] jpg = CaptureDesktopJpeg(_bgCapW, _bgCapH, _bgCapQ);
+                            if (jpg != null && jpg.Length > 0)
+                            {
+                                _latestFrameJpeg = jpg;
+                            }
+                        }
+                        catch { }
+                        double ms = (Stopwatch.GetTimestamp() - t0) * 1000.0 / Stopwatch.Frequency;
+                        int sleep = (int)Math.Max(1, 15.0 - ms);
+                        Thread.Sleep(sleep);
+                    }
+                }
+                finally
+                {
+                    Interlocked.Exchange(ref _bgCapRunning, 0);
+                }
+            });
+            t.IsBackground = true;
+            t.Start();
+        }
+
+        private static void GetPhysicalScreenSize(out int w, out int h)
+        {
+            w = 0;
+            h = 0;
+            IntPtr hdc = IntPtr.Zero;
+            try
+            {
+                hdc = GetDC(IntPtr.Zero);
+                if (hdc != IntPtr.Zero)
+                {
+                    w = GetDeviceCaps(hdc, 118); // DESKTOPHORZRES
+                    h = GetDeviceCaps(hdc, 117); // DESKTOPVERTRES
+                }
+            }
+            catch { }
+            finally
+            {
+                if (hdc != IntPtr.Zero) ReleaseDC(IntPtr.Zero, hdc);
+            }
+            if (w <= 0) w = GetSystemMetrics(0);
+            if (h <= 0) h = GetSystemMetrics(1);
+            if (w <= 0) w = 1280;
+            if (h <= 0) h = 720;
+        }
+
+        private static ImageCodecInfo GetJpegCodec()
+        {
+            if (_jpegCodec != null) return _jpegCodec;
+            ImageCodecInfo[] codecs = ImageCodecInfo.GetImageEncoders();
+            foreach (ImageCodecInfo c in codecs)
+            {
+                if (c.MimeType == "image/jpeg")
+                {
+                    _jpegCodec = c;
+                    return c;
+                }
+            }
+            return null;
+        }
+
+        private static byte[] CaptureDesktopJpeg(int tw, int th, int quality)
+        {
+            if (tw < 320) tw = 320; else if (tw > 1920) tw = 1920;
+            if (th < 180) th = 180; else if (th > 1080) th = 1080;
+            if (quality < 40) quality = 40; else if (quality > 92) quality = 92;
+
+            lock (_capLock)
+            {
+                int sw, sh;
+                GetPhysicalScreenSize(out sw, out sh);
+                if (_capReuseBmp == null || _capReuseW != tw || _capReuseH != th)
+                {
+                    if (_capReuseBmp != null) { try { _capReuseBmp.Dispose(); } catch { } }
+                    _capReuseBmp = new Bitmap(tw, th, PixelFormat.Format24bppRgb);
+                    _capReuseW = tw;
+                    _capReuseH = th;
+                }
+                IntPtr screenDc = GetDC(IntPtr.Zero);
+                if (screenDc != IntPtr.Zero)
+                {
+                    try
+                    {
+                        using (Graphics g = Graphics.FromImage(_capReuseBmp))
+                        {
+                            IntPtr destDc = g.GetHdc();
+                            try
+                            {
+                                SetStretchBltMode(destDc, 3); // COLORONCOLOR (fast single-pass GPU/GDI scale)
+                                StretchBlt(destDc, 0, 0, tw, th, screenDc, 0, 0, sw, sh, 0x00CC0020u);
+                            }
+                            finally
+                            {
+                                g.ReleaseHdc(destDc);
+                            }
+                        }
+                    }
+                    finally
+                    {
+                        ReleaseDC(IntPtr.Zero, screenDc);
+                    }
+                }
+                _capReuseMs.SetLength(0);
+                _capReuseMs.Position = 0;
+                ImageCodecInfo codec = GetJpegCodec();
+                if (codec != null)
+                {
+                    using (EncoderParameters ep = new EncoderParameters(1))
+                    {
+                        ep.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, (long)quality);
+                        _capReuseBmp.Save(_capReuseMs, codec, ep);
+                    }
+                }
+                else
+                {
+                    _capReuseBmp.Save(_capReuseMs, ImageFormat.Jpeg);
+                }
+                return _capReuseMs.ToArray();
+            }
+        }
+
+        private static void HandleRemoteInput(string bodyText)
+        {
+            if (string.IsNullOrEmpty(bodyText)) return;
+            try
+            {
+                string kind = ExtractJsonStringField(bodyText, "kind");
+                if (kind == "key")
+                {
+                    Match mVk = Regex.Match(bodyText, "\"vk\"\\s*:\\s*(\\d+)");
+                    if (!mVk.Success) return;
+                    int vk = 0;
+                    if (!int.TryParse(mVk.Groups[1].Value, out vk) || vk <= 0 || vk > 254) return;
+                    bool down = Regex.IsMatch(bodyText, "\"down\"\\s*:\\s*true", RegexOptions.IgnoreCase);
+                    SendHardwareKey(vk, down);
+                }
+                else if (kind == "mouse")
+                {
+                    Match mNx = Regex.Match(bodyText, "\"nx\"\\s*:\\s*(-?\\d+(?:\\.\\d+)?)");
+                    Match mNy = Regex.Match(bodyText, "\"ny\"\\s*:\\s*(-?\\d+(?:\\.\\d+)?)");
+                    if (mNx.Success && mNy.Success)
+                    {
+                        double nx = 0, ny = 0;
+                        if (double.TryParse(mNx.Groups[1].Value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out nx) &&
+                            double.TryParse(mNy.Groups[1].Value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out ny))
+                        {
+                            if (nx < 0) nx = 0; else if (nx > 1) nx = 1;
+                            if (ny < 0) ny = 0; else if (ny > 1) ny = 1;
+                            int w, h;
+                            GetPhysicalScreenSize(out w, out h);
+                            if (w > 0 && h > 0) SetCursorPos((int)Math.Round(nx * (w - 1)), (int)Math.Round(ny * (h - 1)));
+                        }
+                    }
+                    string action = ExtractJsonStringField(bodyText, "action");
+                    if (action == "delta")
+                    {
+                        int dx = 0, dy = 0;
+                        Match mDx = Regex.Match(bodyText, "\"dx\"\\s*:\\s*(-?\\d+)");
+                        Match mDy = Regex.Match(bodyText, "\"dy\"\\s*:\\s*(-?\\d+)");
+                        if (mDx.Success) int.TryParse(mDx.Groups[1].Value, out dx);
+                        if (mDy.Success) int.TryParse(mDy.Groups[1].Value, out dy);
+                        if (dx != 0 || dy != 0) SendHardwareMouse(0x0001u, dx, dy, 0u);
+                    }
+                    else if (action == "down" || action == "up")
+                    {
+                        int btn = 0;
+                        Match mBtn = Regex.Match(bodyText, "\"btn\"\\s*:\\s*(\\d+)");
+                        if (mBtn.Success) int.TryParse(mBtn.Groups[1].Value, out btn);
+                        uint flag = 0;
+                        if (btn == 2) flag = action == "down" ? 0x0008u : 0x0010u;
+                        else if (btn == 1) flag = action == "down" ? 0x0020u : 0x0040u;
+                        else flag = action == "down" ? 0x0002u : 0x0004u;
+                        SendHardwareMouse(flag, 0, 0, 0u);
+                    }
+                }
+                else if (kind == "pad")
+                {
+                    int btns = 0, lt = 0, rt = 0, lx = 0, ly = 0, rx = 0, ry = 0;
+                    Match mB = Regex.Match(bodyText, "\"buttons\"\\s*:\\s*(\\d+)");
+                    Match mLt = Regex.Match(bodyText, "\"lt\"\\s*:\\s*(\\d+)");
+                    Match mRt = Regex.Match(bodyText, "\"rt\"\\s*:\\s*(\\d+)");
+                    Match mLx = Regex.Match(bodyText, "\"lx\"\\s*:\\s*(-?\\d+)");
+                    Match mLy = Regex.Match(bodyText, "\"ly\"\\s*:\\s*(-?\\d+)");
+                    Match mRx = Regex.Match(bodyText, "\"rx\"\\s*:\\s*(-?\\d+)");
+                    Match mRy = Regex.Match(bodyText, "\"ry\"\\s*:\\s*(-?\\d+)");
+                    if (mB.Success) int.TryParse(mB.Groups[1].Value, out btns);
+                    if (mLt.Success) int.TryParse(mLt.Groups[1].Value, out lt);
+                    if (mRt.Success) int.TryParse(mRt.Groups[1].Value, out rt);
+                    if (mLx.Success) int.TryParse(mLx.Groups[1].Value, out lx);
+                    if (mLy.Success) int.TryParse(mLy.Groups[1].Value, out ly);
+                    if (mRx.Success) int.TryParse(mRx.Groups[1].Value, out rx);
+                    if (mRy.Success) int.TryParse(mRy.Groups[1].Value, out ry);
+                    if (lt < 0) lt = 0; else if (lt > 255) lt = 255;
+                    if (rt < 0) rt = 0; else if (rt > 255) rt = 255;
+                    if (lx < -32768) lx = -32768; else if (lx > 32767) lx = 32767;
+                    if (ly < -32768) ly = -32768; else if (ly > 32767) ly = 32767;
+                    if (rx < -32768) rx = -32768; else if (rx > 32767) rx = 32767;
+                    if (ry < -32768) ry = -32768; else if (ry > 32767) ry = 32767;
+                    VigemSubmitX360((ushort)(btns & 0xFFFF), (byte)lt, (byte)rt, (short)lx, (short)ly, (short)rx, (short)ry);
+                }
+                else if (kind == "pad_unplug")
+                {
+                    VigemUnplugX360();
+                }
+                else if (kind == "scroll")
+                {
+                    Match mD = Regex.Match(bodyText, "\"delta\"\\s*:\\s*(-?\\d+)");
+                    if (mD.Success)
+                    {
+                        int delta = 0;
+                        if (int.TryParse(mD.Groups[1].Value, out delta))
+                        {
+                            SendHardwareMouse(0x0800u, 0, 0, (uint)delta);
+                        }
+                    }
+                }
+            }
+            catch { }
+        }
+
         private static readonly object _winLock = new object();
 
         private static bool ShouldStartBigPictureFullscreen()
@@ -1724,6 +2349,140 @@ namespace MrtcadeHost
 
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern bool CloseHandle(IntPtr hObject);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool DeviceIoControl(
+            IntPtr hDevice, uint dwIoControlCode,
+            byte[] lpInBuffer, uint nInBufferSize,
+            byte[] lpOutBuffer, uint nOutBufferSize,
+            out uint lpBytesReturned, IntPtr lpOverlapped);
+
+        // ---- Native ViGEmBus Virtual Xbox 360 Controller (Zero External DLLs) ----
+        private static readonly object _vigemLock = new object();
+        private static IntPtr _vigemHandle = IntPtr.Zero;
+        private static uint _vigemSerial = 0;
+
+        private static string FindVigemBusDevicePath()
+        {
+            Guid vigemGuid = new Guid("96E42B22-F5E9-42F8-B043-ED0F932F014F");
+            IntPtr devInfo = SetupDiGetClassDevs(ref vigemGuid, null, IntPtr.Zero, 0x12u); // DIGCF_PRESENT | DIGCF_DEVICEINTERFACE
+            if (devInfo == IntPtr.Zero || devInfo == new IntPtr(-1)) return "";
+            try
+            {
+                SpDeviceInterfaceDataNative ifData = new SpDeviceInterfaceDataNative();
+                ifData.cbSize = (uint)Marshal.SizeOf(typeof(SpDeviceInterfaceDataNative));
+                if (!SetupDiEnumDeviceInterfaces(devInfo, IntPtr.Zero, ref vigemGuid, 0u, ref ifData)) return "";
+                uint reqSize = 0;
+                SetupDiGetDeviceInterfaceDetail(devInfo, ref ifData, IntPtr.Zero, 0u, out reqSize, IntPtr.Zero);
+                if (reqSize <= 4 || reqSize > 4096) return "";
+                IntPtr buf = Marshal.AllocHGlobal((int)reqSize);
+                try
+                {
+                    Marshal.WriteInt32(buf, IntPtr.Size == 8 ? 8 : 6);
+                    uint dummy;
+                    if (!SetupDiGetDeviceInterfaceDetail(devInfo, ref ifData, buf, reqSize, out dummy, IntPtr.Zero)) return "";
+                    return Marshal.PtrToStringUni(new IntPtr(buf.ToInt64() + 4)) ?? "";
+                }
+                finally
+                {
+                    Marshal.FreeHGlobal(buf);
+                }
+            }
+            catch { return ""; }
+            finally
+            {
+                SetupDiDestroyDeviceInfoList(devInfo);
+            }
+        }
+
+        private static bool VigemEnsureX360Plugged()
+        {
+            lock (_vigemLock)
+            {
+                if (_vigemHandle != IntPtr.Zero && _vigemSerial != 0) return true;
+                string devPath = FindVigemBusDevicePath();
+                if (string.IsNullOrEmpty(devPath)) return false;
+                IntPtr h = CreateHidFile(devPath, 0xC0000000u, 3u, IntPtr.Zero, 3u, 0x80u, IntPtr.Zero);
+                if (h == IntPtr.Zero || h == new IntPtr(-1)) return false;
+
+                uint ret;
+                // IOCTL_VIGEM_CHECK_VERSION = 0x002AA00C ([Size=8, Version=1])
+                byte[] ver = new byte[8];
+                Buffer.BlockCopy(BitConverter.GetBytes(8u), 0, ver, 0, 4);
+                Buffer.BlockCopy(BitConverter.GetBytes(1u), 0, ver, 4, 4);
+                if (!DeviceIoControl(h, 0x002AA00Cu, ver, 8u, null, 0u, out ret, IntPtr.Zero))
+                {
+                    CloseHandle(h);
+                    return false;
+                }
+
+                // IOCTL_VIGEM_PLUGIN_TARGET = 0x002AA004 ([Size=16, SerialNo, TargetType=0(Xbox360Wired), Vid=0x045E, Pid=0x028E])
+                for (uint serial = 1; serial <= 4; serial++)
+                {
+                    byte[] plug = new byte[16];
+                    Buffer.BlockCopy(BitConverter.GetBytes(16u), 0, plug, 0, 4);
+                    Buffer.BlockCopy(BitConverter.GetBytes(serial), 0, plug, 4, 4);
+                    Buffer.BlockCopy(BitConverter.GetBytes(0u), 0, plug, 8, 4); // Xbox360Wired
+                    Buffer.BlockCopy(BitConverter.GetBytes((ushort)0x045E), 0, plug, 12, 2);
+                    Buffer.BlockCopy(BitConverter.GetBytes((ushort)0x028E), 0, plug, 14, 2);
+                    if (DeviceIoControl(h, 0x002AA004u, plug, 16u, null, 0u, out ret, IntPtr.Zero))
+                    {
+                        byte[] wait = new byte[8];
+                        Buffer.BlockCopy(BitConverter.GetBytes(8u), 0, wait, 0, 4);
+                        Buffer.BlockCopy(BitConverter.GetBytes(serial), 0, wait, 4, 4);
+                        DeviceIoControl(h, 0x002AA010u, wait, 8u, null, 0u, out ret, IntPtr.Zero);
+                        _vigemHandle = h;
+                        _vigemSerial = serial;
+                        return true;
+                    }
+                }
+                CloseHandle(h);
+                return false;
+            }
+        }
+
+        private static bool VigemSubmitX360(ushort buttons, byte lt, byte rt, short lx, short ly, short rx, short ry)
+        {
+            if (!VigemEnsureX360Plugged()) return false;
+            lock (_vigemLock)
+            {
+                if (_vigemHandle == IntPtr.Zero || _vigemSerial == 0) return false;
+                // IOCTL_XUSB_SUBMIT_REPORT = 0x002AA808 ([Size=20, SerialNo, wButtons, bLT, bRT, sLX, sLY, sRX, sRY])
+                byte[] rep = new byte[20];
+                Buffer.BlockCopy(BitConverter.GetBytes(20u), 0, rep, 0, 4);
+                Buffer.BlockCopy(BitConverter.GetBytes(_vigemSerial), 0, rep, 4, 4);
+                Buffer.BlockCopy(BitConverter.GetBytes(buttons), 0, rep, 8, 2);
+                rep[10] = lt;
+                rep[11] = rt;
+                Buffer.BlockCopy(BitConverter.GetBytes(lx), 0, rep, 12, 2);
+                Buffer.BlockCopy(BitConverter.GetBytes(ly), 0, rep, 14, 2);
+                Buffer.BlockCopy(BitConverter.GetBytes(rx), 0, rep, 16, 2);
+                Buffer.BlockCopy(BitConverter.GetBytes(ry), 0, rep, 18, 2);
+                uint ret;
+                return DeviceIoControl(_vigemHandle, 0x002AA808u, rep, 20u, null, 0u, out ret, IntPtr.Zero);
+            }
+        }
+
+        private static void VigemUnplugX360()
+        {
+            lock (_vigemLock)
+            {
+                if (_vigemHandle != IntPtr.Zero)
+                {
+                    if (_vigemSerial != 0)
+                    {
+                        byte[] unplug = new byte[8];
+                        Buffer.BlockCopy(BitConverter.GetBytes(8u), 0, unplug, 0, 4);
+                        Buffer.BlockCopy(BitConverter.GetBytes(_vigemSerial), 0, unplug, 4, 4);
+                        uint ret;
+                        try { DeviceIoControl(_vigemHandle, 0x002AA008u, unplug, 8u, null, 0u, out ret, IntPtr.Zero); } catch { }
+                    }
+                    try { CloseHandle(_vigemHandle); } catch { }
+                    _vigemHandle = IntPtr.Zero;
+                    _vigemSerial = 0;
+                }
+            }
+        }
 
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         private static extern IntPtr CreateEvent(IntPtr lpEventAttributes, bool bManualReset, bool bInitialState, string lpName);
@@ -2211,6 +2970,8 @@ namespace MrtcadeHost
         private static string _activeExtGameId = "";
         private static string _activeExtTitle = "";
         private static string _activeExtSystem = "";
+        private static string _activeExtExeDir = "";
+        private static string _activeExtSteamAppId = "";
         private static DateTime _activeExtStartUtc = DateTime.MinValue;
         private static string _lastFinishedGameId = "";
         private static int _lastFinishedSeconds = 0;
@@ -2290,7 +3051,9 @@ namespace MrtcadeHost
                         ? "Images (*.png;*.jpg;*.jpeg;*.webp)|*.png;*.jpg;*.jpeg;*.webp|All Files (*.*)|*.*"
                         : mode == "core"
                             ? "Emulator Cores (*.dll)|*.dll|All Files (*.*)|*.*"
-                            : "Executables (*.exe;*.bat;*.lnk)|*.exe;*.bat;*.lnk|All Files (*.*)|*.*";
+                            : mode == "game"
+                                ? "All Games (*.exe;*.lnk;*.bat;*.iso;*.chd;*.cso;*.rvz;*.wbfs;*.gcm;*.nsp;*.xci;*.wua;*.wux;*.xex;*.bin;*.cue;*.pkg;*.nes;*.sfc;*.smc;*.gba;*.md;*.swf)|*.exe;*.lnk;*.bat;*.iso;*.chd;*.cso;*.rvz;*.wbfs;*.gcm;*.nsp;*.xci;*.wua;*.wux;*.xex;*.bin;*.cue;*.pkg;*.nes;*.sfc;*.smc;*.gba;*.md;*.swf|All Files (*.*)|*.*"
+                                : "Executables (*.exe;*.bat;*.lnk)|*.exe;*.bat;*.lnk|All Files (*.*)|*.*";
                     string picked = ShowStaFileDialog(GetQueryParam(query, "title"), filter);
                     string resp = string.IsNullOrEmpty(picked)
                         ? "{\"ok\":false,\"cancelled\":true}"
@@ -2312,6 +3075,28 @@ namespace MrtcadeHost
                 {
                     string rootPath = ExtractJsonStringField(body, "rootFolder");
                     string json = BuildDetectedEmulatorsJson(rootPath);
+                    WriteResponse(stream, "200 OK", "application/json; charset=utf-8", Encoding.UTF8.GetBytes(json));
+                    return;
+                }
+
+                if (path == "/api/station/steam-playtime")
+                {
+                    string json = BuildSteamPlaytimeJson();
+                    WriteResponse(stream, "200 OK", "application/json; charset=utf-8", Encoding.UTF8.GetBytes(json));
+                    return;
+                }
+
+                if (path == "/api/station/steam-library")
+                {
+                    string json = BuildSteamOwnedLibraryJson();
+                    WriteResponse(stream, "200 OK", "application/json; charset=utf-8", Encoding.UTF8.GetBytes(json));
+                    return;
+                }
+
+                if (path == "/api/station/steam-downloads")
+                {
+                    string watchParam = GetQueryParam(query, "watch");
+                    string json = BuildSteamDownloadsJson(watchParam);
                     WriteResponse(stream, "200 OK", "application/json; charset=utf-8", Encoding.UTF8.GetBytes(json));
                     return;
                 }
@@ -2681,8 +3466,129 @@ namespace MrtcadeHost
             return "";
         }
 
+        private static readonly HashSet<string> BlacklistedFolders = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "_commonredist", "commonredist", "redist", "redistributables", "directx", "dxredist",
+            "vcredist", "dotnet", "physx", "openal", "drivers", "driver", "support", "installers",
+            "installer", "setup", "prerequisites", "prereq", "extras", "bonus", "soundtrack", "ost",
+            "artbook", "manuals", "modtools", "sdk", "tools", "crashreport", "crashhandler",
+            "easyanticheat", "battleye", "anticheat", "socialclub", "social club",
+            "rockstar games launcher", "windows", "programdata", "$recycle.bin",
+            "system volume information", "node_modules", ".git", "emulators", "pcsx2", "rpcs3",
+            "xenia", "dolphin", "retroarch", "cemu", "ppsspp", "duckstation", "yuzu", "ryujinx",
+            "citra", "images", "covers", "media", "videos", "boxart", "marquees"
+        };
+
+        private static readonly string[] BlacklistedExeTokens = new string[]
+        {
+            "unins", "uninstall", "setup", "install", "redist", "vcredist", "vc_redist", "dxsetup",
+            "dxweb", "dotnet", "ndp", "driver", "physx", "openal", "oalinst", "crash", "bugreport",
+            "report", "message", "helper", "handler", "subprocess", "cefprocess", "webhelper",
+            "updater", "update", "patch", "config", "settings", "language", "lang", "benchmark",
+            "editor", "modmanager", "dedicated", "anticheat", "eac_", "beservice", "beclient",
+            "socialclub", "prereq", "quicksfv", "sfv", "md5", "checksum", "verify", "regedit",
+            "7z", "winrar", "ffmpeg", "adb", "node", "python", "java"
+        };
+
+        private static bool IsBlacklistedExe(string stemLow)
+        {
+            if (stemLow == "server" || stemLow == "rar") return true;
+            for (int i = 0; i < BlacklistedExeTokens.Length; i++)
+            {
+                if (stemLow.Contains(BlacklistedExeTokens[i])) return true;
+            }
+            return false;
+        }
+
+        private static string CleanPcGameTitle(string folderName, string exeStem)
+        {
+            string s = (folderName ?? "").Trim();
+            s = System.Text.RegularExpressions.Regex.Replace(s, @"\s*[\[\(][^\]\)]*(fitgirl|dodi|portable|repack|build|x64|pc-?rip)[^\]\)]*[\]\)]", "", System.Text.RegularExpressions.RegexOptions.IgnoreCase).Trim();
+            s = s.Replace("_x64", "").Replace("PC-Rip", "").Trim();
+            string low = s.ToLowerInvariant();
+            string stemLow = (exeStem ?? "").ToLowerInvariant();
+            if (low == "rdr" || low == "rdr1" || (string.IsNullOrEmpty(low) && stemLow == "rdr")) return "Red Dead Redemption";
+            if (low == "rdr2" || (string.IsNullOrEmpty(low) && stemLow == "rdr2")) return "Red Dead Redemption 2";
+            if (low == "gtav" || low == "gta5" || low == "gta 5") return "Grand Theft Auto V";
+            if (low == "gtaiv" || low == "gta4" || low == "gta 4") return "Grand Theft Auto IV";
+            return string.IsNullOrEmpty(s) ? exeStem : s;
+        }
+
+        private static void GatherExeCandidates(string dir, int depth, List<Tuple<string, long, int>> outList)
+        {
+            if (depth > 4 || !Directory.Exists(dir)) return;
+            try
+            {
+                foreach (string f in Directory.GetFiles(dir, "*.exe"))
+                {
+                    string stemLow = Path.GetFileNameWithoutExtension(f).ToLowerInvariant();
+                    if (IsBlacklistedExe(stemLow)) continue;
+                    outList.Add(Tuple.Create(f, new FileInfo(f).Length, depth));
+                }
+                foreach (string sd in Directory.GetDirectories(dir))
+                {
+                    if (BlacklistedFolders.Contains(Path.GetFileName(sd))) continue;
+                    GatherExeCandidates(sd, depth + 1, outList);
+                }
+            }
+            catch { }
+        }
+
+        private static void CollectPcGamesStrict(string rootDir, List<string> outJsonItems)
+        {
+            if (string.IsNullOrEmpty(rootDir) || !Directory.Exists(rootDir)) return;
+            try
+            {
+                foreach (string f in Directory.GetFiles(rootDir))
+                {
+                    if (outJsonItems.Count >= 1200) return;
+                    string ext = Path.GetExtension(f).ToLowerInvariant();
+                    if (ext != ".lnk" && ext != ".url") continue;
+                    string stem = Path.GetFileNameWithoutExtension(f);
+                    if (IsBlacklistedExe(stem.ToLowerInvariant())) continue;
+                    string gid = "st_" + ComputeBytesSha256(Encoding.UTF8.GetBytes("pc|" + f.ToLowerInvariant())).Substring(0, 14);
+                    outJsonItems.Add(BuildStationGameJson(gid, CleanPcGameTitle(stem, stem), "pc", f, new FileInfo(f).Length, FindLocalCoverForRom(f), ""));
+                }
+                foreach (string sd in Directory.GetDirectories(rootDir))
+                {
+                    if (outJsonItems.Count >= 1200) return;
+                    string folderName = Path.GetFileName(sd);
+                    if (BlacklistedFolders.Contains(folderName)) continue;
+                    var cands = new List<Tuple<string, long, int>>();
+                    GatherExeCandidates(sd, 0, cands);
+                    if (cands.Count == 0) continue;
+                    bool hasLarge = false;
+                    foreach (var c in cands) if (c.Item2 >= 1500000) { hasLarge = true; break; }
+                    string fAlnum = System.Text.RegularExpressions.Regex.Replace(folderName.ToLowerInvariant(), @"[^a-z0-9]", "");
+                    long bestScore = long.MinValue;
+                    Tuple<string, long, int> best = null;
+                    foreach (var c in cands)
+                    {
+                        string sl = Path.GetFileNameWithoutExtension(c.Item1).ToLowerInvariant();
+                        bool isStub = sl.StartsWith("play") || sl.Contains("launcher") || c.Item2 < 1500000;
+                        if (hasLarge && isStub) continue;
+                        string sAlnum = System.Text.RegularExpressions.Regex.Replace(sl, @"[^a-z0-9]", "");
+                        long score = Math.Min(c.Item2, 80000000L) / 100000L - (c.Item3 * 30L) + (isStub ? 0 : 200);
+                        if (sl.Contains("win64-shipping") || sl.Contains("shipping")) score += 180;
+                        if (fAlnum.Length > 0 && sAlnum.Length > 0 && (fAlnum.Contains(sAlnum) || sAlnum.Contains(fAlnum))) score += 120;
+                        if (score > bestScore) { bestScore = score; best = c; }
+                    }
+                    if (best == null || best.Item2 < 500000) continue;
+                    string title = CleanPcGameTitle(folderName, Path.GetFileNameWithoutExtension(best.Item1));
+                    string gid = "st_" + ComputeBytesSha256(Encoding.UTF8.GetBytes("pc|" + best.Item1.ToLowerInvariant())).Substring(0, 14);
+                    outJsonItems.Add(BuildStationGameJson(gid, title, "pc", best.Item1, best.Item2, FindLocalCoverForRom(best.Item1), ""));
+                }
+            }
+            catch { }
+        }
+
         private static void CollectFolderGames(string system, string rootDir, HashSet<string> exts, int depth, List<string> outJsonItems)
         {
+            if (system == "pc" && depth == 0)
+            {
+                CollectPcGamesStrict(rootDir, outJsonItems);
+                return;
+            }
             if (depth > 3 || string.IsNullOrEmpty(rootDir) || !Directory.Exists(rootDir)) return;
             try
             {
@@ -2721,6 +3627,31 @@ namespace MrtcadeHost
                         continue;
                     }
 
+                    // Xenia extracted Xbox 360 default.xex support (use parent game folder name)
+                    if (system == "x360" && string.Equals(name, "default.xex", StringComparison.OrdinalIgnoreCase))
+                    {
+                        string title = "Xbox 360 Game";
+                        try
+                        {
+                            DirectoryInfo cur = new DirectoryInfo(Path.GetDirectoryName(f));
+                            while (cur != null)
+                            {
+                                string dn = cur.Name.ToLowerInvariant();
+                                if (dn != "game" && dn != "content" && dn != "disc1" && dn != "disc 1" && dn != "dvd1" && dn != "xbox360" && dn != "x360")
+                                {
+                                    title = cur.Name;
+                                    break;
+                                }
+                                cur = cur.Parent;
+                            }
+                        }
+                        catch { }
+                        FileInfo fi = new FileInfo(f);
+                        string id = "st_" + ComputeBytesSha256(Encoding.UTF8.GetBytes(system + "|" + f.ToLowerInvariant())).Substring(0, 14);
+                        outJsonItems.Add(BuildStationGameJson(id, title, system, f, fi.Length, FindLocalCoverForRom(f), ""));
+                        continue;
+                    }
+
                     if (!exts.Contains(ext)) continue;
                     // Skip raw .bin track files when sibling .cue/.m3u exists
                     if (ext == ".bin" && cueOrM3uBases.Count > 0) continue;
@@ -2738,7 +3669,7 @@ namespace MrtcadeHost
                     for (int i = 0; i < subDirs.Length; i++)
                     {
                         string dn = Path.GetFileName(subDirs[i]).ToLowerInvariant();
-                        if (dn == "images" || dn == "covers" || dn == "media" || dn == "videos" || dn == "boxart" || dn == "marquees") continue;
+                        if (BlacklistedFolders.Contains(dn)) continue;
                         CollectFolderGames(system, subDirs[i], exts, depth + 1, outJsonItems);
                     }
                 }
@@ -2746,10 +3677,488 @@ namespace MrtcadeHost
             catch { }
         }
 
+        private static string FindActiveSteamLocalConfig(string steamRoot)
+        {
+            if (string.IsNullOrEmpty(steamRoot)) return "";
+            string userdata = Path.Combine(steamRoot, "userdata");
+            if (!Directory.Exists(userdata)) return "";
+            try
+            {
+                string loginVdf = Path.Combine(steamRoot, @"config\loginusers.vdf");
+                if (File.Exists(loginVdf))
+                {
+                    string[] lines = File.ReadAllLines(loginVdf, Encoding.UTF8);
+                    ulong bestId = 0;
+                    int bestRec = -1;
+                    ulong bestTs = 0;
+                    ulong curId = 0;
+                    int curRec = 0;
+                    ulong curTs = 0;
+                    int depth = 0;
+                    for (int i = 0; i < lines.Length; i++)
+                    {
+                        string ln = lines[i].Trim();
+                        if (ln == "{") { depth++; continue; }
+                        if (ln == "}")
+                        {
+                            if (depth == 2 && curId > 0)
+                            {
+                                if (curRec > bestRec || (curRec == bestRec && curTs > bestTs))
+                                {
+                                    bestRec = curRec;
+                                    bestTs = curTs;
+                                    bestId = curId;
+                                }
+                                curId = 0; curRec = 0; curTs = 0;
+                            }
+                            if (depth > 0) depth--;
+                            continue;
+                        }
+                        string[] parts = ln.Split('"');
+                        if (depth == 1 && parts.Length >= 2 && parts[1].Length >= 15)
+                        {
+                            ulong sid;
+                            if (ulong.TryParse(parts[1], out sid)) { curId = sid; curRec = 0; curTs = 0; }
+                        }
+                        else if (depth == 2 && parts.Length >= 4)
+                        {
+                            string k = parts[1].ToLowerInvariant();
+                            string v = parts[3];
+                            if ((k == "mostrecent" || k == "autologin") && v == "1") curRec = 1;
+                            else if (k == "timestamp") ulong.TryParse(v, out curTs);
+                        }
+                    }
+                    if (bestId > 76561197960265728UL)
+                    {
+                        ulong acc32 = bestId - 76561197960265728UL;
+                        string cand = Path.Combine(userdata, acc32.ToString() + @"\config\localconfig.vdf");
+                        if (File.Exists(cand)) return cand;
+                    }
+                }
+            }
+            catch { }
+            try
+            {
+                string bestPath = "";
+                DateTime bestTime = DateTime.MinValue;
+                string[] dirs = Directory.GetDirectories(userdata);
+                for (int i = 0; i < dirs.Length; i++)
+                {
+                    string cand = Path.Combine(dirs[i], @"config\localconfig.vdf");
+                    if (File.Exists(cand))
+                    {
+                        DateTime wt = File.GetLastWriteTimeUtc(cand);
+                        if (wt >= bestTime) { bestTime = wt; bestPath = cand; }
+                    }
+                }
+                return bestPath;
+            }
+            catch { return ""; }
+        }
+
+        private static Dictionary<string, long[]> ReadSteamPlaytimeMap(string steamRoot)
+        {
+            Dictionary<string, long[]> map = new Dictionary<string, long[]>(StringComparer.Ordinal);
+            string lc = FindActiveSteamLocalConfig(steamRoot);
+            if (string.IsNullOrEmpty(lc)) return map;
+            try
+            {
+                string[] lines = File.ReadAllLines(lc, Encoding.UTF8);
+                List<string> stack = new List<string>();
+                string pendingKey = null;
+                for (int i = 0; i < lines.Length; i++)
+                {
+                    string ln = lines[i].Trim();
+                    if (ln == "{") { stack.Add(pendingKey ?? ""); pendingKey = null; continue; }
+                    if (ln == "}") { if (stack.Count > 0) stack.RemoveAt(stack.Count - 1); pendingKey = null; continue; }
+                    string[] parts = ln.Split('"');
+                    if (parts.Length == 3)
+                    {
+                        pendingKey = parts[1];
+                    }
+                    else if (parts.Length >= 4)
+                    {
+                        pendingKey = null;
+                        if (stack.Count >= 2 && string.Equals(stack[stack.Count - 2], "apps", StringComparison.OrdinalIgnoreCase))
+                        {
+                            string appId = stack[stack.Count - 1];
+                            long numId;
+                            if (!string.IsNullOrEmpty(appId) && long.TryParse(appId, out numId))
+                            {
+                                string k = parts[1];
+                                if (string.Equals(k, "Playtime", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    long mins;
+                                    if (long.TryParse(parts[3], out mins) && mins > 0)
+                                    {
+                                        long[] pair;
+                                        if (!map.TryGetValue(appId, out pair)) { pair = new long[2]; map[appId] = pair; }
+                                        pair[0] = mins * 60L;
+                                    }
+                                }
+                                else if (string.Equals(k, "LastPlayed", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    long ts;
+                                    if (long.TryParse(parts[3], out ts) && ts > 0)
+                                    {
+                                        long[] pair;
+                                        if (!map.TryGetValue(appId, out pair)) { pair = new long[2]; map[appId] = pair; }
+                                        pair[1] = ts * 1000L;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            catch { }
+            return map;
+        }
+
+        private static int WalkV42VdfCommon(byte[] buf, int pos, int end, int depth, bool inCommon, List<string> strings, ref string outName, ref string outType)
+        {
+            while (pos < end)
+            {
+                byte typ = buf[pos++];
+                if (typ == 0x08) return pos;
+                if (pos + 4 > end) return end;
+                int kIdx = (int)BitConverter.ToUInt32(buf, pos);
+                pos += 4;
+                string key = (kIdx >= 0 && kIdx < strings.Count) ? strings[kIdx] : "";
+                if (typ == 0x00)
+                {
+                    bool nextCommon = inCommon || (depth == 1 && string.Equals(key, "common", StringComparison.OrdinalIgnoreCase));
+                    pos = WalkV42VdfCommon(buf, pos, end, depth + 1, nextCommon, strings, ref outName, ref outType);
+                }
+                else if (typ == 0x01)
+                {
+                    int z = Array.IndexOf<byte>(buf, 0, pos, end - pos);
+                    if (z < 0) return end;
+                    if (inCommon && depth == 2)
+                    {
+                        string val = Encoding.UTF8.GetString(buf, pos, z - pos).Trim();
+                        if (outName.Length == 0 && string.Equals(key, "name", StringComparison.OrdinalIgnoreCase)) outName = val;
+                        else if (outType.Length == 0 && string.Equals(key, "type", StringComparison.OrdinalIgnoreCase)) outType = val;
+                    }
+                    pos = z + 1;
+                }
+                else if (typ == 0x02 || typ == 0x03 || typ == 0x04 || typ == 0x05) pos = Math.Min(end, pos + 4);
+                else if (typ == 0x06 || typ == 0x07 || typ == 0x0a) pos = Math.Min(end, pos + 8);
+                else return end;
+            }
+            return pos;
+        }
+
+        private static void ScanAppInfoBytesForGames(byte[] buf, Dictionary<uint, string> games)
+        {
+            if (buf == null || buf.Length < 44) return;
+            uint magic = BitConverter.ToUInt32(buf, 0);
+            if (magic == 0x0756442aU)
+            {
+                int appCount = (int)BitConverter.ToUInt32(buf, 16);
+                int dirSize = (int)BitConverter.ToUInt32(buf, 20);
+                int strCount = (int)BitConverter.ToUInt32(buf, 24);
+                int strSize = (int)BitConverter.ToUInt32(buf, 28);
+                int strStart = 44 + dirSize;
+                int dataStart = strStart + strSize;
+                if (appCount <= 0 || dataStart > buf.Length || dirSize < appCount * 12) return;
+                int stride = dirSize / appCount;
+
+                List<string> strings = new List<string>(Math.Min(strCount, 65536));
+                int sp = strStart;
+                int strEnd = strStart + strSize;
+                for (int i = 0; i < strCount && sp < strEnd; i++)
+                {
+                    int z = Array.IndexOf<byte>(buf, 0, sp, strEnd - sp);
+                    if (z < 0) break;
+                    strings.Add(Encoding.UTF8.GetString(buf, sp, z - sp));
+                    sp = z + 1;
+                }
+
+                for (int i = 0; i < appCount; i++)
+                {
+                    int eo = 44 + i * stride;
+                    if (eo + 12 > strStart) break;
+                    uint appId = BitConverter.ToUInt32(buf, eo);
+                    int vdfOff = (int)BitConverter.ToUInt32(buf, eo + 4);
+                    int vdfLen = (int)BitConverter.ToUInt32(buf, eo + 8);
+                    if (appId == 0 || vdfLen <= 20) continue;
+                    int start = dataStart + vdfOff + 20;
+                    int end = Math.Min(buf.Length, dataStart + vdfOff + vdfLen);
+                    if (start >= end) continue;
+                    string name = "";
+                    string appType = "";
+                    WalkV42VdfCommon(buf, start, end, 0, false, strings, ref name, ref appType);
+                    if (name.Length > 0 && string.Equals(appType, "game", StringComparison.OrdinalIgnoreCase) && !games.ContainsKey(appId))
+                    {
+                        games[appId] = name;
+                    }
+                }
+                return;
+            }
+            if (magic == 0x07564429U && buf.Length >= 16)
+            {
+                long stOffL = BitConverter.ToInt64(buf, 8);
+                if (stOffL > 16 && stOffL + 4 < buf.Length)
+                {
+                    int stOff = (int)stOffL;
+                    int strCount = (int)BitConverter.ToUInt32(buf, stOff);
+                    List<string> strings = new List<string>(Math.Min(strCount, 65536));
+                    int sp = stOff + 4;
+                    for (int i = 0; i < strCount && sp < buf.Length; i++)
+                    {
+                        int z = Array.IndexOf<byte>(buf, 0, sp, buf.Length - sp);
+                        if (z < 0) break;
+                        strings.Add(Encoding.UTF8.GetString(buf, sp, z - sp));
+                        sp = z + 1;
+                    }
+                    int off = 16;
+                    while (off + 68 < stOff)
+                    {
+                        uint appId = BitConverter.ToUInt32(buf, off);
+                        if (appId == 0) break;
+                        int size = (int)BitConverter.ToUInt32(buf, off + 4);
+                        int recEnd = Math.Min(stOff, off + 8 + size);
+                        if (off + 68 < recEnd)
+                        {
+                            string name = "";
+                            string appType = "";
+                            WalkV42VdfCommon(buf, off + 68, recEnd, 0, false, strings, ref name, ref appType);
+                            if (name.Length > 0 && string.Equals(appType, "game", StringComparison.OrdinalIgnoreCase) && !games.ContainsKey(appId))
+                            {
+                                games[appId] = name;
+                            }
+                        }
+                        off = recEnd;
+                    }
+                }
+            }
+        }
+
+        private static string DescribeSteamStateFlags(int flags)
+        {
+            if (flags == 4) return "installed";
+            if ((flags & 512) != 0) return "paused";
+            if ((flags & 1024) != 0) return "downloading";
+            if ((flags & 2048) != 0) return "staging";
+            if ((flags & 65536) != 0) return "preallocating";
+            if ((flags & 131072) != 0) return "validating";
+            if ((flags & 256) != 0) return "committing";
+            if ((flags & 2) != 0) return "queued";
+            return "updating";
+        }
+
+        private static string BuildSteamDownloadsJson(string watchCsv)
+        {
+            string steamRoot = FindSteamInstallPath();
+            if (string.IsNullOrEmpty(steamRoot)) return "{\"ok\":true,\"items\":[]}";
+            HashSet<string> watchSet = new HashSet<string>(StringComparer.Ordinal);
+            if (!string.IsNullOrEmpty(watchCsv))
+            {
+                string[] parts = watchCsv.Split(',');
+                for (int i = 0; i < parts.Length; i++)
+                {
+                    string w = parts[i].Trim();
+                    if (w.Length > 0) watchSet.Add(w);
+                }
+            }
+            List<string> libs = new List<string>();
+            libs.Add(steamRoot);
+            try
+            {
+                string vdf = Path.Combine(steamRoot, @"steamapps\libraryfolders.vdf");
+                if (File.Exists(vdf))
+                {
+                    MatchCollection mc = Regex.Matches(File.ReadAllText(vdf, Encoding.UTF8), "\"path\"\\s+\"([^\"]+)\"");
+                    foreach (Match m in mc)
+                    {
+                        string lp = m.Groups[1].Value.Replace("\\\\", "\\");
+                        if (Directory.Exists(lp) && !libs.Contains(lp)) libs.Add(lp);
+                    }
+                }
+            }
+            catch { }
+
+            StringBuilder sb = new StringBuilder();
+            sb.Append("{\"ok\":true,\"items\":[");
+            bool first = true;
+            for (int i = 0; i < libs.Count; i++)
+            {
+                string appsDir = Path.Combine(libs[i], "steamapps");
+                if (!Directory.Exists(appsDir)) continue;
+                try
+                {
+                    string[] acfs = Directory.GetFiles(appsDir, "appmanifest_*.acf");
+                    for (int j = 0; j < acfs.Length; j++)
+                    {
+                        string txt = File.ReadAllText(acfs[j], Encoding.UTF8);
+                        Match mId = Regex.Match(txt, "\"appid\"\\s+\"(\\d+)\"");
+                        Match mName = Regex.Match(txt, "\"name\"\\s+\"([^\"]+)\"");
+                        if (!mId.Success || !mName.Success) continue;
+                        string aid = mId.Groups[1].Value;
+                        string name = mName.Groups[1].Value;
+                        int stateFlags = 4;
+                        Match mSf = Regex.Match(txt, "\"StateFlags\"\\s+\"(\\d+)\"");
+                        if (mSf.Success) int.TryParse(mSf.Groups[1].Value, out stateFlags);
+                        bool isActive = (stateFlags != 4);
+                        if (!isActive && !watchSet.Contains(aid)) continue;
+                        long bToDl = 0, bDl = 0, bToSt = 0, bSt = 0, sz = 0;
+                        Match m1 = Regex.Match(txt, "\"BytesToDownload\"\\s+\"(\\d+)\""); if (m1.Success) long.TryParse(m1.Groups[1].Value, out bToDl);
+                        Match m2 = Regex.Match(txt, "\"BytesDownloaded\"\\s+\"(\\d+)\""); if (m2.Success) long.TryParse(m2.Groups[1].Value, out bDl);
+                        Match m3 = Regex.Match(txt, "\"BytesToStage\"\\s+\"(\\d+)\""); if (m3.Success) long.TryParse(m3.Groups[1].Value, out bToSt);
+                        Match m4 = Regex.Match(txt, "\"BytesStaged\"\\s+\"(\\d+)\""); if (m4.Success) long.TryParse(m4.Groups[1].Value, out bSt);
+                        Match m5 = Regex.Match(txt, "\"SizeOnDisk\"\\s+\"(\\d+)\""); if (m5.Success) long.TryParse(m5.Groups[1].Value, out sz);
+                        if (!first) sb.Append(',');
+                        first = false;
+                        sb.Append("{\"appId\":\"").Append(JsonEsc(aid))
+                          .Append("\",\"title\":\"").Append(JsonEsc(name))
+                          .Append("\",\"stateFlags\":").Append(stateFlags)
+                          .Append(",\"state\":\"").Append(DescribeSteamStateFlags(stateFlags))
+                          .Append("\",\"installed\":").Append(stateFlags == 4 ? "true" : "false")
+                          .Append(",\"bytesDownloaded\":").Append(bDl)
+                          .Append(",\"bytesToDownload\":").Append(bToDl)
+                          .Append(",\"bytesStaged\":").Append(bSt)
+                          .Append(",\"bytesToStage\":").Append(bToSt)
+                          .Append(",\"sizeOnDisk\":").Append(sz).Append('}');
+                    }
+                }
+                catch { }
+            }
+            sb.Append("]}");
+            return sb.ToString();
+        }
+
+        private static string BuildSteamOwnedLibraryJson()
+        {
+            string steamRoot = FindSteamInstallPath();
+            if (string.IsNullOrEmpty(steamRoot)) return "{\"ok\":true,\"games\":[]}";
+            Dictionary<string, long[]> playtimeMap = ReadSteamPlaytimeMap(steamRoot);
+            Dictionary<uint, string> installedTitle = new Dictionary<uint, string>();
+            Dictionary<uint, long> installedSize = new Dictionary<uint, long>();
+
+            List<string> libs = new List<string>();
+            libs.Add(steamRoot);
+            try
+            {
+                string vdf = Path.Combine(steamRoot, @"steamapps\libraryfolders.vdf");
+                if (File.Exists(vdf))
+                {
+                    MatchCollection mc = Regex.Matches(File.ReadAllText(vdf, Encoding.UTF8), "\"path\"\\s+\"([^\"]+)\"");
+                    foreach (Match m in mc)
+                    {
+                        string lp = m.Groups[1].Value.Replace("\\\\", "\\");
+                        if (Directory.Exists(lp) && !libs.Contains(lp)) libs.Add(lp);
+                    }
+                }
+            }
+            catch { }
+
+            for (int i = 0; i < libs.Count; i++)
+            {
+                string appsDir = Path.Combine(libs[i], "steamapps");
+                if (!Directory.Exists(appsDir)) continue;
+                try
+                {
+                    string[] acfs = Directory.GetFiles(appsDir, "appmanifest_*.acf");
+                    for (int j = 0; j < acfs.Length; j++)
+                    {
+                        string acfTxt = File.ReadAllText(acfs[j], Encoding.UTF8);
+                        Match mId = Regex.Match(acfTxt, "\"appid\"\\s+\"(\\d+)\"");
+                        Match mName = Regex.Match(acfTxt, "\"name\"\\s+\"([^\"]+)\"");
+                        Match mSize = Regex.Match(acfTxt, "\"SizeOnDisk\"\\s+\"(\\d+)\"");
+                        if (!mId.Success || !mName.Success) continue;
+                        uint aid;
+                        if (!uint.TryParse(mId.Groups[1].Value, out aid)) continue;
+                        long sz = 0;
+                        if (mSize.Success) long.TryParse(mSize.Groups[1].Value, out sz);
+                        installedTitle[aid] = mName.Groups[1].Value;
+                        installedSize[aid] = sz;
+                    }
+                }
+                catch { }
+            }
+
+            Dictionary<uint, string> games = new Dictionary<uint, string>();
+            try
+            {
+                string shardsDir = Path.Combine(steamRoot, @"appcache\appinfo");
+                if (Directory.Exists(shardsDir))
+                {
+                    string[] files = Directory.GetFiles(shardsDir, "*.vdf");
+                    for (int i = 0; i < files.Length; i++)
+                    {
+                        try { ScanAppInfoBytesForGames(File.ReadAllBytes(files[i]), games); } catch { }
+                    }
+                }
+                else
+                {
+                    string single = Path.Combine(steamRoot, @"appcache\appinfo.vdf");
+                    if (File.Exists(single)) ScanAppInfoBytesForGames(File.ReadAllBytes(single), games);
+                }
+            }
+            catch { }
+
+            foreach (KeyValuePair<uint, string> kv in installedTitle)
+            {
+                if (!games.ContainsKey(kv.Key)) games[kv.Key] = kv.Value;
+            }
+
+            List<KeyValuePair<uint, string>> sorted = new List<KeyValuePair<uint, string>>();
+            foreach (KeyValuePair<uint, string> kv in games)
+            {
+                string t = kv.Value ?? "";
+                if (kv.Key == 228980U || t.IndexOf("Proton ", StringComparison.OrdinalIgnoreCase) >= 0 || t.IndexOf("Steam Linux Runtime", StringComparison.OrdinalIgnoreCase) >= 0 || t.IndexOf("Steamworks Common", StringComparison.OrdinalIgnoreCase) >= 0) continue;
+                sorted.Add(kv);
+            }
+            sorted.Sort((a, b) => string.Compare(a.Value, b.Value, StringComparison.OrdinalIgnoreCase));
+
+            StringBuilder sb = new StringBuilder();
+            sb.Append("{\"ok\":true,\"games\":[");
+            for (int i = 0; i < sorted.Count; i++)
+            {
+                if (i > 0) sb.Append(',');
+                uint aid = sorted[i].Key;
+                string aidStr = aid.ToString();
+                long[] pt;
+                long ptSec = 0, lastMs = 0;
+                if (playtimeMap.TryGetValue(aidStr, out pt)) { ptSec = pt[0]; lastMs = pt[1]; }
+                bool inst = installedTitle.ContainsKey(aid);
+                long sz = inst && installedSize.ContainsKey(aid) ? installedSize[aid] : 0;
+                sb.Append("{\"appId\":\"").Append(aidStr)
+                  .Append("\",\"title\":\"").Append(JsonEsc(sorted[i].Value))
+                  .Append("\",\"installed\":").Append(inst ? "true" : "false")
+                  .Append(",\"playtimeSec\":").Append(ptSec)
+                  .Append(",\"lastPlayedAt\":").Append(lastMs)
+                  .Append(",\"size\":").Append(sz).Append('}');
+            }
+            sb.Append("]}");
+            return sb.ToString();
+        }
+
+        private static string BuildSteamPlaytimeJson()
+        {
+            string steamRoot = FindSteamInstallPath();
+            Dictionary<string, long[]> map = ReadSteamPlaytimeMap(steamRoot);
+            StringBuilder sb = new StringBuilder();
+            sb.Append("{\"ok\":true,\"playtime\":{");
+            bool first = true;
+            foreach (KeyValuePair<string, long[]> kv in map)
+            {
+                if (kv.Value[0] <= 0 && kv.Value[1] <= 0) continue;
+                if (!first) sb.Append(',');
+                first = false;
+                sb.Append('"').Append(JsonEsc(kv.Key)).Append("\":{\"sec\":")
+                  .Append(kv.Value[0]).Append(",\"lastPlayedMs\":").Append(kv.Value[1]).Append('}');
+            }
+            sb.Append("}}");
+            return sb.ToString();
+        }
+
         private static void CollectSteamGames(List<string> outJsonItems)
         {
             string steamRoot = FindSteamInstallPath();
             if (string.IsNullOrEmpty(steamRoot)) return;
+            Dictionary<string, long[]> playtimeMap = ReadSteamPlaytimeMap(steamRoot);
             List<string> libs = new List<string>();
             libs.Add(steamRoot);
             try
@@ -2797,25 +4206,30 @@ namespace MrtcadeHost
                             string alt = Path.Combine(steamRoot, @"appcache\librarycache\" + appId + @"\library_600x900.jpg");
                             cover = File.Exists(alt) ? alt : "";
                         }
-                        outJsonItems.Add(BuildStationGameJson("steam_" + appId, gName, "pc", "steam://rungameid/" + appId, sz, cover, appId));
+                        long[] ptPair;
+                        long stPtSec = 0, stLastMs = 0;
+                        if (playtimeMap.TryGetValue(appId, out ptPair)) { stPtSec = ptPair[0]; stLastMs = ptPair[1]; }
+                        outJsonItems.Add(BuildStationGameJson("steam_" + appId, gName, "pc", "steam://rungameid/" + appId, sz, cover, appId, stPtSec, stLastMs));
                     }
                 }
                 catch { }
             }
         }
 
-        private static string BuildStationGameJson(string id, string title, string system, string filePath, long size, string coverPath, string steamAppId)
+        private static string BuildStationGameJson(string id, string title, string system, string filePath, long size, string coverPath, string steamAppId, long steamPlaytimeSec = 0, long steamLastPlayedAt = 0)
         {
             return string.Format(
                 System.Globalization.CultureInfo.InvariantCulture,
-                "{{\"id\":\"{0}\",\"title\":\"{1}\",\"system\":\"{2}\",\"path\":\"{3}\",\"size\":{4},\"coverPath\":\"{5}\",\"steamAppId\":\"{6}\"}}",
+                "{{\"id\":\"{0}\",\"title\":\"{1}\",\"system\":\"{2}\",\"path\":\"{3}\",\"size\":{4},\"coverPath\":\"{5}\",\"steamAppId\":\"{6}\",\"steamPlaytimeSec\":{7},\"steamLastPlayedAt\":{8}}}",
                 JsonEsc(id),
                 JsonEsc(title),
                 JsonEsc(system),
                 JsonEsc(filePath),
                 size,
                 JsonEsc(coverPath),
-                JsonEsc(steamAppId)
+                JsonEsc(steamAppId),
+                steamPlaytimeSec,
+                steamLastPlayedAt
             );
         }
 
@@ -2874,8 +4288,26 @@ namespace MrtcadeHost
                 Process proc = null;
                 if (!string.IsNullOrEmpty(steamAppId) || rom.StartsWith("steam://", StringComparison.OrdinalIgnoreCase))
                 {
-                    string uri = !string.IsNullOrEmpty(steamAppId) ? "steam://rungameid/" + steamAppId : rom;
-                    Process.Start(new ProcessStartInfo(uri) { UseShellExecute = true });
+                    string uri = rom.StartsWith("steam://", StringComparison.OrdinalIgnoreCase) ? rom : "steam://rungameid/" + steamAppId;
+                    lock (_stationLock)
+                    {
+                        _activeExtGameId = gameId;
+                        _activeExtTitle = title;
+                        _activeExtSystem = system;
+                        _activeExtExeDir = "";
+                        _activeExtSteamAppId = steamAppId;
+                        _activeExtStartUtc = DateTime.UtcNow;
+                    }
+                    string steamRoot = FindSteamInstallPath();
+                    string steamExe = string.IsNullOrEmpty(steamRoot) ? "" : Path.Combine(steamRoot, "steam.exe");
+                    if (!string.IsNullOrEmpty(steamExe) && File.Exists(steamExe))
+                    {
+                        Process.Start(new ProcessStartInfo(steamExe, uri) { UseShellExecute = false, CreateNoWindow = true });
+                    }
+                    else
+                    {
+                        Process.Start(new ProcessStartInfo(uri) { UseShellExecute = true });
+                    }
                     return "{\"ok\":true,\"detached\":true}";
                 }
                 else if (string.IsNullOrEmpty(exe) && !string.IsNullOrEmpty(rom) && File.Exists(rom))
@@ -2915,6 +4347,8 @@ namespace MrtcadeHost
                         _activeExtGameId = gameId;
                         _activeExtTitle = title;
                         _activeExtSystem = system;
+                        _activeExtExeDir = !string.IsNullOrEmpty(rom) && File.Exists(rom) ? (Path.GetDirectoryName(rom) ?? "") : (!string.IsNullOrEmpty(exe) ? (Path.GetDirectoryName(exe) ?? "") : "");
+                        _activeExtSteamAppId = steamAppId;
                         _activeExtStartUtc = DateTime.UtcNow;
                     }
                     if (!string.IsNullOrEmpty(title))
@@ -2982,21 +4416,141 @@ namespace MrtcadeHost
             }
         }
 
+        private static bool KillProcessesInDirectory(string dirPath)
+        {
+            if (string.IsNullOrEmpty(dirPath) || dirPath.Length < 4) return false;
+            string norm = dirPath.TrimEnd('\\', '/') + "\\";
+            bool killedAny = false;
+            try
+            {
+                Process[] all = Process.GetProcesses();
+                for (int i = 0; i < all.Length; i++)
+                {
+                    try
+                    {
+                        Process p = all[i];
+                        if (p.Id == Process.GetCurrentProcess().Id) continue;
+                        string pPath = p.MainModule != null ? p.MainModule.FileName : "";
+                        if (!string.IsNullOrEmpty(pPath) && pPath.StartsWith(norm, StringComparison.OrdinalIgnoreCase))
+                        {
+                            try { Process.Start(new ProcessStartInfo("taskkill", "/T /F /PID " + p.Id) { CreateNoWindow = true, UseShellExecute = false }); } catch { }
+                            try { p.Kill(); } catch { }
+                            killedAny = true;
+                        }
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+            return killedAny;
+        }
+
+        private static string FindSteamGameInstallDir(string appId)
+        {
+            if (string.IsNullOrEmpty(appId)) return "";
+            try
+            {
+                string steamRoot = FindSteamInstallPath();
+                if (string.IsNullOrEmpty(steamRoot)) return "";
+                List<string> libs = new List<string>();
+                libs.Add(steamRoot);
+                string vdf = Path.Combine(steamRoot, "steamapps", "libraryfolders.vdf");
+                if (File.Exists(vdf))
+                {
+                    string txt = File.ReadAllText(vdf, Encoding.UTF8);
+                    MatchCollection ms = Regex.Matches(txt, "\"path\"\\s+\"([^\"]+)\"");
+                    foreach (Match m in ms)
+                    {
+                        string lp = m.Groups[1].Value.Replace("\\\\", "\\").Trim();
+                        if (!string.IsNullOrEmpty(lp) && Directory.Exists(lp)) libs.Add(lp);
+                    }
+                }
+                for (int i = 0; i < libs.Count; i++)
+                {
+                    string acf = Path.Combine(libs[i], "steamapps", "appmanifest_" + appId + ".acf");
+                    if (!File.Exists(acf)) continue;
+                    string t = File.ReadAllText(acf, Encoding.UTF8);
+                    Match md = Regex.Match(t, "\"installdir\"\\s+\"([^\"]+)\"");
+                    if (md.Success)
+                    {
+                        string full = Path.Combine(libs[i], "steamapps", "common", md.Groups[1].Value.Trim());
+                        if (Directory.Exists(full)) return full;
+                    }
+                }
+            }
+            catch { }
+            return "";
+        }
+
         private static bool KillActiveExternalProcess()
         {
+            Process proc = null;
+            string exeDir = "";
+            string steamId = "";
             lock (_stationLock)
+            {
+                proc = _activeExtProc;
+                exeDir = _activeExtExeDir;
+                steamId = _activeExtSteamAppId;
+                _activeExtProc = null;
+            }
+            bool killed = false;
+            try
+            {
+                if (proc != null && !proc.HasExited)
+                {
+                    try { Process.Start(new ProcessStartInfo("taskkill", "/T /F /PID " + proc.Id) { CreateNoWindow = true, UseShellExecute = false }); } catch { }
+                    try { proc.Kill(); } catch { }
+                    killed = true;
+                }
+            }
+            catch { }
+            if (!string.IsNullOrEmpty(steamId))
+            {
+                string sDir = FindSteamGameInstallDir(steamId);
+                if (KillProcessesInDirectory(sDir)) killed = true;
+            }
+            if (!string.IsNullOrEmpty(exeDir))
+            {
+                if (KillProcessesInDirectory(exeDir)) killed = true;
+            }
+            // Safe fallback: close active non-system foreground window (e.g., manually opened game)
+            if (!killed)
             {
                 try
                 {
-                    if (_activeExtProc != null && !_activeExtProc.HasExited)
+                    IntPtr fg = GetForegroundWindow();
+                    if (fg != IntPtr.Zero)
                     {
-                        _activeExtProc.Kill();
-                        return true;
+                        uint pid = 0;
+                        GetWindowThreadProcessId(fg, out pid);
+                        if (pid != 0 && pid != (uint)Process.GetCurrentProcess().Id)
+                        {
+                            Process fp = Process.GetProcessById((int)pid);
+                            string pname = (fp.ProcessName ?? "").ToLowerInvariant();
+                            if (pname != "explorer" && pname != "msedge" && pname != "chrome" && pname != "firefox" &&
+                                pname != "svchost" && pname != "dwm" && pname != "searchhost" && !pname.StartsWith("mrtcade"))
+                            {
+                                PostMessage(fg, 0x0010u, IntPtr.Zero, IntPtr.Zero); // WM_CLOSE
+                                Thread.Sleep(250);
+                                if (!fp.HasExited)
+                                {
+                                    try { Process.Start(new ProcessStartInfo("taskkill", "/T /F /PID " + fp.Id) { CreateNoWindow = true, UseShellExecute = false }); } catch { }
+                                }
+                                killed = true;
+                            }
+                        }
                     }
                 }
                 catch { }
-                return false;
             }
+            try
+            {
+                IntPtr hwnd = FindMrtcadeAppWindow();
+                if (hwnd != IntPtr.Zero) FocusWindowReliably(hwnd);
+            }
+            catch { }
+            return killed;
         }
 
         private static void ServeLocalStationMedia(NetworkStream stream, string filePath)

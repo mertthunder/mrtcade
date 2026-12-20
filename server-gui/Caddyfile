@@ -1,0 +1,7 @@
+# Replace with your domain for automatic HTTPS via Caddy
+# games.example.com {
+#   reverse_proxy mrtcade-server-gui:8787
+# }
+:80 {
+  reverse_proxy mrtcade-server-gui:8787
+}

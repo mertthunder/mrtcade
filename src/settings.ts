@@ -6,6 +6,9 @@ export type NesCoreEngine = 'libretro' | 'jsnes';
 export type WebSyncMode = 'remote-play' | 'lockstep-seed';
 export type VideoFilterMode = 'none' | 'crt-curve' | 'phosphor' | 'gb-lcd';
 export type BezelMode = 'none' | 'crt-pvm' | 'gba-handheld' | 'arcade-cabinet';
+export type RpResolution = '540p' | '720p' | '1080p';
+export type RpTransport = 'direct-fast' | 'webrtc-h264';
+export type ControllerVisualType = 'auto' | 'dualsense' | 'dualshock4' | 'xbox' | 'switch' | 'arcade';
 
 export interface SavedLibraryKey {
   key: string;        // e.g. 'mert-pack'
@@ -15,6 +18,20 @@ export interface SavedLibraryKey {
   description?: string;
   accent?: string;
   addedAt: number;
+}
+
+export interface PairedRemoteHost {
+  hostDeviceId: string;
+  hostName: string;
+  pairToken: string;
+  pairedAt: number;
+}
+
+export interface PairedRemoteClient {
+  clientId: string;
+  name: string;
+  pairToken: string;
+  pairedAt: number;
 }
 
 export interface KeyRemapRule {
@@ -80,6 +97,36 @@ export interface AppSettings {
   aspect: '4:3' | 'native' | 'stretch';
   showStats: boolean;
   showPad: boolean;
+  speedrunTimer: boolean;
+  // Android APK-specific settings
+  mobileTwoTapLaunch: boolean;
+  touchPadMode: 'auto' | 'always' | 'hidden';
+  touchPadScale: number;
+  touchPadLayout: 'classic' | 'analog' | 'compact';
+  touchSwapAB: boolean;
+  androidOrientation: 'auto-landscape' | 'landscape' | 'sensor';
+  androidImmersive: boolean;
+  androidKeepAwake: boolean;
+  androidWifiOnlyDownloads: boolean;
+  androidLowPowerBp: boolean;
+  apkUpdateChannel: 'stable' | 'beta';
+  androidFloatingMenuPill: boolean;
+  androidBackOpensQuickMenu: boolean;
+  androidGestureQuickMenu: 'none' | 'top-swipe' | 'three-finger-tap';
+  quickMenuPadCombo: 'l1-r1-start' | 'select-start' | 'l3-r3' | 'guide';
+  flashTouchMode: 'auto' | 'arrows-zx' | 'wasd-space' | 'mouse-only';
+  touchMouseMode: 'direct' | 'trackpad';
+  // Controller Visualizer
+  controllerVisual: ControllerVisualType;
+  // Remote Play & WebRTC Stream Quality
+  rpResolution: RpResolution;
+  rpFps: 30 | 60;
+  rpBitrateMbps: number;
+  rpTransport: RpTransport;
+  rpJpegQuality: number;
+  rpAudioEnabled: boolean;
+  rpAudioVolume: number;
+  rpDirectP2POnly: boolean;
   // Ses
   volume: number; // 0-100
   muted: boolean;
@@ -110,6 +157,10 @@ export interface AppSettings {
   publicRoom: boolean;
   allowAutoSendRom: boolean;
   libraryKeys: SavedLibraryKey[];
+  // Remote Play (Persistent PC <-> Tablet Pairing)
+  remotePlayHostEnabled: boolean;
+  pairedRemoteHosts: PairedRemoteHost[];
+  pairedRemoteClients: PairedRemoteClient[];
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -150,6 +201,33 @@ export const DEFAULT_SETTINGS: AppSettings = {
   aspect: '4:3',
   showStats: true,
   showPad: false,
+  speedrunTimer: false,
+  mobileTwoTapLaunch: true,
+  touchPadMode: 'auto',
+  touchPadScale: 100,
+  touchPadLayout: 'classic',
+  touchSwapAB: false,
+  androidOrientation: 'auto-landscape',
+  androidImmersive: true,
+  androidKeepAwake: true,
+  androidWifiOnlyDownloads: false,
+  androidLowPowerBp: false,
+  apkUpdateChannel: 'stable',
+  androidFloatingMenuPill: true,
+  androidBackOpensQuickMenu: true,
+  androidGestureQuickMenu: 'top-swipe',
+  quickMenuPadCombo: 'l1-r1-start',
+  flashTouchMode: 'auto',
+  touchMouseMode: 'direct',
+  controllerVisual: 'auto',
+  rpResolution: '720p',
+  rpFps: 60,
+  rpBitrateMbps: 6,
+  rpTransport: 'direct-fast',
+  rpJpegQuality: 72,
+  rpAudioEnabled: true,
+  rpAudioVolume: 100,
+  rpDirectP2POnly: false,
   mouseSteer: false,
   pointerLock: false,
   padIndex: -1,
@@ -171,6 +249,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
   publicRoom: true,
   allowAutoSendRom: true,
   libraryKeys: [],
+  remotePlayHostEnabled: true,
+  pairedRemoteHosts: [],
+  pairedRemoteClients: [],
 };
 
 export const AUDIO_BUFFER_SIZES: Record<AppSettings['audioLatency'], number> = {
@@ -193,6 +274,12 @@ function normalizeSettings(raw: Partial<AppSettings>): AppSettings {
       : [],
     libraryKeys: Array.isArray(raw.libraryKeys)
       ? raw.libraryKeys.filter((k) => k && typeof k.key === 'string' && k.key.trim().length > 0)
+      : [],
+    pairedRemoteHosts: Array.isArray(raw.pairedRemoteHosts)
+      ? raw.pairedRemoteHosts.filter((h) => h && typeof h.hostDeviceId === 'string' && typeof h.pairToken === 'string')
+      : [],
+    pairedRemoteClients: Array.isArray(raw.pairedRemoteClients)
+      ? raw.pairedRemoteClients.filter((c) => c && typeof c.clientId === 'string' && typeof c.pairToken === 'string')
       : [],
   };
   if (!merged.bpBootStyle || merged.bpBootStyle === 'steam-pulse') {

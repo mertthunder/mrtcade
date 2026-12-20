@@ -69,6 +69,7 @@ export interface ControlMessage {
     | 'REQUEST_RESYNC'
     | 'WEB_EVENT'
     | 'SWAP_PLAYERS'
+    | 'PEER_LEFT'
     | 'CHAT';
   payload?: any;
 }
@@ -195,6 +196,8 @@ export class WebRtcP2PTransport {
   private pingSeq = 0;
   private pingSentTimes = new Map<number, number>();
   private rttHistory: number[] = [];
+  private disconnectFired = false;
+  private lastPacketReceivedAt = 0;
 
   // Steam SDR / Fake IP Relay configuration
   private customIceServers: RTCIceServer[] = [];
@@ -480,12 +483,31 @@ export class WebRtcP2PTransport {
     });
   }
 
+  private fireDisconnected(reason: string): void {
+    if (this.disconnectFired) return;
+    this.disconnectFired = true;
+    this.stopPingLoop();
+    this.callbacks.onDisconnected(reason);
+  }
+
+  public gracefulLeave(reason = 'peer_left'): void {
+    if (this.reliableChannel && this.reliableChannel.readyState === 'open') {
+      try {
+        this.reliableChannel.send(JSON.stringify({ type: 'PEER_LEFT', payload: { reason } }));
+      } catch {}
+    }
+    this.disconnectFired = true;
+  }
+
   private setupFastChannel(ch: RTCDataChannel): void {
     ch.binaryType = 'arraybuffer';
     this.fastChannel = ch;
 
     ch.onopen = () => this.checkBothChannelsOpen();
+    ch.onclose = () => this.fireDisconnected('Peer closed connection');
+    ch.onerror = () => this.fireDisconnected('Connection error');
     ch.onmessage = (ev) => {
+      this.lastPacketReceivedAt = Date.now();
       if (ev.data instanceof ArrayBuffer) {
         this.packetsReceived++;
         this.bytesRecvWindow += ev.data.byteLength;
@@ -499,8 +521,11 @@ export class WebRtcP2PTransport {
     this.reliableChannel = ch;
 
     ch.onopen = () => this.checkBothChannelsOpen();
+    ch.onclose = () => this.fireDisconnected('Peer closed connection');
+    ch.onerror = () => this.fireDisconnected('Connection error');
 
     ch.onmessage = async (ev) => {
+      this.lastPacketReceivedAt = Date.now();
       if (typeof ev.data === 'string') {
         this.bytesRecvWindow += ev.data.length;
         try {
@@ -603,6 +628,8 @@ export class WebRtcP2PTransport {
       this.fastChannel?.readyState === 'open' &&
       this.reliableChannel?.readyState === 'open'
     ) {
+      this.disconnectFired = false;
+      this.lastPacketReceivedAt = Date.now();
       this.startPingLoop();
       this.callbacks.onConnected();
     }
@@ -758,9 +785,14 @@ export class WebRtcP2PTransport {
    * Publishes Host's live game canvas + audio MediaStream over the existing WebRTC connection
    * (Zero-Desync Remote Play mode) via in-band SDP renegotiation on the reliable channel.
    */
-  public async publishHostStream(stream: MediaStream): Promise<void> {
+  public async publishHostStream(
+    stream: MediaStream,
+    opts?: { maxBitrateMbps?: number; maxFramerate?: number }
+  ): Promise<void> {
     if (!this.pc) return;
     this.stopHostStream();
+    const bitrate = Math.round(Math.max(1.5, Math.min(20, opts?.maxBitrateMbps ?? 6)) * 1_000_000);
+    const fps = Math.max(15, Math.min(60, opts?.maxFramerate ?? 60));
 
     for (const track of stream.getTracks()) {
       if (track.kind === 'video') {
@@ -775,8 +807,8 @@ export class WebRtcP2PTransport {
           if (!params.encodings || params.encodings.length === 0) {
             params.encodings = [{}];
           }
-          params.encodings[0].maxBitrate = 4_500_000;
-          params.encodings[0].maxFramerate = 60;
+          params.encodings[0].maxBitrate = bitrate;
+          params.encodings[0].maxFramerate = fps;
           await sender.setParameters(params);
         } catch {}
       }
@@ -922,6 +954,10 @@ export class WebRtcP2PTransport {
     this.stopPingLoop();
     this.pingTimer = window.setInterval(() => {
       if (!this.fastChannel || this.fastChannel.readyState !== 'open') return;
+      if (this.lastPacketReceivedAt > 0 && Date.now() - this.lastPacketReceivedAt > 4500) {
+        this.fireDisconnected('Peer connection lost (timeout)');
+        return;
+      }
       const seq = ++this.pingSeq;
       this.pingSentTimes.set(seq, performance.now());
       if (this.pingSentTimes.size > 50) {
@@ -993,10 +1029,13 @@ export class WebRtcP2PTransport {
   }
 
   public destroy(): void {
+    this.disconnectFired = false;
+    this.lastPacketReceivedAt = 0;
     this.stopPingLoop();
     if (this.fastChannel) {
       this.fastChannel.onopen = null;
       this.fastChannel.onclose = null;
+      this.fastChannel.onerror = null;
       this.fastChannel.onmessage = null;
       try { this.fastChannel.close(); } catch {}
       this.fastChannel = null;
@@ -1004,6 +1043,7 @@ export class WebRtcP2PTransport {
     if (this.reliableChannel) {
       this.reliableChannel.onopen = null;
       this.reliableChannel.onclose = null;
+      this.reliableChannel.onerror = null;
       this.reliableChannel.onmessage = null;
       try { this.reliableChannel.close(); } catch {}
       this.reliableChannel = null;

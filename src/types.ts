@@ -167,10 +167,10 @@ export interface EmulatorCore {
    */
   saveStateAsync(): Promise<Uint8Array>;
   loadStateAsync(state: Uint8Array): Promise<void>;
-  /**
-   * Computes a fast deterministic checksum (FNV-1a 32-bit) of the current emulator state
-   */
+  /** Computes a fast deterministic checksum (FNV-1a 32-bit) of the current emulator state */
   getStateChecksum(): number;
+  /** Optional read-only RAM peek for automatic speedrun splitters (e.g. NES $075F world counter) */
+  readRamByte?(addr: number): number | null;
   /** Mouse authority control for Flash/HTML5 games */
   setMouseAuthority?(isLocalAuthority: boolean): void;
   sampleLocalMouse?(): MouseFrameState;

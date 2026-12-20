@@ -16,6 +16,8 @@ import {
   BUILTIN_INTROS,
   getAllIntroOptions,
   getCustomIntroByStyleId,
+  isSandboxIntroPack,
+  mountSandboxIntro,
   playIntroAudio,
   startIntroCanvas,
   type IntroCanvasEffect,
@@ -30,9 +32,23 @@ import {
   type CustomStationSystem,
   type StationScannedGame,
   type StationSystemDef,
+  type SteamArchiveGame,
 } from './station';
+import { downloadManager, renderDownloadListInto } from './downloads/download-manager';
 
-export type BpTabId = 'home' | 'systems' | 'library' | 'lobby' | 'archives' | 'settings';
+export interface BpArchiveRemoteItem {
+  id: string;
+  title: string;
+  subtitle: string;
+  consoleKey: string;
+  badge: string;
+  coverUrl?: string;
+  sizeBytes?: number;
+  cachedHash?: string;
+  raw: any;
+}
+
+export type BpTabId = 'home' | 'systems' | 'library' | 'lobby' | 'archives' | 'downloads' | 'settings';
 
 export interface BpEntry {
   kind: 'local' | 'server' | 'archive' | 'room' | 'console' | 'setting';
@@ -42,6 +58,7 @@ export interface BpEntry {
   badge: string;
   consoleKey: string;
   coverUrl?: string;
+  coverLookupTitle?: string;
   playTimeLabel?: string;
   hash?: string;
   favorite?: boolean;
@@ -51,6 +68,7 @@ export interface BpEntry {
   mp4Url?: string;
   themeVideoId?: string;
   steamAppId?: string;
+  actionLabel?: string;
   action: () => void;
   hostAction?: () => void;
 }
@@ -77,6 +95,7 @@ export interface BigPictureHostBridge {
   launchLocalHash: (hash: string, autoHost?: boolean) => Promise<void>;
   launchCustomGame: (item: CustomServerGameItem, autoHost?: boolean) => Promise<void>;
   joinLobbyRoom: (room: LobbyRoomItem) => void;
+  spectateLobbyRoom?: (room: LobbyRoomItem) => void;
   openArchive: (src: string) => void;
   openLibraryKeysSettings: () => void;
   openRomPicker: () => void;
@@ -88,6 +107,7 @@ export interface BigPictureHostBridge {
   openStorageSettings: () => void;
   openStationSettings: () => void;
   openFriendsDrawer: () => void;
+  openRemotePlay: () => void;
   openOwnProfile: () => void;
   getStationAllSystems: () => StationSystemDef[];
   getStationCustomSystems: () => CustomStationSystem[];
@@ -96,6 +116,17 @@ export interface BigPictureHostBridge {
   getStationConfiguredSystems: () => Set<string>;
   launchStationGame: (game: StationScannedGame, onLifecycle: (st: ActiveExternalStatus | null) => void) => Promise<{ ok: boolean; error?: string }>;
   killActiveStationGame: () => Promise<void>;
+  fetchOwnedSteamLibrary: () => Promise<SteamArchiveGame[]>;
+  openSteamUri: (uri: string, title?: string) => Promise<{ ok: boolean; error?: string }>;
+  fetchOpenArchive: (
+    source: 'nes' | 'gba' | 'ps1' | 'flash',
+    opts: { query: string; category: string; page: number }
+  ) => Promise<{ items: BpArchiveRemoteItem[]; total: number; hasMore: boolean }>;
+  launchOpenArchiveItem: (
+    source: 'nes' | 'gba' | 'ps1' | 'flash',
+    item: BpArchiveRemoteItem,
+    onProgress?: (text: string) => void
+  ) => Promise<void>;
   mountSettingsInto: (host: HTMLElement, tab?: string) => void;
   unmountSettings: () => void;
 }
@@ -125,6 +156,7 @@ const TABS: Array<{ id: BpTabId; label: string }> = [
   { id: 'library', label: 'Kütüphane' },
   { id: 'lobby', label: 'Canlı Odalar' },
   { id: 'archives', label: 'Arşivler' },
+  { id: 'downloads', label: 'Downloads' },
   { id: 'settings', label: 'Geniş Ekran Ayarları' },
 ];
 
@@ -144,6 +176,19 @@ export class BigPictureController {
 
   private activeTab: BpTabId = 'home';
   private selectedSystemId: string | null = null;
+  private selectedArchiveSource: string | null = null;
+  private archiveCategory = 'all';
+  private archiveLetter = '';
+  private archiveSteamGames: SteamArchiveGame[] = [];
+  private archiveSteamLoaded = false;
+  private archiveSteamLimit = 60;
+  private archiveRemoteItems: BpArchiveRemoteItem[] = [];
+  private archiveRemotePage = 1;
+  private archiveRemoteTotal = 0;
+  private archiveRemoteHasMore = false;
+  private archiveRemoteLoading = false;
+  private archiveFetchSeq = 0;
+  private archiveSearchTimer: number | null = null;
   private externalRunning = false;
   private pendingSettingsTab: string | undefined = undefined;
   private settingsMounted = false;
@@ -201,6 +246,10 @@ export class BigPictureController {
 
   public isActive(): boolean {
     return this.active;
+  }
+
+  public pauseBackgroundMedia(): void {
+    this.stopBgVideo();
   }
 
   private t() {
@@ -331,7 +380,7 @@ export class BigPictureController {
       void this.bridge.killActiveStationGame();
     });
     this.el('bp-boot')?.addEventListener('click', () => {
-      if (performance.now() - this.bootStartedAt > 350) this.finishBoot(true);
+      if (performance.now() - this.bootStartedAt > 100) this.finishBoot(true);
     });
 
     // Top tab clicks
@@ -373,6 +422,10 @@ export class BigPictureController {
       this.playSfx('tab');
       this.setTab('lobby');
     });
+    this.el('bp-remote-play-btn')?.addEventListener('click', () => {
+      this.playSfx('select');
+      this.bridge.openRemotePlay();
+    });
     this.el('bp-friends-btn')?.addEventListener('click', () => {
       this.playSfx('select');
       this.bridge.openFriendsDrawer();
@@ -390,6 +443,23 @@ export class BigPictureController {
     bpSearchInput?.addEventListener('input', () => {
       this.searchQuery = bpSearchInput.value.trim().toLowerCase();
       this.focusedIndex = 0;
+      if (this.activeTab === 'archives' && this.selectedArchiveSource) {
+        if (this.searchQuery) this.archiveLetter = '';
+        this.archiveSteamLimit = 60;
+        if (
+          this.selectedArchiveSource === 'nes' ||
+          this.selectedArchiveSource === 'gba' ||
+          this.selectedArchiveSource === 'ps1' ||
+          this.selectedArchiveSource === 'flash'
+        ) {
+          if (this.archiveSearchTimer !== null) clearTimeout(this.archiveSearchTimer);
+          this.archiveSearchTimer = window.setTimeout(() => {
+            this.archiveSearchTimer = null;
+            void this.loadEmbeddedRemoteArchive(false);
+          }, 260);
+          return;
+        }
+      }
       this.renderCurrentTab();
     });
     bpSearchInput?.addEventListener('keydown', (e) => {
@@ -397,15 +467,44 @@ export class BigPictureController {
         e.preventDefault();
         bpSearchInput.value = '';
         this.searchQuery = '';
-        this.el('bp-search-wrap')?.classList.add('hidden');
+        if (!(this.activeTab === 'archives' && this.selectedArchiveSource)) {
+          this.el('bp-search-wrap')?.classList.add('hidden');
+        }
         bpSearchInput.blur();
-        this.renderCurrentTab();
+        if (
+          this.activeTab === 'archives' &&
+          (this.selectedArchiveSource === 'nes' ||
+            this.selectedArchiveSource === 'gba' ||
+            this.selectedArchiveSource === 'ps1' ||
+            this.selectedArchiveSource === 'flash')
+        ) {
+          void this.loadEmbeddedRemoteArchive(false);
+        } else {
+          this.renderCurrentTab();
+        }
       }
     });
 
     // Stop background video when tab/window loses visibility
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) this.stopBgVideo();
+    });
+
+    // Live download badge + live Big Picture Downloads tab updates
+    downloadManager.subscribe(() => {
+      const sum = downloadManager.getSummary();
+      const badge = this.el('bp-dl-badge');
+      if (badge) {
+        if (sum.activeCount > 0) {
+          badge.textContent = sum.avgPct > 0 ? `${sum.activeCount} · ${sum.avgPct}%` : String(sum.activeCount);
+          badge.classList.remove('hidden');
+        } else {
+          badge.classList.add('hidden');
+        }
+      }
+      if (this.active && this.activeTab === 'downloads') {
+        this.renderBigPictureDownloads();
+      }
     });
 
     // In-Game Quick Overlay Controls
@@ -589,8 +688,8 @@ export class BigPictureController {
         return;
       }
 
-      // When embedded Settings tab is active, let native Settings rail/controls handle arrows/Enter
-      if (this.activeTab === 'settings') {
+      // When embedded Settings or Downloads tab is active, allow Q/E/Esc navigation cleanly
+      if (this.activeTab === 'settings' || this.activeTab === 'downloads') {
         if (e.code === 'KeyE' || e.code === 'PageDown') {
           e.preventDefault();
           this.cycleTab(1);
@@ -603,6 +702,25 @@ export class BigPictureController {
           this.setTab('home');
         }
         return;
+      }
+
+      // Inside A–Z Steam/Catalog/Key embedded Archives: direct A–Z / 0–9 keyboard letter jump!
+      const inAlphaArchive =
+        this.activeTab === 'archives' &&
+        (this.selectedArchiveSource === 'steam' ||
+          this.selectedArchiveSource === 'custom' ||
+          Boolean(this.selectedArchiveSource?.startsWith('key:')));
+      if (inAlphaArchive && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        if (/^[a-zA-Z]$/.test(e.key)) {
+          e.preventDefault();
+          this.jumpToArchiveLetter(e.key.toUpperCase());
+          return;
+        }
+        if (/^[0-9#]$/.test(e.key)) {
+          e.preventDefault();
+          this.jumpToArchiveLetter('#');
+          return;
+        }
       }
 
       // Main Big Picture Surface Navigation
@@ -639,7 +757,13 @@ export class BigPictureController {
       } else if (e.code === 'Escape' || e.code === 'Backspace') {
         e.preventDefault();
         this.playSfx('back');
-        if (this.activeTab === 'systems' && this.selectedSystemId) {
+        if (this.activeTab === 'archives' && this.selectedArchiveSource) {
+          if (e.code === 'Backspace' && this.archiveLetter) {
+            this.jumpToArchiveLetter('');
+          } else {
+            this.closeEmbeddedArchive();
+          }
+        } else if (this.activeTab === 'systems' && this.selectedSystemId) {
           this.selectedSystemId = null;
           this.focusedIndex = 0;
           this.renderCurrentTab();
@@ -837,7 +961,7 @@ export class BigPictureController {
     const boot = this.el('bp-boot');
     if (!boot) return;
     const rawStyle = styleOverride || this.bridge.getSettings().bpBootStyle || 'neon-core';
-    const style = rawStyle === 'steam-pulse' ? 'neon-core' : rawStyle;
+    const style = rawStyle === 'steam-pulse' || rawStyle === 'mario-kingdom' ? 'neon-core' : rawStyle;
     const customPack = getCustomIntroByStyleId(style);
     const visualStyle = customPack ? (customPack.baseStyle || 'neon-core') : style;
 
@@ -854,6 +978,17 @@ export class BigPictureController {
     delete boot.dataset.layerParticles;
     delete boot.dataset.layerScanlines;
     delete boot.dataset.layerBar;
+    delete boot.dataset.hideEmblem;
+
+    const builtinMeta = BUILTIN_INTROS.find((b) => b.id === style);
+    const activeSandboxPack = customPack && isSandboxIntroPack(customPack) ? customPack : null;
+
+    if (activeSandboxPack) {
+      boot.dataset.hideEmblem = activeSandboxPack.hideDefaultEmblem !== false ? '1' : '0';
+      boot.style.setProperty('--intro-bg', activeSandboxPack.palette.bg);
+    } else if (builtinMeta?.hideDefaultEmblem) {
+      boot.dataset.hideEmblem = '1';
+    }
 
     const subEl = this.el('bp-boot-sub');
     if (customPack) {
@@ -884,20 +1019,34 @@ export class BigPictureController {
       this.bootCanvasStop();
       this.bootCanvasStop = null;
     }
-    const builtinMeta = BUILTIN_INTROS.find((b) => b.id === style);
-    const canvasEffect: IntroCanvasEffect = customPack
-      ? (customPack.canvasEffect || 'none')
-      : (builtinMeta?.canvasEffect || 'none');
     const canvasEl = this.el<HTMLCanvasElement>('bp-boot-canvas');
-    if (canvasEl) {
-      const acc = customPack?.palette.accent || getComputedStyle(document.documentElement).getPropertyValue('--signal').trim() || '#ff6a2b';
-      const acc2 = customPack?.palette.accent2 || '#4c8bf5';
-      this.bootCanvasStop = startIntroCanvas(canvasEl, canvasEffect, acc, acc2);
+    if (activeSandboxPack) {
+      if (canvasEl) canvasEl.classList.add('hidden');
+      const s = this.bridge.getSettings();
+      const vol = s.muted ? 0 : s.volume;
+      this.bootCanvasStop = mountSandboxIntro(boot, activeSandboxPack, vol, () => {
+        this.finishBoot(false);
+      });
+    } else {
+      const canvasEffect: IntroCanvasEffect = customPack
+        ? (customPack.canvasEffect || 'none')
+        : (builtinMeta?.canvasEffect || 'none');
+      if (canvasEl) {
+        const acc = customPack?.palette.accent || getComputedStyle(document.documentElement).getPropertyValue('--signal').trim() || '#ff6a2b';
+        const acc2 = customPack?.palette.accent2 || '#4c8bf5';
+        this.bootCanvasStop = startIntroCanvas(canvasEl, canvasEffect, acc, acc2);
+      }
     }
 
     this.playBootChime(style, customPack);
     if (this.bootTimer !== null) clearTimeout(this.bootTimer);
-    const dur = customPack ? customPack.durationMs : (builtinMeta ? builtinMeta.durationMs : 2400);
+    const dur = activeSandboxPack
+      ? activeSandboxPack.durationMs
+      : customPack
+        ? customPack.durationMs
+        : builtinMeta
+          ? builtinMeta.durationMs
+          : 2400;
     this.bootTimer = window.setTimeout(() => this.finishBoot(false), dur);
   }
 
@@ -933,9 +1082,13 @@ export class BigPictureController {
     }, 340);
   }
 
-  private setTab(tab: BpTabId): void {
+  public setTab(tab: BpTabId): void {
     this.activeTab = tab;
     if (tab !== 'systems') this.selectedSystemId = null;
+    if (tab !== 'archives') {
+      this.selectedArchiveSource = null;
+      this.archiveLetter = '';
+    }
     this.focusedIndex = 0;
     document.querySelectorAll<HTMLButtonElement>('[data-bp-tab]').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.bpTab === tab);
@@ -944,6 +1097,161 @@ export class BigPictureController {
       void this.bridge.refreshData().then(() => this.renderCurrentTab());
     }
     this.renderCurrentTab();
+  }
+
+  private getArchiveTitleLetters(title: string): string[] {
+    const cleaned = String(title || '').replace(/^[^a-zA-Z0-9]+/, '');
+    const ch = cleaned.charAt(0).toUpperCase();
+    const first = ch >= 'A' && ch <= 'Z' ? ch : '#';
+    const out = [first];
+    // Also match letter after leading "The ", "A ", "An " (so "W" finds "The Witcher: Enhanced Edition")
+    const noArt = cleaned.replace(/^(the|a|an)\s+/i, '');
+    if (noArt !== cleaned && noArt.length > 0) {
+      const ch2 = noArt.charAt(0).toUpperCase();
+      const second = ch2 >= 'A' && ch2 <= 'Z' ? ch2 : '#';
+      if (second !== first) out.push(second);
+    }
+    return out;
+  }
+
+  private renderBigPictureDownloads(): void {
+    const host = this.el('bp-downloads-host');
+    if (!host) return;
+    renderDownloadListInto(host, {
+      showHeader: true,
+      onPlaySteam: (appId, title) => {
+        void this.bridge.openSteamUri(`steam://rungameid/${appId}`, title);
+      },
+      onPlayRom: (hash) => {
+        void this.bridge.launchLocalHash(hash, false);
+      },
+      onOpenSteamDownloads: () => {
+        void this.bridge.openSteamUri('steam://open/downloads', 'Steam Downloads');
+      },
+    });
+  }
+
+  private closeEmbeddedArchive(): void {
+    this.selectedArchiveSource = null;
+    this.archiveLetter = '';
+    this.searchQuery = '';
+    const inp = this.el<HTMLInputElement>('bp-search-input');
+    if (inp) inp.value = '';
+    this.el('bp-search-wrap')?.classList.add('hidden');
+    this.focusedIndex = 0;
+    this.renderCurrentTab();
+  }
+
+  private openEmbeddedArchive(source: string): void {
+    this.selectedArchiveSource = source;
+    this.archiveLetter = '';
+    this.archiveSteamLimit = 60;
+    this.searchQuery = '';
+    const inp = this.el<HTMLInputElement>('bp-search-input');
+    if (inp) inp.value = '';
+    this.archiveCategory =
+      source === 'flash' ? 'popular-2p' : source === 'ps1' ? 'homebrew' : 'all';
+    this.focusedIndex = 0;
+    if (source === 'steam') {
+      this.renderCurrentTab();
+      if (!this.archiveSteamLoaded) {
+        void this.bridge.fetchOwnedSteamLibrary().then((games) => {
+          this.archiveSteamGames = games;
+          this.archiveSteamLoaded = true;
+          if (this.active && this.activeTab === 'archives' && this.selectedArchiveSource === 'steam') {
+            this.renderCurrentTab();
+          }
+        });
+      }
+      return;
+    }
+    if (source === 'nes' || source === 'gba' || source === 'ps1' || source === 'flash') {
+      this.archiveRemoteItems = [];
+      this.archiveRemotePage = 1;
+      this.archiveRemoteHasMore = false;
+      this.renderCurrentTab();
+      void this.loadEmbeddedRemoteArchive(false);
+      return;
+    }
+    this.renderCurrentTab();
+  }
+
+  private async loadEmbeddedRemoteArchive(append: boolean): Promise<void> {
+    const src = this.selectedArchiveSource;
+    if (src !== 'nes' && src !== 'gba' && src !== 'ps1' && src !== 'flash') return;
+    const seq = ++this.archiveFetchSeq;
+    this.archiveRemoteLoading = true;
+    const page = append ? this.archiveRemotePage + 1 : 1;
+    if (!append) {
+      this.archiveRemoteItems = [];
+      this.archiveRemotePage = 1;
+      this.renderCurrentTab();
+    }
+    try {
+      const res = await this.bridge.fetchOpenArchive(src, {
+        query: this.searchQuery,
+        category: this.archiveCategory,
+        page,
+      });
+      if (seq !== this.archiveFetchSeq || !this.active || this.selectedArchiveSource !== src) return;
+      this.archiveRemotePage = page;
+      this.archiveRemoteTotal = res.total;
+      this.archiveRemoteHasMore = res.hasMore;
+      this.archiveRemoteItems = append ? [...this.archiveRemoteItems, ...res.items] : res.items;
+    } catch {
+      if (seq !== this.archiveFetchSeq) return;
+    } finally {
+      if (seq === this.archiveFetchSeq) {
+        this.archiveRemoteLoading = false;
+        this.renderCurrentTab();
+      }
+    }
+  }
+
+  private jumpToArchiveLetter(letter: string): void {
+    this.archiveLetter = this.archiveLetter === letter ? '' : letter;
+    this.archiveSteamLimit = 60;
+    this.focusedIndex = 0;
+    if (this.archiveCategory === 'most-played' && this.archiveLetter) {
+      this.archiveCategory = 'all';
+    }
+    this.playSfx('tab');
+    this.renderCurrentTab();
+  }
+
+  private getFilteredArchiveSteamBase(): SteamArchiveGame[] {
+    let list = this.archiveSteamGames;
+    if (this.archiveCategory === 'installed') {
+      list = list.filter((g) => g.installed);
+    } else if (this.archiveCategory === 'not-installed') {
+      list = list.filter((g) => !g.installed);
+    } else if (this.archiveCategory === 'most-played') {
+      list = [...list].filter((g) => g.playtimeSec > 0).sort((a, b) => b.playtimeSec - a.playtimeSec);
+    }
+    if (this.searchQuery) {
+      list = list.filter((g) => g.title.toLowerCase().includes(this.searchQuery) || g.appId === this.searchQuery);
+    }
+    return list;
+  }
+
+  private async launchArchiveDownloadWithOverlay(
+    title: string,
+    sourceLabel: string,
+    work: (onProgress: (txt: string) => void) => Promise<void>
+  ): Promise<void> {
+    const ov = this.el('bp-ext-overlay');
+    const titleEl = this.el('bp-ext-title');
+    const subEl = this.el('bp-ext-sub');
+    if (titleEl) titleEl.textContent = title;
+    if (subEl) subEl.textContent = `${sourceLabel}…`;
+    ov?.classList.remove('hidden');
+    try {
+      await work((txt) => {
+        if (subEl) subEl.textContent = txt;
+      });
+    } finally {
+      ov?.classList.add('hidden');
+    }
   }
 
   private cycleTab(dir: 1 | -1): void {
@@ -1050,6 +1358,9 @@ export class BigPictureController {
         if (seen.has(item.title.toLowerCase())) continue;
         if (this.searchQuery && !item.title.toLowerCase().includes(this.searchQuery)) continue;
         seen.add(item.title.toLowerCase());
+        const matchedLocal = cached.find(
+          (c) => (c.displayTitle || c.name.replace(/\.[^.]+$/, '')).trim().toLowerCase() === item.title.trim().toLowerCase()
+        );
         list.push({
           kind: 'server',
           id: `srv-${item.id}`,
@@ -1058,7 +1369,7 @@ export class BigPictureController {
           badge: item.consoleType.toUpperCase(),
           consoleKey: item.consoleType,
           coverUrl: item.coverUrl,
-          playTimeLabel: t.tagServer,
+          playTimeLabel: matchedLocal && matchedLocal.playTimeSec > 0 ? formatTime(matchedLocal.playTimeSec) : t.tagServer,
           sizeBytes: item.size || 0,
           videoId: item.videoId || '',
           videoStartSec: item.videoStartSec || 0,
@@ -1107,32 +1418,41 @@ export class BigPictureController {
         }
       }
 
-      // Include scanned external Station games in unified Library / Home
+      // Include scanned external Station games + online paired Remote Play games in unified Library / Home
       const customSysList = this.bridge.getStationCustomSystems();
       for (const sg of this.bridge.getStationGames()) {
         if (this.activeTab === 'library' && this.consoleFilter !== 'all' && sg.system !== this.consoleFilter) continue;
         if (this.searchQuery && !sg.title.toLowerCase().includes(this.searchQuery)) continue;
-        if (seen.has(sg.title.toLowerCase())) continue;
-        seen.add(sg.title.toLowerCase());
+        const dedupeKey = sg.remoteHostDeviceId ? `rm:${sg.remoteHostDeviceId}:${sg.title.toLowerCase()}` : sg.title.toLowerCase();
+        if (seen.has(dedupeKey)) continue;
+        seen.add(dedupeKey);
         const sysDef = getStationSystem(sg.system, customSysList);
         const pt = this.bridge.getStationPlaytime(sg.id);
         const saved = mediaBackup.lookup(sg.steamAppId ? `STEAM_${sg.steamAppId}` : '', sg.title);
+        const isRemote = Boolean(sg.remoteHostDeviceId);
+        const remoteTag = sg.remoteHostName ? `ON ${sg.remoteHostName}` : 'REMOTE';
+        const srcTag = isRemote ? remoteTag : (sg.steamAppId ? 'Steam' : (sysDef?.defaultEmulator || 'Station'));
         list.push({
           kind: 'local',
           id: sg.id,
           title: sg.title,
-          subtitle: `${sysDef?.defaultEmulator || 'External'} · ${sg.steamAppId ? 'Steam' : sysDef?.name || sg.system.toUpperCase()}`,
-          badge: sysDef?.shortTag || sg.system.toUpperCase(),
+          subtitle: isRemote
+            ? `Stream from ${sg.remoteHostName || 'Paired Device'} · ${sysDef?.name || sg.system.toUpperCase()}`
+            : `${sysDef?.defaultEmulator || 'External'} · ${sg.steamAppId ? 'Steam' : sysDef?.name || sg.system.toUpperCase()}`,
+          badge: isRemote ? `${sysDef?.shortTag || sg.system.toUpperCase()} · ${remoteTag}` : (sysDef?.shortTag || sg.system.toUpperCase()),
           consoleKey: sg.system,
           coverUrl: saved?.coverUrl || buildStationCoverUrl(sg, customSysList) || undefined,
           sizeBytes: sg.size || undefined,
-          playTimeLabel: pt > 0 ? `${sysDef?.defaultEmulator || 'Station'} · ${formatPlaytime(pt)}` : (sysDef?.defaultEmulator || 'Station'),
+          playTimeLabel: pt > 0 ? `${srcTag} · ${formatPlaytime(pt)}` : srcTag,
           steamAppId: sg.steamAppId || undefined,
           mp4Url: saved?.mp4Url || undefined,
           videoId: saved?.videoId || undefined,
           videoStartSec: saved?.videoStartSec || 0,
           themeVideoId: saved?.themeVideoId || undefined,
-          action: () => void this.launchExternalWithOverlay(sg),
+          action: () => {
+            if (isRemote) void this.bridge.launchStationGame(sg, () => {});
+            else void this.launchExternalWithOverlay(sg);
+          },
         });
       }
 
@@ -1163,16 +1483,26 @@ export class BigPictureController {
         for (const sys of allSystems) {
           let count = 0;
           let coverUrl: string | undefined = undefined;
+          let coverLookupTitle: string | undefined = undefined;
+          let sampleSteamAppId: string | undefined = undefined;
           if (sys.kind === 'builtin' && sys.builtinConsole) {
             const cLocal = cached.filter((g) => g.consoleType === sys.builtinConsole);
             const cSrv = custom.filter((g) => g.consoleType === sys.builtinConsole);
-            count = cLocal.length + cSrv.length;
-            coverUrl = cSrv.find((g) => g.coverUrl)?.coverUrl;
+            const cRemote = stationGames.filter((g) => g.system === sys.id);
+            count = cLocal.length + cSrv.length + cRemote.length;
+            coverUrl = cSrv.find((g) => g.coverUrl)?.coverUrl || (cRemote[0] ? buildStationCoverUrl(cRemote[0], customSysList) : undefined);
           } else {
             const extGames = stationGames.filter((g) => g.system === sys.id);
             count = extGames.length;
             if (extGames.length > 0) {
-              coverUrl = buildStationCoverUrl(extGames[0], customSysList) || undefined;
+              const first = extGames[0];
+              coverLookupTitle = first.title;
+              sampleSteamAppId = first.steamAppId || undefined;
+              const savedSample =
+                extGames
+                  .map((g) => mediaBackup.lookup(g.steamAppId ? `STEAM_${g.steamAppId}` : '', g.title)?.coverUrl)
+                  .find(Boolean) || '';
+              coverUrl = savedSample || buildStationCoverUrl(first, customSysList) || undefined;
             }
           }
           if (sys.kind === 'builtin' || sys.isCustom || count > 0 || configured.has(sys.id)) {
@@ -1184,6 +1514,8 @@ export class BigPictureController {
               badge: sys.shortTag,
               consoleKey: sys.id,
               coverUrl,
+              coverLookupTitle,
+              steamAppId: sampleSteamAppId,
               playTimeLabel: `${count} · ${sys.defaultEmulator}`,
               action: () => {
                 this.selectedSystemId = sys.id;
@@ -1236,6 +1568,7 @@ export class BigPictureController {
             badge: g.consoleType.toUpperCase(),
             consoleKey: g.consoleType,
             coverUrl: g.coverUrl || backup?.coverUrl || undefined,
+            playTimeLabel: formatTime(g.playTimeSec),
             videoId: g.videoId || backup?.videoId || undefined,
             videoStartSec: g.videoStartSec || backup?.videoStartSec || 0,
             hash: g.hash,
@@ -1260,17 +1593,35 @@ export class BigPictureController {
             hostAction: () => void this.bridge.launchCustomGame(g, true),
           });
         }
+        for (const g of stationGames.filter((x) => x.system === this.selectedSystemId)) {
+          const remoteTag = g.remoteHostName ? `ON ${g.remoteHostName}` : 'REMOTE';
+          list.push({
+            kind: 'local',
+            id: g.id,
+            title: g.title,
+            subtitle: `Stream from ${g.remoteHostName || 'Paired Device'} · ${sysDef.name}`,
+            badge: `${sysDef.shortTag} · ${remoteTag}`,
+            consoleKey: g.system,
+            coverUrl: buildStationCoverUrl(g, customSysList) || undefined,
+            playTimeLabel: remoteTag,
+            action: () => void this.bridge.launchStationGame(g, () => {}),
+          });
+        }
       } else {
         for (const g of stationGames.filter((x) => x.system === this.selectedSystemId)) {
           const pt = this.bridge.getStationPlaytime(g.id);
-          const emuLabel = sysDef?.defaultEmulator || 'External';
+          const isRemote = Boolean(g.remoteHostDeviceId);
+          const remoteTag = g.remoteHostName ? `ON ${g.remoteHostName}` : 'REMOTE';
+          const emuLabel = isRemote ? remoteTag : (g.steamAppId ? 'Steam' : (sysDef?.defaultEmulator || 'External'));
           const saved = mediaBackup.lookup(g.steamAppId ? `STEAM_${g.steamAppId}` : '', g.title);
           list.push({
             kind: 'local',
             id: g.id,
             title: g.title,
-            subtitle: `${emuLabel} · ${g.steamAppId ? 'Steam' : g.path}`,
-            badge: sysDef?.shortTag || g.system.toUpperCase(),
+            subtitle: isRemote
+              ? `Stream from ${g.remoteHostName || 'Paired Device'} · ${sysDef?.name || g.system.toUpperCase()}`
+              : `${sysDef?.defaultEmulator || 'External'} · ${g.steamAppId ? 'Steam' : g.path}`,
+            badge: isRemote ? `${sysDef?.shortTag || g.system.toUpperCase()} · ${remoteTag}` : (sysDef?.shortTag || g.system.toUpperCase()),
             consoleKey: g.system,
             coverUrl: saved?.coverUrl || buildStationCoverUrl(g, customSysList) || undefined,
             sizeBytes: g.size || undefined,
@@ -1280,7 +1631,10 @@ export class BigPictureController {
             videoId: saved?.videoId || undefined,
             videoStartSec: saved?.videoStartSec || 0,
             themeVideoId: saved?.themeVideoId || undefined,
-            action: () => void this.launchExternalWithOverlay(g),
+            action: () => {
+              if (isRemote) void this.bridge.launchStationGame(g, () => {});
+              else void this.launchExternalWithOverlay(g);
+            },
           });
         }
       }
@@ -1300,17 +1654,26 @@ export class BigPictureController {
     }
 
     if (this.activeTab === 'lobby') {
-      const list: BpEntry[] = rooms.map((r) => ({
-        kind: 'room',
-        id: `room-${r.roomCode}`,
-        title: r.hasPassword ? `[LOCKED] ${r.romName}` : r.romName,
-        subtitle: r.guestNick
-          ? `${r.hostNick} vs ${r.guestNick} · ${t.roomPlaying}`
-          : `${r.hostNick} · ${t.roomWaiting} · ${t.roomCode}: ${r.roomCode}`,
-        badge: String(r.consoleType || 'NES').toUpperCase(),
-        consoleKey: String(r.consoleType || 'nes').toLowerCase(),
-        action: () => this.bridge.joinLobbyRoom(r),
-      }));
+      const list: BpEntry[] = rooms.map((r) => {
+        const isFullOrPlaying = r.state === 'playing' || Boolean(r.guestNick);
+        return {
+          kind: 'room',
+          id: `room-${r.roomCode}`,
+          title: r.hasPassword ? `[LOCKED] ${r.romName}` : r.romName,
+          subtitle: isFullOrPlaying
+            ? `${r.hostNick}${r.guestNick ? ` vs ${r.guestNick}` : ''} · ${t.roomPlaying} · Spectate`
+            : `${r.hostNick} · ${t.roomWaiting} · ${t.roomCode}: ${r.roomCode}`,
+          badge: isFullOrPlaying ? 'LIVE' : String(r.consoleType || 'NES').toUpperCase(),
+          consoleKey: String(r.consoleType || 'nes').toLowerCase(),
+          action: () => {
+            if (isFullOrPlaying && this.bridge.spectateLobbyRoom) {
+              this.bridge.spectateLobbyRoom(r);
+            } else {
+              this.bridge.joinLobbyRoom(r);
+            }
+          },
+        };
+      });
       if (list.length === 0) {
         list.push({
           kind: 'archive',
@@ -1326,72 +1689,315 @@ export class BigPictureController {
     }
 
     if (this.activeTab === 'archives') {
-      const mountedCards: BpEntry[] = this.bridge.getMountedLibraries().map((col) => ({
-        kind: 'archive' as const,
-        id: `arch-key-${col.key}`,
-        title: col.name,
-        subtitle: col.description || `${col.games.length} · ${col.serverName}`,
-        badge: col.key.toUpperCase().slice(0, 10),
-        consoleKey: 'ps1',
-        action: () => this.bridge.openArchive(`key:${col.key}@${col.serverUrl}`),
-      }));
-      return [
-        ...mountedCards,
-        {
-          kind: 'archive',
-          id: 'arch-add-key',
-          title: this.tx().addLibKeyTitle,
-          subtitle: this.tx().addLibKeySub,
-          badge: 'KEY',
-          consoleKey: 'sega',
-          action: () => this.bridge.openLibraryKeysSettings(),
-        },
-        {
-          kind: 'archive',
-          id: 'arch-custom',
-          title: t.archCustomTitle,
-          subtitle: t.archCustomSub,
-          badge: 'MRTCADE',
-          consoleKey: 'flash',
-          action: () => this.bridge.openArchive('custom'),
-        },
-        {
-          kind: 'archive',
-          id: 'arch-nes',
-          title: t.archNesTitle,
-          subtitle: t.archNesSub,
-          badge: 'NES',
-          consoleKey: 'nes',
-          action: () => this.bridge.openArchive('nes'),
-        },
-        {
-          kind: 'archive',
-          id: 'arch-gba',
-          title: t.archGbaTitle,
-          subtitle: t.archGbaSub,
-          badge: 'GBA',
-          consoleKey: 'gba',
-          action: () => this.bridge.openArchive('gba'),
-        },
-        {
-          kind: 'archive',
-          id: 'arch-ps1',
-          title: t.archPs1Title,
-          subtitle: t.archPs1Sub,
-          badge: 'PS1',
+      // Level 1: Archive Sources Carousel
+      if (!this.selectedArchiveSource) {
+        const mountedCards: BpEntry[] = this.bridge.getMountedLibraries().map((col) => ({
+          kind: 'archive' as const,
+          id: `arch-key-${col.key}`,
+          title: col.name,
+          subtitle: col.description || `${col.games.length} · ${col.serverName}`,
+          badge: col.key.toUpperCase().slice(0, 10),
           consoleKey: 'ps1',
-          action: () => this.bridge.openArchive('ps1'),
-        },
-        {
-          kind: 'archive',
-          id: 'arch-flash',
-          title: t.archFlashTitle,
-          subtitle: t.archFlashSub,
-          badge: 'FLASH',
-          consoleKey: 'flash',
-          action: () => this.bridge.openArchive('flash'),
-        },
-      ];
+          action: () => this.openEmbeddedArchive(`key:${col.key}@${col.serverUrl}`),
+        }));
+        return [
+          {
+            kind: 'archive',
+            id: 'arch-steam',
+            title: 'Steam Library',
+            subtitle: 'Owned Steam games · Watch trailers & OST · A–Z Jump · 1-Click Install',
+            badge: 'STEAM',
+            consoleKey: 'pc',
+            action: () => this.openEmbeddedArchive('steam'),
+          },
+          ...mountedCards,
+          {
+            kind: 'archive',
+            id: 'arch-custom',
+            title: t.archCustomTitle,
+            subtitle: t.archCustomSub,
+            badge: 'MRTCADE',
+            consoleKey: 'flash',
+            action: () => this.openEmbeddedArchive('custom'),
+          },
+          {
+            kind: 'archive',
+            id: 'arch-nes',
+            title: t.archNesTitle,
+            subtitle: t.archNesSub,
+            badge: 'NES',
+            consoleKey: 'nes',
+            action: () => this.openEmbeddedArchive('nes'),
+          },
+          {
+            kind: 'archive',
+            id: 'arch-gba',
+            title: t.archGbaTitle,
+            subtitle: t.archGbaSub,
+            badge: 'GBA',
+            consoleKey: 'gba',
+            action: () => this.openEmbeddedArchive('gba'),
+          },
+          {
+            kind: 'archive',
+            id: 'arch-ps1',
+            title: t.archPs1Title,
+            subtitle: t.archPs1Sub,
+            badge: 'PS1',
+            consoleKey: 'ps1',
+            action: () => this.openEmbeddedArchive('ps1'),
+          },
+          {
+            kind: 'archive',
+            id: 'arch-flash',
+            title: t.archFlashTitle,
+            subtitle: t.archFlashSub,
+            badge: 'FLASH',
+            consoleKey: 'flash',
+            action: () => this.openEmbeddedArchive('flash'),
+          },
+          {
+            kind: 'archive',
+            id: 'arch-add-key',
+            title: this.tx().addLibKeyTitle,
+            subtitle: this.tx().addLibKeySub,
+            badge: 'KEY',
+            consoleKey: 'sega',
+            action: () => this.bridge.openLibraryKeysSettings(),
+          },
+        ];
+      }
+
+      // Level 2: Embedded Library-Style Archive Browser (with full trailers + OST!)
+      const src = this.selectedArchiveSource;
+      const list: BpEntry[] = [];
+
+      if (src === 'steam') {
+        if (!this.archiveSteamLoaded) {
+          return [
+            {
+              kind: 'archive',
+              id: 'arch-steam-loading',
+              title: 'Loading Steam Library…',
+              subtitle: 'Reading local Steam appinfo & playtime metadata',
+              badge: 'STEAM',
+              consoleKey: 'pc',
+              action: () => {},
+            },
+          ];
+        }
+        let filtered = this.getFilteredArchiveSteamBase();
+        if (this.archiveLetter) {
+          filtered = filtered.filter((g) => this.getArchiveTitleLetters(g.title).includes(this.archiveLetter));
+        }
+        if (filtered.length === 0) {
+          return [
+            {
+              kind: 'archive',
+              id: 'arch-steam-empty',
+              title: this.archiveSteamGames.length === 0 ? 'Steam Not Found' : 'No Matching Steam Games',
+              subtitle:
+                this.archiveSteamGames.length === 0
+                  ? 'Install Steam on this PC to browse & 1-click download your library'
+                  : 'Try another letter (A–Z), search term, or press Esc to go back',
+              badge: 'STEAM',
+              consoleKey: 'pc',
+              action: () => {
+                this.archiveLetter = '';
+                this.searchQuery = '';
+                this.renderCurrentTab();
+              },
+            },
+          ];
+        }
+        const slice = filtered.slice(0, this.archiveSteamLimit);
+        for (const sg of slice) {
+          const saved = mediaBackup.lookup(`STEAM_${sg.appId}`, sg.title);
+          const cover =
+            saved?.coverUrl ||
+            `https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${encodeURIComponent(sg.appId)}/library_600x900.jpg`;
+          const ptStr = sg.playtimeSec > 0 ? formatPlaytime(sg.playtimeSec) : '';
+          list.push({
+            kind: sg.installed ? 'local' : 'server',
+            id: `arch-steam-${sg.appId}`,
+            title: sg.title,
+            subtitle: sg.installed
+              ? `Steam · Installed${ptStr ? ` · ${ptStr}` : ''}`
+              : `Steam · 1-Click Install${ptStr ? ` · ${ptStr}` : ''}`,
+            badge: sg.installed ? 'INSTALLED' : 'STEAM',
+            consoleKey: 'pc',
+            coverUrl: cover,
+            sizeBytes: sg.size || undefined,
+            playTimeLabel: ptStr ? `Steam · ${ptStr}` : sg.installed ? 'Installed' : 'Steam',
+            steamAppId: sg.appId,
+            mp4Url: saved?.mp4Url || undefined,
+            videoId: saved?.videoId || undefined,
+            videoStartSec: saved?.videoStartSec || 0,
+            themeVideoId: saved?.themeVideoId || undefined,
+            actionLabel: sg.installed ? 'Play on Steam' : 'Install via Steam',
+            action: () => {
+              if (sg.installed) {
+                void this.bridge.openSteamUri(`steam://rungameid/${sg.appId}`, sg.title);
+              } else {
+                void downloadManager.startSteamInstall(sg.appId, sg.title);
+                this.setTab('downloads');
+              }
+            },
+          });
+        }
+        if (filtered.length > slice.length) {
+          list.push({
+            kind: 'archive',
+            id: 'arch-steam-more',
+            title: `Load More (+${filtered.length - slice.length})`,
+            subtitle: 'Show more Steam games or click any A–Z letter above to jump instantly',
+            badge: 'MORE',
+            consoleKey: 'pc',
+            action: () => {
+              this.archiveSteamLimit += 60;
+              this.renderCurrentTab();
+            },
+          });
+        }
+        return list;
+      }
+
+      if (src === 'custom' || src.startsWith('key:')) {
+        let items: CustomServerGameItem[] = [];
+        if (src === 'custom') {
+          items = custom;
+        } else {
+          const raw = src.slice(4);
+          const at = raw.indexOf('@');
+          const key = (at >= 0 ? raw.slice(0, at) : raw).toLowerCase();
+          const col = this.bridge.getMountedLibraries().find((c) => c.key.toLowerCase() === key);
+          items = (col?.games || []).map((g) => ({
+            id: g.id,
+            title: g.title,
+            consoleType: g.consoleType as any,
+            fileName: g.fileName,
+            downloadUrl: g.downloadUrl,
+            coverUrl: g.coverUrl,
+            videoId: g.videoId,
+            videoStartSec: g.videoStartSec,
+            description: g.description,
+            tags: col ? [col.name] : [],
+            size: g.size,
+            featured: false,
+            createdAt: 0,
+          }));
+        }
+        if (this.archiveCategory !== 'all') {
+          items = items.filter((g) => g.consoleType === this.archiveCategory);
+        }
+        if (this.searchQuery) {
+          items = items.filter((g) => `${g.title} ${g.consoleType} ${g.description || ''}`.toLowerCase().includes(this.searchQuery));
+        }
+        if (this.archiveLetter) {
+          items = items.filter((g) => this.getArchiveTitleLetters(g.title).includes(this.archiveLetter));
+        }
+        for (const item of items) {
+          const matchedLocal = cached.find(
+            (c) => (c.displayTitle || c.name.replace(/\.[^.]+$/, '')).trim().toLowerCase() === item.title.trim().toLowerCase()
+          );
+          list.push({
+            kind: matchedLocal ? 'local' : 'server',
+            id: `arch-cat-${item.id}`,
+            title: item.title,
+            subtitle: item.description || `${item.consoleType.toUpperCase()} · ${t.serverCatalog}`,
+            badge: item.consoleType.toUpperCase(),
+            consoleKey: item.consoleType,
+            coverUrl: item.coverUrl || undefined,
+            sizeBytes: item.size || 0,
+            playTimeLabel: matchedLocal && matchedLocal.playTimeSec > 0 ? formatPlaytime(matchedLocal.playTimeSec) : undefined,
+            videoId: item.videoId || '',
+            videoStartSec: item.videoStartSec || 0,
+            actionLabel: matchedLocal ? t.playBtn : 'Download & Play',
+            action: () =>
+              void this.launchArchiveDownloadWithOverlay(item.title, item.consoleType.toUpperCase(), async () => {
+                await this.bridge.launchCustomGame(item, false);
+              }),
+            hostAction: () =>
+              void this.launchArchiveDownloadWithOverlay(item.title, item.consoleType.toUpperCase(), async () => {
+                await this.bridge.launchCustomGame(item, true);
+              }),
+          });
+        }
+        if (list.length === 0) {
+          list.push({
+            kind: 'archive',
+            id: 'arch-cat-empty',
+            title: 'No Games Found',
+            subtitle: 'Try another filter or press Esc to return to Archives',
+            badge: 'EMPTY',
+            consoleKey: 'nes',
+            action: () => this.closeEmbeddedArchive(),
+          });
+        }
+        return list;
+      }
+
+      if (src === 'nes' || src === 'gba' || src === 'ps1' || src === 'flash') {
+        if (this.archiveRemoteLoading && this.archiveRemoteItems.length === 0) {
+          return [
+            {
+              kind: 'archive',
+              id: `arch-${src}-loading`,
+              title: `Loading ${src.toUpperCase()} Archive…`,
+              subtitle: 'Fetching open-source archive catalog',
+              badge: src.toUpperCase(),
+              consoleKey: src,
+              action: () => {},
+            },
+          ];
+        }
+        for (const item of this.archiveRemoteItems) {
+          const saved = mediaBackup.lookup(item.cachedHash || '', item.title);
+          list.push({
+            kind: item.cachedHash ? 'local' : 'server',
+            id: `arch-${src}-${item.id}`,
+            title: item.title,
+            subtitle: item.subtitle,
+            badge: item.badge,
+            consoleKey: item.consoleKey,
+            coverUrl: item.coverUrl || saved?.coverUrl || undefined,
+            sizeBytes: item.sizeBytes || undefined,
+            hash: item.cachedHash || undefined,
+            videoId: saved?.videoId || undefined,
+            themeVideoId: saved?.themeVideoId || undefined,
+            actionLabel: item.cachedHash ? t.playBtn : 'Download & Play',
+            action: () =>
+              void this.launchArchiveDownloadWithOverlay(item.title, item.badge, async (onProg) => {
+                await this.bridge.launchOpenArchiveItem(src, item, onProg);
+              }),
+          });
+        }
+        if (this.archiveRemoteHasMore) {
+          list.push({
+            kind: 'archive',
+            id: `arch-${src}-more`,
+            title: this.archiveRemoteLoading ? 'Loading More…' : 'Load More Games',
+            subtitle: `${this.archiveRemoteItems.length} / ${this.archiveRemoteTotal || '?'} loaded`,
+            badge: 'MORE',
+            consoleKey: src,
+            action: () => {
+              if (!this.archiveRemoteLoading) void this.loadEmbeddedRemoteArchive(true);
+            },
+          });
+        }
+        if (list.length === 0) {
+          list.push({
+            kind: 'archive',
+            id: `arch-${src}-empty`,
+            title: 'No Results Found',
+            subtitle: 'Try another category, search term, or press Esc to go back',
+            badge: src.toUpperCase(),
+            consoleKey: src,
+            action: () => this.closeEmbeddedArchive(),
+          });
+        }
+        return list;
+      }
     }
 
     const ex = this.tx();
@@ -1536,11 +2142,32 @@ export class BigPictureController {
   public renderCurrentTab(): void {
     if (!this.active) return;
 
+    downloadManager.setFastPolling(this.activeTab === 'downloads');
+
+    if (this.activeTab === 'downloads') {
+      this.detachEmbeddedSettings();
+      this.stopBgVideo();
+      document.querySelector('.bp-hero')?.classList.add('hidden');
+      document.querySelector('.bp-shelf-bar')?.classList.add('hidden');
+      this.el('bp-alpha-strip')?.classList.add('hidden');
+      document.querySelector('.bp-shelf-wrap')?.classList.add('hidden');
+      const dlHost = this.el('bp-downloads-host');
+      if (dlHost) {
+        dlHost.classList.remove('hidden');
+        this.renderBigPictureDownloads();
+        void downloadManager.pollNow();
+      }
+      return;
+    }
+
+    this.el('bp-downloads-host')?.classList.add('hidden');
+
     if (this.activeTab === 'settings') {
       this.stopBgVideo();
       this.settingsPadNav.reset();
       document.querySelector('.bp-hero')?.classList.add('hidden');
       document.querySelector('.bp-shelf-bar')?.classList.add('hidden');
+      this.el('bp-alpha-strip')?.classList.add('hidden');
       document.querySelector('.bp-shelf-wrap')?.classList.add('hidden');
       const host = this.el('bp-settings-host');
       if (host) {
@@ -1553,27 +2180,183 @@ export class BigPictureController {
     }
 
     this.detachEmbeddedSettings();
+    document.querySelector('.bp-hero')?.classList.remove('hidden');
+    document.querySelector('.bp-shelf-bar')?.classList.remove('hidden');
+    document.querySelector('.bp-shelf-wrap')?.classList.remove('hidden');
 
-    // Show console filter strip only in Library tab
+    // Filter strip: Console filters in Library tab, OR Category + Back pills in Embedded Archives
     const filterStrip = this.el('bp-console-filters');
+    const alphaStrip = this.el('bp-alpha-strip');
+    const searchWrap = this.el('bp-search-wrap');
+    const inEmbeddedArchive = this.activeTab === 'archives' && Boolean(this.selectedArchiveSource);
+
+    if (searchWrap && inEmbeddedArchive) {
+      searchWrap.classList.remove('hidden');
+    } else if (searchWrap && !this.searchQuery && this.activeTab !== 'library' && this.activeTab !== 'home') {
+      searchWrap.classList.add('hidden');
+    }
+
     if (filterStrip) {
-      filterStrip.classList.toggle('hidden', this.activeTab !== 'library');
-      if (this.activeTab === 'library' && filterStrip.childElementCount === 0) {
-        const cons = ['all', 'nes', 'snes', 'gba', 'sega', 'ps1', 'flash'];
-        for (const c of cons) {
+      if (this.activeTab === 'library') {
+        filterStrip.classList.remove('hidden');
+        if (filterStrip.dataset.mode !== 'library') {
+          filterStrip.dataset.mode = 'library';
+          filterStrip.innerHTML = '';
+          const cons = ['all', 'nes', 'snes', 'gba', 'sega', 'ps1', 'flash'];
+          for (const c of cons) {
+            const b = document.createElement('button');
+            b.type = 'button';
+            b.className = 'bp-filter-pill' + (this.consoleFilter === c ? ' active' : '');
+            b.textContent = c === 'all' ? this.t().allFilter : c.toUpperCase();
+            b.dataset.bpCon = c;
+            b.addEventListener('click', () => {
+              this.consoleFilter = c;
+              this.focusedIndex = 0;
+              filterStrip.querySelectorAll('button').forEach((x) => x.classList.toggle('active', x === b));
+              this.playSfx('tab');
+              this.renderCurrentTab();
+            });
+            filterStrip.appendChild(b);
+          }
+        }
+      } else if (inEmbeddedArchive && this.selectedArchiveSource) {
+        const src = this.selectedArchiveSource;
+        filterStrip.classList.remove('hidden');
+        filterStrip.dataset.mode = `arch:${src}`;
+        filterStrip.innerHTML = '';
+
+        const backBtn = document.createElement('button');
+        backBtn.type = 'button';
+        backBtn.className = 'bp-filter-pill';
+        backBtn.textContent = `← ${this.t().tabArchives}`;
+        backBtn.addEventListener('click', () => {
+          this.playSfx('back');
+          this.closeEmbeddedArchive();
+        });
+        filterStrip.appendChild(backBtn);
+
+        const catDefs: { id: string; label: string }[] =
+          src === 'steam'
+            ? [
+                { id: 'all', label: this.t().allFilter },
+                { id: 'not-installed', label: 'Not Installed' },
+                { id: 'installed', label: 'Installed' },
+                { id: 'most-played', label: 'Most Played' },
+              ]
+            : src === 'custom' || src.startsWith('key:')
+              ? [
+                  { id: 'all', label: this.t().allFilter },
+                  { id: 'nes', label: 'NES' },
+                  { id: 'snes', label: 'SNES' },
+                  { id: 'gba', label: 'GBA' },
+                  { id: 'sega', label: 'SEGA' },
+                  { id: 'ps1', label: 'PS1' },
+                  { id: 'flash', label: 'FLASH' },
+                ]
+              : src === 'ps1'
+                ? [
+                    { id: 'homebrew', label: 'Homebrew' },
+                    { id: 'netyaroze', label: 'Net Yaroze' },
+                    { id: 'demo', label: 'Demo Discs' },
+                  ]
+                : src === 'flash'
+                  ? [
+                      { id: 'popular-2p', label: 'Popular 2P' },
+                      { id: 'action', label: 'Action' },
+                      { id: 'fighting', label: 'Fighting' },
+                      { id: 'puzzle', label: 'Puzzle' },
+                      { id: 'racing', label: 'Racing' },
+                      { id: 'platformer', label: 'Platform' },
+                    ]
+                  : [
+                      { id: 'all', label: this.t().allFilter },
+                      { id: 'action', label: 'Action' },
+                      { id: 'platform', label: 'Platform' },
+                      { id: 'puzzle', label: 'Puzzle' },
+                      { id: 'rpg', label: 'RPG' },
+                      { id: 'shooter', label: 'Shooter' },
+                      { id: 'sports', label: 'Sports' },
+                    ];
+
+        for (const cat of catDefs) {
           const b = document.createElement('button');
           b.type = 'button';
-          b.className = 'bp-filter-pill' + (this.consoleFilter === c ? ' active' : '');
-          b.textContent = c === 'all' ? this.t().allFilter : c.toUpperCase();
-          b.dataset.bpCon = c;
+          b.className = 'bp-filter-pill' + (this.archiveCategory === cat.id ? ' active' : '');
+          b.textContent = cat.label;
           b.addEventListener('click', () => {
-            this.consoleFilter = c;
+            this.archiveCategory = cat.id;
+            this.archiveSteamLimit = 60;
             this.focusedIndex = 0;
-            filterStrip.querySelectorAll('button').forEach((x) => x.classList.toggle('active', x === b));
+            if (cat.id === 'most-played') this.archiveLetter = '';
             this.playSfx('tab');
-            this.renderCurrentTab();
+            if (src === 'nes' || src === 'gba' || src === 'ps1' || src === 'flash') {
+              void this.loadEmbeddedRemoteArchive(false);
+            } else {
+              this.renderCurrentTab();
+            }
           });
           filterStrip.appendChild(b);
+        }
+      } else {
+        filterStrip.classList.add('hidden');
+      }
+    }
+
+    // A–Z Letter Jump Strip inside Embedded Big Picture Archives (Steam, Catalog, Library Keys)
+    if (alphaStrip) {
+      const showAlpha =
+        inEmbeddedArchive &&
+        (this.selectedArchiveSource === 'steam' ||
+          this.selectedArchiveSource === 'custom' ||
+          Boolean(this.selectedArchiveSource?.startsWith('key:')));
+      alphaStrip.classList.toggle('hidden', !showAlpha);
+      if (showAlpha) {
+        alphaStrip.innerHTML = '';
+        let titles: string[] = [];
+        if (this.selectedArchiveSource === 'steam') {
+          titles = this.getFilteredArchiveSteamBase().map((g) => g.title);
+        } else if (this.selectedArchiveSource === 'custom') {
+          titles = this.bridge
+            .getCustomGames()
+            .filter((g) => this.archiveCategory === 'all' || g.consoleType === this.archiveCategory)
+            .map((g) => g.title);
+        } else if (this.selectedArchiveSource?.startsWith('key:')) {
+          const raw = this.selectedArchiveSource.slice(4);
+          const at = raw.indexOf('@');
+          const key = (at >= 0 ? raw.slice(0, at) : raw).toLowerCase();
+          const col = this.bridge.getMountedLibraries().find((c) => c.key.toLowerCase() === key);
+          titles = (col?.games || [])
+            .filter((g) => this.archiveCategory === 'all' || g.consoleType === this.archiveCategory)
+            .map((g) => g.title);
+        }
+        const counts = new Map<string, number>();
+        for (const ttl of titles) {
+          for (const l of this.getArchiveTitleLetters(ttl)) {
+            counts.set(l, (counts.get(l) || 0) + 1);
+          }
+        }
+        const letters = ['', '#', ...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('')];
+        for (const l of letters) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          const isAll = l === '';
+          const cnt = isAll ? titles.length : (counts.get(l) || 0);
+          btn.className = 'bp-alpha-btn' + (this.archiveLetter === l ? ' active' : '');
+          btn.textContent = isAll ? 'ALL' : l;
+          btn.disabled = !isAll && cnt === 0;
+          if (!isAll && cnt > 0) btn.title = `${l} (${cnt})`;
+          btn.addEventListener('click', () => {
+            if (isAll) {
+              this.archiveLetter = '';
+              this.archiveSteamLimit = 60;
+              this.focusedIndex = 0;
+              this.playSfx('tab');
+              this.renderCurrentTab();
+            } else {
+              this.jumpToArchiveLetter(l);
+            }
+          });
+          alphaStrip.appendChild(btn);
         }
       }
     }
@@ -1598,12 +2381,17 @@ export class BigPictureController {
       art.style.background = CONSOLE_ACCENTS[entry.consoleKey] || CONSOLE_ACCENTS.ps1;
       if (entry.coverUrl) {
         const img = document.createElement('img');
+        img.referrerPolicy = 'no-referrer';
         img.src = entry.coverUrl;
         img.alt = entry.title;
-        img.loading = 'lazy';
+        if (idx >= 16) img.loading = 'lazy';
         const directFallbacks = buildStationCoverFallbacks(entry).filter((u) => u !== entry.coverUrl);
         let fbIdx = 0;
         let triedApi = false;
+        const canResolveCover =
+          entry.kind === 'local' ||
+          entry.kind === 'server' ||
+          (entry.kind === 'console' && Boolean(entry.coverLookupTitle));
         img.onerror = () => {
           if (fbIdx < directFallbacks.length) {
             const nextUrl = directFallbacks[fbIdx++];
@@ -1618,14 +2406,14 @@ export class BigPictureController {
             }
             return;
           }
-          if (!triedApi && (entry.kind === 'local' || entry.kind === 'server')) {
+          if (!triedApi && canResolveCover) {
             triedApi = true;
             const srv = (this.bridge.getSettings().serverUrl || '').trim() || 'https://mrtcade.online';
             const hashKey = entry.hash || (entry.steamAppId ? `STEAM_${entry.steamAppId}` : '');
             void mediaBackup
               .resolveCoverArt(srv, {
                 hash: hashKey,
-                title: entry.title,
+                title: entry.coverLookupTitle || entry.title,
                 system: entry.steamAppId ? 'steam' : entry.consoleKey,
                 steamAppId: entry.steamAppId,
                 force: true,
@@ -1693,7 +2481,8 @@ export class BigPictureController {
       meta.append(t, sub);
 
       card.append(art, meta);
-      card.addEventListener('mouseenter', () => {
+      card.addEventListener('pointerenter', (ev) => {
+        if (ev.pointerType !== 'mouse') return;
         if (this.focusedIndex !== idx) {
           this.focusedIndex = idx;
           this.syncFocusVisuals(false);
@@ -1701,6 +2490,13 @@ export class BigPictureController {
       });
       card.addEventListener('click', () => {
         card.blur();
+        const isTouch = document.body.classList.contains('is-mobile') || document.body.classList.contains('is-apk');
+        if (isTouch && this.focusedIndex !== idx) {
+          this.focusedIndex = idx;
+          this.playSfx('move');
+          this.syncFocusVisuals(true);
+          return;
+        }
         this.focusedIndex = idx;
         this.syncFocusVisuals(false);
         this.triggerEntry(entry, false);
@@ -1717,7 +2513,11 @@ export class BigPictureController {
     const srv = (this.bridge.getSettings().serverUrl || '').trim() || 'https://mrtcade.online';
     const queue = this.visibleEntries
       .map((entry, idx) => ({ entry, idx }))
-      .filter(({ entry }) => (entry.kind === 'local' || entry.kind === 'server') && !entry.coverUrl);
+      .filter(
+        ({ entry }) =>
+          !entry.coverUrl &&
+          (entry.kind === 'local' || entry.kind === 'server' || (entry.kind === 'console' && Boolean(entry.coverLookupTitle)))
+      );
     if (queue.length === 0) return;
 
     let cursor = 0;
@@ -1726,7 +2526,7 @@ export class BigPictureController {
         const item = queue[cursor++];
         const coverUrl = await mediaBackup.resolveCoverArt(srv, {
           hash: item.entry.hash || (item.entry.steamAppId ? `STEAM_${item.entry.steamAppId}` : ''),
-          title: item.entry.title,
+          title: item.entry.coverLookupTitle || item.entry.title,
           system: item.entry.steamAppId ? 'steam' : item.entry.consoleKey,
           steamAppId: item.entry.steamAppId,
         });
@@ -1736,6 +2536,7 @@ export class BigPictureController {
         const art = card?.querySelector<HTMLElement>('.bp-card-art');
         if (art && !art.querySelector('img')) {
           const img = document.createElement('img');
+          img.referrerPolicy = 'no-referrer';
           img.src = coverUrl;
           img.alt = item.entry.title;
           img.loading = 'lazy';
@@ -1837,13 +2638,14 @@ export class BigPictureController {
       if (playBtn) {
         const t = this.t();
         playBtn.textContent =
-          entry.kind === 'setting'
+          entry.actionLabel ||
+          (entry.kind === 'setting'
             ? t.toggleBtn
             : entry.kind === 'room'
               ? t.joinBtn
               : entry.kind === 'archive'
                 ? t.openBtn
-                : t.playBtn;
+                : t.playBtn);
       }
       if (backdrop) {
         if (entry.coverUrl) {
@@ -2777,7 +3579,10 @@ export class BigPictureController {
 
     const poll = (now: number) => {
       if (!this.active) return;
-      if (this.externalRunning) {
+      const rpViewer = document.getElementById('rp-viewer');
+      const rpModal = document.getElementById('remote-play-modal') as HTMLDialogElement | null;
+      const rpBusy = Boolean((rpViewer && !rpViewer.classList.contains('hidden')) || rpModal?.open);
+      if (this.externalRunning || rpBusy) {
         this.padRaf = requestAnimationFrame(poll);
         return;
       }
@@ -2879,7 +3684,9 @@ export class BigPictureController {
             }
             if (justPressed(1)) {
               this.playSfx('back');
-              if (this.activeTab === 'systems' && this.selectedSystemId) {
+              if (this.activeTab === 'archives' && this.selectedArchiveSource) {
+                this.closeEmbeddedArchive();
+              } else if (this.activeTab === 'systems' && this.selectedSystemId) {
                 this.selectedSystemId = null;
                 this.focusedIndex = 0;
                 this.renderCurrentTab();
@@ -2937,9 +3744,10 @@ export class BigPictureController {
     if (subEl) subEl.textContent = `${emuName}…`;
     ov?.classList.remove('hidden');
 
+    const basePt = this.bridge.getStationPlaytime(game.id);
     const res = await this.bridge.launchStationGame(game, (st) => {
       if (st && st.running) {
-        if (subEl) subEl.textContent = `${emuName} · ${formatPlaytime(st.elapsedSec)}`;
+        if (subEl) subEl.textContent = `${emuName} · ${formatPlaytime(basePt + st.elapsedSec)}`;
       } else {
         this.externalRunning = false;
         ov?.classList.add('hidden');

@@ -7,9 +7,22 @@
     <meta name="mobile-web-app-capable" content="yes" />
     <title>mrtcade</title>
     <script>
-      if (location.search.indexOf('autobp=1') !== -1) {
-        document.documentElement.classList.add('bp-autoboot-cover');
-      }
+      (function () {
+        var qs = location.search || '';
+        var autoBp = qs.indexOf('autobp=1') !== -1;
+        if (!autoBp && qs.indexOf('join=') === -1) {
+          try {
+            var raw = localStorage.getItem('mrtcade.settings.v1');
+            if (raw) {
+              var s = JSON.parse(raw);
+              if (s && s.bpAlwaysStart === true && s.profileConfigured !== false) autoBp = true;
+            }
+          } catch (e) {}
+        }
+        if (autoBp) {
+          document.documentElement.classList.add('bp-autoboot-cover');
+        }
+      })();
     </script>
     <link
       rel="icon"
@@ -35,7 +48,7 @@
             <path d="M8 17.5h1.5M11.25 17.5h1.5M14.5 17.5H16" />
           </svg>
           <span>mrt<b>cade</b></span>
-          <span class="ver-chip">v3.0</span>
+          <span class="ver-chip">v3.1</span>
           <span id="runtime-badge" class="runtime-badge">WEB</span>
         </div>
 
@@ -56,7 +69,6 @@
           <i id="pad-led" class="led"></i>
           <span id="pad-text" data-i18n="padDefault">klavye + fare</span>
         </div>
-        <span id="fakeip-pill" class="fakeip-pill hidden">SANAL IP: —</span>
         <div class="indicator">
           <i id="conn-led" class="led"></i>
           <span id="conn-text" data-i18n="connOffline">çevrimdışı</span>
@@ -68,6 +80,15 @@
 
         <button id="btn-mobile-search" class="btn btn-ghost icon-btn mobile-only" type="button" title="Ara">
           <svg class="i" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7" /><path d="M20 20l-3.5-3.5" /></svg>
+        </button>
+
+        <button id="btn-remote-play-top" class="btn btn-ghost friends-top-btn" type="button" title="Remote Play (PC to Tablet)">
+          <svg class="i" viewBox="0 0 24 24"><rect x="2" y="4" width="14" height="10" rx="1.8"/><path d="M6 17h6M9 14v3"/><rect x="15" y="10" width="7" height="10" rx="1.5" fill="var(--bg)"/><path d="M18.5 17.5h.01"/></svg>
+        </button>
+
+        <button id="btn-downloads-top" class="btn btn-ghost friends-top-btn" type="button" title="Downloads">
+          <svg class="i" viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M4 19h16"/></svg>
+          <span id="top-dl-badge" class="fr-top-count hidden">0</span>
         </button>
 
         <button id="btn-friends-top" class="btn btn-ghost friends-top-btn" type="button" data-i18n-title="tabFriends" title="Friends">
@@ -122,7 +143,7 @@
                 <span id="hub-hero-console" class="hub-badge">NES · SNES · GBA · SEGA · PS1 · FLASH</span>
                 <span id="hub-hero-time" class="hub-hero-time" data-i18n="hubHeroReady">Hazır</span>
               </div>
-              <h1 id="hub-hero-title" class="hub-hero-title">mrtcade v3.0</h1>
+              <h1 id="hub-hero-title" class="hub-hero-title">mrtcade v3.1</h1>
               <p id="hub-hero-sub" class="hub-hero-sub" data-i18n="hubHeroDefaultSub">Kütüphanenden bir oyun seç, pencereye ROM sürükle-bırak veya aşağıdaki açık arşivlerden tek tıkla başlat.</p>
               <div class="hub-hero-actions">
                 <button id="btn-hero-play" class="btn" type="button" data-i18n="heroPlaySolo">▶ Tek Kişilik Oyna</button>
@@ -160,6 +181,10 @@
             <button type="button" class="arch-chip-card" data-open-arch="flash">
               <strong data-i18n="hubArchFlash">Flash Arşivi</strong>
               <span>Internet Archive · 100K+ SWF</span>
+            </button>
+            <button type="button" class="arch-chip-card" data-open-arch="steam">
+              <strong>Steam Library</strong>
+              <span>A–Z · 1-Click Install &amp; Play</span>
             </button>
           </div>
 
@@ -226,6 +251,22 @@
             <canvas id="emu-canvas" width="256" height="240"></canvas>
             <video id="remote-video" class="remote-video hidden" autoplay playsinline></video>
             <div class="scanlines"></div>
+            <div id="speedrun-hud" class="speedrun-hud hidden" aria-label="Speedrun Timer">
+              <div class="sr-top">
+                <span id="sr-split-name">Run</span>
+                <span id="sr-delta" class="sr-delta"></span>
+              </div>
+              <div id="sr-igt" class="sr-igt">00:00.00</div>
+              <div class="sr-sub">
+                <span id="sr-rta">RTA 00:00.00</span>
+                <span id="sr-pb"></span>
+              </div>
+              <div class="sr-actions">
+                <button id="sr-btn-split" type="button">Split</button>
+                <button id="sr-btn-reset" type="button">Reset</button>
+                <button id="sr-btn-hide" type="button">Hide</button>
+              </div>
+            </div>
             <!-- Bağlantı / ROM Transfer Durum Katmanı (Mobilde siyah ekran yerine canlı bilgi gösterir) -->
             <div id="stage-status-overlay" class="stage-status-overlay hidden">
               <div class="sso-card">
@@ -578,7 +619,7 @@
           <input id="ob-nick" class="text-input ob-input" type="text" maxlength="20" autocomplete="off" placeholder="" required />
           <div class="ob-preview">
             <span data-i18n="obPreviewLbl">Canlı Lobide Görünümün:</span>
-            <strong id="ob-preview-chip"><svg class="i" viewBox="0 0 24 24" style="width:14px;height:14px;vertical-align:-2px;margin-right:4px;"><circle cx="12" cy="8" r="4"/><path d="M4.5 20a7.5 7.5 0 0 1 15 0"/></svg>Oyuncu · 10.64.x.y</strong>
+            <strong id="ob-preview-chip"><svg class="i" viewBox="0 0 24 24" style="width:14px;height:14px;vertical-align:-2px;margin-right:4px;"><circle cx="12" cy="8" r="4"/><path d="M4.5 20a7.5 7.5 0 0 1 15 0"/></svg>Oyuncu</strong>
           </div>
           <div id="ob-err" class="ob-err"></div>
         </div>
@@ -782,8 +823,8 @@
             <div class="field stack">
               <span class="lbl" data-i18n="lblCustomIntro">Topluluk Açılış Efektleri (Açık Kaynak)</span>
               <div class="theme-actions">
-                <input id="intro-file-input" type="file" accept=".json" hidden />
-                <button id="btn-import-intro" class="btn btn-sm" type="button" data-i18n="btnImportIntro">Açılış efekti yükle (.json)</button>
+                <input id="intro-file-input" type="file" accept=".json,.html,.htm,.webm,.mp4" hidden />
+                <button id="btn-import-intro" class="btn btn-sm" type="button" data-i18n="btnImportIntro">Açılış efekti yükle (.json / .html / .mp4)</button>
                 <button id="btn-export-intro-tpl" class="btn btn-sm btn-ghost" type="button" data-i18n="btnExportIntro">Şablon indir</button>
                 <button id="btn-delete-intro" class="btn btn-sm btn-ghost hidden" type="button" data-i18n="btnDeleteIntro">Seçili özel efekti sil</button>
               </div>
@@ -950,6 +991,21 @@
               <select id="s-padindex" data-setting="padIndex" data-type="number"></select>
             </div>
             <div class="field">
+              <label for="s-controller-visual">Controller Visual &amp; Prompts</label>
+              <select id="s-controller-visual" data-setting="controllerVisual">
+                <option value="auto">Auto-Detect (Recommended)</option>
+                <option value="dualsense">PlayStation 5 DualSense</option>
+                <option value="dualshock4">PlayStation 4 DualShock 4</option>
+                <option value="xbox">Xbox Series / One</option>
+                <option value="switch">Nintendo Switch Pro</option>
+                <option value="arcade">Retro Arcade Fightstick</option>
+              </select>
+              <span class="hint">Pick your controller to preview live inputs, triggers &amp; sticks in real time across PC and Android.</span>
+            </div>
+            <div class="field stack">
+              <div id="controller-visualizer-host" class="cv-card"></div>
+            </div>
+            <div class="field">
               <label for="s-deadzone" data-i18n="lblDeadzone">Analog ölü bölge</label>
               <div class="range-wrap">
                 <input id="s-deadzone" type="range" min="5" max="90" data-setting="deadzone" />
@@ -998,10 +1054,17 @@
             <div class="field">
               <label for="s-privacy-mode" data-i18n="lblPrivacy">Ağ gizlilik modu</label>
               <select id="s-privacy-mode" data-setting="privacyMode">
-                <option value="relay-fake-ip" data-i18n="optPrivacyRelay">Şifreli Aktarım Köprüsü (Gerçek IP gizli · 10.64.x.y)</option>
+                <option value="relay-fake-ip" data-i18n="optPrivacyRelay">Şifreli Aktarım Köprüsü (Gerçek IP gizli)</option>
                 <option value="direct-p2p" data-i18n="optPrivacyDirect">Doğrudan P2P (en düşük ping)</option>
               </select>
               <span class="hint" data-i18n="hintPrivacy">Aktarım sunucusu aktifken gerçek ev IP adresin karşı tarafa gönderilmez.</span>
+            </div>
+            <div class="field" id="net-virtual-ip-row">
+              <label data-i18n="pillVirtualIp">Relay Virtual IP</label>
+              <div class="net-vip-box">
+                <code id="net-virtual-ip-val">—</code>
+              </div>
+              <span class="hint" data-i18n="hintVirtualIp">Assigned automatically when connected through the encrypted relay.</span>
             </div>
             <div class="field">
               <label for="s-public-room" data-i18n="lblPublicRoom">Odayı canlı lobide göster</label>
@@ -1055,6 +1118,65 @@
               <button id="btn-resync" class="btn" type="button" disabled data-i18n="btnResync">Şimdi eşitle</button>
               <span class="hint" data-i18n="hintResync">İki ekranda farklı şeyler görüyorsanız oda sahibinin oyun durumunu karşıya gönderir.</span>
             </div>
+
+            <div class="field" style="margin-top:16px;padding-top:14px;border-top:1px solid var(--line);">
+              <span class="lbl" style="color:var(--signal);">Remote Play &amp; WebRTC Stream Quality</span>
+              <span class="hint">Controls both PC ↔ Tablet Remote Play (Experimental) and Web/Flash 60fps Host Streaming.</span>
+            </div>
+            <div class="field">
+              <label for="s-rp-res">Stream Resolution</label>
+              <select id="s-rp-res" data-setting="rpResolution">
+                <option value="540p">540p (960×540 · Fastest Wi-Fi)</option>
+                <option value="720p">720p (1280×720 · Balanced · Recommended)</option>
+                <option value="1080p">1080p (1920×1080 · Sharp)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="s-rp-fps">Target Frame Rate</label>
+              <select id="s-rp-fps" data-setting="rpFps">
+                <option value="60">60 FPS (Smooth)</option>
+                <option value="30">30 FPS (Lower Bandwidth)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="s-rp-transport">Remote Play Transport</label>
+              <select id="s-rp-transport" data-setting="rpTransport">
+                <option value="direct-fast">Direct Ultra-Low Latency (Single-Encode · Recommended)</option>
+                <option value="webrtc-h264">WebRTC H.264 Constrained Baseline</option>
+              </select>
+              <span class="hint">Direct Ultra-Low Latency skips double-encoding &amp; Android H.264 B-frame buffering for snappy 60 FPS control.</span>
+            </div>
+            <div class="field">
+              <label for="s-rp-bitrate">WebRTC Video Bitrate (Mbps)</label>
+              <div class="range-wrap">
+                <input id="s-rp-bitrate" type="range" min="2" max="20" step="1" data-setting="rpBitrateMbps" />
+                <output data-out="rpBitrateMbps"></output>
+              </div>
+            </div>
+            <div class="field">
+              <label for="s-rp-jpegq">Direct Frame Quality (%)</label>
+              <div class="range-wrap">
+                <input id="s-rp-jpegq" type="range" min="45" max="90" step="1" data-setting="rpJpegQuality" />
+                <output data-out="rpJpegQuality"></output>
+              </div>
+            </div>
+            <div class="field">
+              <label for="s-rp-audio">Stream PC Game Audio</label>
+              <input id="s-rp-audio" class="switch" type="checkbox" data-setting="rpAudioEnabled" />
+              <span class="hint">Streams live Windows WASAPI Loopback PCM audio over a dedicated DataChannel directly to your tablet.</span>
+            </div>
+            <div class="field">
+              <label for="s-rp-audio-vol">Remote Audio Volume</label>
+              <div class="range-wrap">
+                <input id="s-rp-audio-vol" type="range" min="0" max="100" step="5" data-setting="rpAudioVolume" />
+                <output data-out="rpAudioVolume"></output>
+              </div>
+            </div>
+            <div class="field">
+              <label for="s-rp-direct-only">Force Direct LAN / P2P Only (No Relay)</label>
+              <input id="s-rp-direct-only" class="switch" type="checkbox" data-setting="rpDirectP2POnly" />
+              <span class="hint">Best on local Wi-Fi — bypasses TURN relay servers for minimal ping.</span>
+            </div>
           </section>
 
           <!-- Depolama & Önbellek Yöneticisi -->
@@ -1097,6 +1219,8 @@
                 <button id="btn-station-init-root" class="btn btn-sm btn-accent" type="button" data-i18n="stBtnInitRoot">Create Subfolders &amp; Map</button>
                 <button id="btn-station-detect" class="btn btn-sm" type="button" data-i18n="stBtnDetect">Auto-Detect Emulators</button>
                 <button id="btn-station-scan" class="btn btn-sm" type="button" data-i18n="stBtnScan">Scan All Folders</button>
+                <button id="btn-station-add-game" class="btn btn-sm btn-accent" type="button">+ Add Game (EXE/ISO)</button>
+                <button id="btn-station-restore-hidden" class="btn btn-sm" type="button">Restore Hidden</button>
                 <label class="st-steam-chk">
                   <input id="s-station-steam" type="checkbox" checked />
                   <span data-i18n="stIncludeSteam">Include Steam Library</span>
@@ -1218,8 +1342,9 @@
                 <form id="app-otp-form" class="ps-auth-grid hidden">
                   <div id="app-otp-hint" class="hint" data-i18n="accOtpHint">E-postana gelen 6 haneli doğrulama kodunu gir.</div>
                   <input id="app-otp-code" class="text-input" type="text" inputmode="numeric" maxlength="6" placeholder="123456" />
-                  <div style="display:flex;gap:6px;">
+                  <div style="display:flex;gap:6px;flex-wrap:wrap;">
                     <button class="btn btn-sm btn-accent" type="submit" data-i18n="accVerifyBtn">Doğrula</button>
+                    <button id="app-otp-resend" class="btn btn-sm" type="button">Resend Email</button>
                     <button id="app-otp-back" class="btn btn-sm btn-ghost" type="button" data-i18n="accBackBtn">Geri</button>
                   </div>
                 </form>
@@ -1346,6 +1471,7 @@
           <button type="button" class="flib-src-btn" data-arch-src="gba">GBA</button>
           <button type="button" class="flib-src-btn" data-arch-src="ps1" data-i18n="archTabPs1">PS1 Açık</button>
           <button type="button" class="flib-src-btn" data-arch-src="flash">Flash 100K+</button>
+          <button type="button" class="flib-src-btn" data-arch-src="steam">Steam</button>
           <span id="flib-key-tabs" class="flib-key-tabs"></span>
           <button type="button" id="btn-flib-add-key" class="flib-src-btn flib-key-add">
             <svg class="i" viewBox="0 0 24 24" style="width:13px;height:13px;margin-right:4px;vertical-align:-2px;"><circle cx="8" cy="12" r="4"/><path d="M12 12h9M17 12v3M20 12v2.5"/></svg>
@@ -1354,6 +1480,7 @@
         </div>
 
         <div id="flib-cats" class="flib-cats"></div>
+        <div id="flib-alpha" class="flib-alpha hidden" aria-label="Jump to letter"></div>
 
         <div class="flib-body">
           <div id="flib-grid" class="flib-grid"></div>
@@ -1406,6 +1533,24 @@
         <button id="btn-update-later" class="btn btn-ghost btn-sm" type="button" data-i18n="updBtnLater">Sonra</button>
       </div>
     </div>
+
+    <dialog id="downloads-modal" class="dl-modal">
+      <div class="dl-modal-head">
+        <div class="dl-modal-title">
+          <svg class="i" viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M4 19h16"/></svg>
+          <div>
+            <h2>Downloads</h2>
+            <span id="desktop-dl-summary" class="hint" style="margin:0;">Live Steam &amp; mrtcade download tracker</span>
+          </div>
+        </div>
+        <div class="dl-modal-actions">
+          <button id="btn-dl-open-steam" class="btn btn-sm btn-ghost" type="button">Open Steam Downloads</button>
+          <button id="btn-dl-clear" class="btn btn-sm btn-ghost" type="button">Clear Completed</button>
+          <button id="btn-dl-close" class="btn btn-sm btn-ghost" type="button" aria-label="Close">×</button>
+        </div>
+      </div>
+      <div id="desktop-downloads-body" class="dl-modal-body"></div>
+    </dialog>
 
     <!-- Steam-Benzeri Geniş Ekran Modu (Big Picture 2.0 / TV Arcade Mode) -->
     <div id="bp-root" class="bp-root hidden" role="dialog" aria-label="Geniş Ekran Modu">
@@ -1460,6 +1605,7 @@
             <button type="button" class="bp-tab" data-bp-tab="library">Kütüphane</button>
             <button type="button" class="bp-tab" data-bp-tab="lobby">Canlı Odalar</button>
             <button type="button" class="bp-tab" data-bp-tab="archives">Arşivler</button>
+            <button type="button" class="bp-tab" data-bp-tab="downloads">Downloads<span id="bp-dl-badge" class="bp-dl-badge hidden"></span></button>
             <button type="button" class="bp-tab" data-bp-tab="settings">Ayarlar</button>
           </nav>
 
@@ -1467,6 +1613,10 @@
             <button id="bp-online-pill" class="bp-chip bp-online-pill" type="button" title="Canlı Odalar">
               <span class="bp-online-dot"></span>
               <span id="bp-online-txt">0 çevrimiçi</span>
+            </button>
+            <button id="bp-remote-play-btn" class="bp-chip bp-rp-chip" type="button" title="Remote Play (PC to Tablet)">
+              <svg class="i" viewBox="0 0 24 24"><rect x="2" y="4" width="14" height="10" rx="1.8"/><path d="M6 17h6M9 14v3"/><rect x="15" y="10" width="7" height="10" rx="1.5"/><path d="M18.5 17.5h.01"/></svg>
+              <span>Remote Play</span>
             </button>
             <button id="bp-friends-btn" class="bp-chip bp-friends-chip" type="button" data-i18n-title="tabFriends" title="Friends">
               <svg class="i" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
@@ -1509,12 +1659,14 @@
           </div>
           <span id="bp-shelf-label" class="bp-shelf-label"></span>
         </div>
+        <div id="bp-alpha-strip" class="bp-alpha-strip hidden" aria-label="Jump to letter"></div>
 
         <section class="bp-shelf-wrap">
           <div id="bp-carousel" class="bp-carousel"></div>
         </section>
 
         <section id="bp-settings-host" class="bp-settings-host hidden" aria-label="Settings"></section>
+        <section id="bp-downloads-host" class="bp-downloads-host hidden" aria-label="Downloads"></section>
 
         <div id="bp-ext-overlay" class="bp-ext-overlay hidden" aria-live="polite">
           <div class="bp-ext-card">
@@ -2062,6 +2214,184 @@
       </div>
     </div>
 
+    <!-- Remote Play Modal (Persistent PC <-> Tablet Pairing + Remote PC Game Launcher) -->
+    <dialog id="remote-play-modal" class="rp-modal">
+      <div class="rp-modal-head">
+        <div class="rp-modal-title">
+          <svg class="i" viewBox="0 0 24 24"><rect x="2" y="4" width="14" height="10" rx="1.8"/><path d="M6 17h6M9 14v3"/><rect x="15" y="10" width="7" height="10" rx="1.5"/><path d="M18.5 17.5h.01"/></svg>
+          <strong>Remote Play · PC to Tablet</strong>
+        </div>
+        <button id="btn-rp-close" class="btn btn-ghost btn-sm" type="button" aria-label="Close">×</button>
+      </div>
+      <div class="rp-exp-banner">
+        <b>Experimental</b>
+        <span>PC ↔ Tablet Remote Play is actively being polished. For best performance, use 5 GHz Wi-Fi and Direct Fast transport in Settings → Network.</span>
+      </div>
+      <div class="rp-tabs">
+        <button id="rp-tab-client" class="rp-tab on" type="button">Paired PCs</button>
+        <button id="rp-tab-host" class="rp-tab" type="button">This PC (Host)</button>
+      </div>
+
+      <!-- Tab 1: Paired PCs & Remote PC Game Library (Tablet / Client) -->
+      <div id="rp-pane-client" class="rp-pane">
+        <div id="rp-paired-view">
+          <p class="hint" style="margin:0 0 10px;">Pair your PC once with a 6-character code. After pairing, browse and launch games on your PC anytime with zero codes.</p>
+          <div class="rp-subhead">
+            <span>Paired Computers</span>
+            <button id="btn-rp-refresh-hosts" class="btn btn-ghost btn-sm" type="button">Refresh</button>
+          </div>
+          <label class="rp-opt-row" style="margin-bottom:8px;cursor:pointer;font-size:12px;color:var(--mute);">
+            <span>Force Direct LAN / P2P Only (Zero Relay Lag on Wi-Fi)</span>
+            <input id="rp-direct-p2p-chk" type="checkbox" />
+          </label>
+          <div id="rp-paired-hosts-list" class="rp-hosts-list">
+            <div class="rp-empty">No paired PCs yet. Generate a 1-time Pair Code on your PC and enter it below.</div>
+          </div>
+          <div class="rp-subhead" style="margin-top:12px;">
+            <span>Pair a New PC (1-Time Code)</span>
+          </div>
+          <div class="rp-join-row">
+            <input id="rp-pair-code-input" type="text" maxlength="6" placeholder="6-CHAR CODE" autocomplete="off" spellcheck="false" />
+            <button id="btn-rp-pair-claim" class="btn btn-accent" type="button">Pair PC</button>
+          </div>
+          <div id="rp-client-status" class="hint" style="margin:8px 0 0;"></div>
+        </div>
+
+        <!-- Remote PC Game Library View -->
+        <div id="rp-remote-lib-view" class="rp-remote-lib hidden">
+          <div class="rp-lib-top">
+            <button id="btn-rp-lib-back" class="btn btn-ghost btn-sm" type="button">← Back</button>
+            <strong id="rp-lib-host-name" class="rp-lib-host-name">PC Library</strong>
+            <div class="rp-lib-top-acts">
+              <button id="btn-rp-lib-desktop" class="btn btn-sm" type="button">Stream Desktop</button>
+              <button id="btn-rp-lib-stopgame" class="btn btn-sm btn-danger hidden" type="button">Stop Game</button>
+            </div>
+          </div>
+          <div class="rp-lib-bar">
+            <input id="rp-lib-search" type="text" placeholder="Search games installed on your PC..." autocomplete="off" />
+          </div>
+          <div id="rp-lib-filters" class="rp-lib-filters"></div>
+          <div id="rp-lib-status" class="hint" style="margin:0 0 8px;"></div>
+          <div id="rp-lib-grid" class="rp-lib-grid"></div>
+        </div>
+      </div>
+
+      <!-- Tab 2: This PC (Host Setup & Paired Tablets) -->
+      <div id="rp-pane-host" class="rp-pane hidden">
+        <p class="hint" style="margin:0 0 10px;">Keep mrtcade open on this PC so your paired tablets can browse your library, launch games, and stream automatically without touching the PC.</p>
+        <div class="rp-host-opts">
+          <label class="rp-opt-row" style="cursor:pointer;">
+            <span>Keep PC Online &amp; Ready for Paired Tablets</span>
+            <input id="rp-host-ready-chk" type="checkbox" checked />
+          </label>
+          <label class="rp-opt-row">
+            <span>Stream Quality</span>
+            <select id="rp-host-quality">
+              <option value="720p60" selected>720p · 60 FPS (Fast · 8 Mbps)</option>
+              <option value="1080p30">1080p · 30 FPS (Sharp · 10 Mbps)</option>
+              <option value="1080p60">1080p · 60 FPS (Ultra · 12 Mbps)</option>
+              <option value="display60">60 FPS + Audio (Manual Picker)</option>
+            </select>
+          </label>
+          <div class="rp-perms">
+            <label><input id="rp-perm-kbd" type="checkbox" checked /> Allow Keyboard</label>
+            <label><input id="rp-perm-mouse" type="checkbox" checked /> Allow Mouse</label>
+            <label><input id="rp-perm-pad" type="checkbox" checked /> Allow Gamepad</label>
+          </div>
+        </div>
+        <div class="rp-host-actions">
+          <button id="btn-rp-pair-open" class="btn btn-accent" type="button">Generate 1-Time Pair Code</button>
+          <button id="btn-rp-manual-capture" class="btn" type="button">Capture With Audio</button>
+          <button id="btn-rp-stop-host" class="btn btn-danger hidden" type="button">Stop Stream</button>
+        </div>
+        <div id="rp-host-code-box" class="rp-code-box hidden">
+          <span class="rp-code-lbl">1-TIME PAIR CODE</span>
+          <strong id="rp-host-code-val">------</strong>
+          <button id="btn-rp-copy-code" class="btn btn-sm" type="button">Copy</button>
+        </div>
+        <div id="rp-host-status" class="hint" style="margin:8px 0 6px;"></div>
+        <div id="rp-vigem-status" class="hint" style="margin:0 0 10px;"></div>
+        <div class="rp-subhead">
+          <span>Paired Tablets &amp; Devices</span>
+        </div>
+        <div id="rp-paired-clients-list" class="rp-hosts-list">
+          <div class="rp-empty">No paired tablets yet. Click "Generate 1-Time Pair Code" above.</div>
+        </div>
+      </div>
+    </dialog>
+
+    <!-- Remote Play Full-Screen Tablet / Client Viewer -->
+    <div id="rp-viewer" class="rp-viewer hidden" aria-hidden="true">
+      <video id="rp-video" autoplay playsinline muted poster="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="></video>
+      <canvas id="rp-direct-canvas" class="rp-direct-canvas hidden"></canvas>
+      <div id="rp-loading-overlay" class="rp-loading-overlay">
+        <div class="rp-spinner"></div>
+        <strong id="rp-loading-title">Connecting to PC…</strong>
+        <span id="rp-loading-sub">Starting low-latency Direct P2P video &amp; audio stream</span>
+      </div>
+      <div id="rp-viewer-bar" class="rp-viewer-bar">
+        <span id="rp-viewer-title" class="rp-viewer-title">Remote PC</span>
+        <span id="rp-viewer-stats" class="rp-stat-pill">CONNECTING</span>
+        <span id="rp-pad-badge" class="rp-stat-pill ok hidden">PAD</span>
+        <div class="rp-viewer-ctrls">
+          <button id="btn-rp-open-games" class="btn btn-sm" type="button">Games</button>
+          <button id="btn-rp-stop-game" class="btn btn-sm" type="button">Stop Game</button>
+          <select id="rp-viewer-res" class="rp-mini-sel" title="Live Stream Resolution">
+            <option value="540p">540p</option>
+            <option value="720p" selected>720p</option>
+            <option value="1080p">1080p</option>
+          </select>
+          <button id="btn-rp-transport" class="btn btn-sm" type="button" title="Switch Direct Ultra-Low Latency vs H.264">Direct</button>
+          <button id="btn-rp-audio-mute" class="btn btn-sm on" type="button" title="Mute / Unmute PC Audio">Audio: On</button>
+          <button id="btn-rp-pad-preset" class="btn btn-sm" type="button" title="Switch between Native Xbox 360 Controller vs PC Keyboard+Mouse">Pad: KB+Mouse</button>
+          <button id="btn-rp-mode-mouse" class="btn btn-sm on" type="button">Mouse</button>
+          <button id="btn-rp-mode-pad" class="btn btn-sm" type="button">Gamepad</button>
+          <button id="btn-rp-mode-kbd" class="btn btn-sm" type="button">Keyboard</button>
+          <button id="btn-rp-unmute" class="btn btn-sm hidden" type="button">Unmute</button>
+          <button id="btn-rp-fullscreen" class="btn btn-sm" type="button">Full</button>
+          <button id="btn-rp-disconnect" class="btn btn-sm btn-danger" type="button">Exit</button>
+        </div>
+      </div>
+      <input id="rp-kbd-trap" class="rp-kbd-trap" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" />
+      <div id="rp-touch-pad" class="rp-touch-pad hidden">
+        <div class="rp-dpad">
+          <button type="button" class="rp-pad-btn rp-up" data-rp-key="KeyW">W</button>
+          <button type="button" class="rp-pad-btn rp-left" data-rp-key="KeyA">A</button>
+          <button type="button" class="rp-pad-btn rp-down" data-rp-key="KeyS">S</button>
+          <button type="button" class="rp-pad-btn rp-right" data-rp-key="KeyD">D</button>
+        </div>
+        <div class="rp-abtn-cluster">
+          <button type="button" class="rp-pad-btn rp-act" data-rp-key="ShiftLeft">SHF</button>
+          <button type="button" class="rp-pad-btn rp-act" data-rp-key="KeyE">E</button>
+          <button type="button" class="rp-pad-btn rp-act" data-rp-key="Space">SPC</button>
+          <button type="button" class="rp-pad-btn rp-act" data-rp-key="Escape">ESC</button>
+          <button type="button" class="rp-pad-btn rp-mouse-b" data-rp-mbtn="0">LMB</button>
+          <button type="button" class="rp-pad-btn rp-mouse-b" data-rp-mbtn="2">RMB</button>
+        </div>
+      </div>
+    </div>
+
     <script type="module" src="/src/main.ts"></script>
-  </body>
+    <!-- Touch-First Mobile 2-Tap Game Action Sheet (Android / Mobile) -->
+  <div id="mobile-game-sheet" class="mobile-game-sheet hidden" aria-hidden="true">
+    <div class="mgs-backdrop" id="mgs-backdrop"></div>
+    <div class="mgs-drawer" role="dialog" aria-modal="true">
+      <div class="mgs-handle"></div>
+      <div class="mgs-head">
+        <div class="mgs-cover" id="mgs-cover"></div>
+        <div class="mgs-meta">
+          <span class="mgs-badge" id="mgs-badge">NES</span>
+          <h3 id="mgs-title">Game Title</h3>
+          <p id="mgs-sub">—</p>
+        </div>
+      </div>
+      <div class="mgs-actions">
+        <button id="mgs-btn-play" class="btn btn-accent" type="button">Play</button>
+        <button id="mgs-btn-host" class="btn" type="button">Host Room</button>
+        <button id="mgs-btn-close" class="btn" type="button">Close</button>
+      </div>
+    </div>
+  </div>
+
+</body>
 </html>

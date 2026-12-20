@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>mrtcade Self-Host Server GUI</title>
+<style>
+  :root { --bg:#0d0c0b; --panel:#161513; --panel2:#1d1b18; --line:#2d2924; --text:#efe9dc; --mute:#9c9487; --acc:#ff6a2b; --ok:#34d399; --bad:#f87171; }
+  * { box-sizing:border-box; margin:0; padding:0; }
+  body { background:var(--bg); color:var(--text); font:14px/1.5 system-ui,-apple-system,sans-serif; padding:26px 20px 60px; max-width:1040px; margin:0 auto; }
+  header { display:flex; justify-content:space-between; align-items:center; gap:14px; flex-wrap:wrap; margin-bottom:20px; }
+  h1 { font-size:24px; letter-spacing:-0.02em; }
+  .sub { color:var(--mute); font-size:13.5px; margin-top:2px; }
+  .pill { display:inline-flex; align-items:center; gap:6px; padding:4px 10px; border-radius:999px; border:1px solid var(--line); background:var(--panel2); font-size:12px; color:var(--mute); }
+  .pill.ok { border-color:rgba(52,211,153,.35); color:var(--ok); background:rgba(52,211,153,.09); }
+  .stats { display:grid; grid-template-columns:repeat(auto-fit,minmax(160px,1fr)); gap:12px; margin-bottom:18px; }
+  .stat { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:14px 16px; }
+  .stat b { display:block; font-size:22px; color:var(--text); line-height:1.15; }
+  .stat span { font-size:11.5px; text-transform:uppercase; letter-spacing:.06em; color:var(--mute); }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:14px; padding:18px 20px; margin-bottom:16px; }
+  .card h3 { font-size:15.5px; margin-bottom:12px; display:flex; align-items:center; justify-content:space-between; gap:10px; }
+  .row { display:grid; grid-template-columns:repeat(auto-fit,minmax(175px,1fr)); gap:10px; margin-bottom:10px; }
+  input,select { width:100%; padding:9px 11px; border-radius:8px; border:1px solid var(--line); background:var(--bg); color:var(--text); font:inherit; }
+  input:focus,select:focus { outline:none; border-color:var(--acc); }
+  button { padding:9px 14px; border-radius:8px; border:0; background:var(--acc); color:#1a0b03; font-weight:700; cursor:pointer; font:inherit; }
+  button.sec { background:var(--panel2); color:var(--text); border:1px solid var(--line); }
+  button.bad { background:rgba(248,113,113,.15); color:var(--bad); border:1px solid rgba(248,113,113,.35); padding:5px 10px; font-size:12px; }
+  table { width:100%; border-collapse:collapse; margin-top:10px; font-size:13px; }
+  th,td { text-align:left; padding:9px 8px; border-bottom:1px solid var(--line); vertical-align:middle; }
+  th { color:var(--mute); font-size:11.5px; text-transform:uppercase; letter-spacing:.05em; }
+  code { font-family:ui-monospace,Consolas,monospace; background:var(--bg); border:1px solid var(--line); padding:2px 6px; border-radius:6px; font-size:12px; color:var(--acc); }
+  .chips { display:flex; flex-wrap:wrap; gap:8px; margin-top:8px; }
+  .chip { display:inline-flex; align-items:center; gap:8px; padding:5px 10px; border-radius:999px; background:var(--panel2); border:1px solid var(--line); font-size:13px; }
+  .chip button { padding:1px 6px; font-size:11px; border-radius:999px; }
+  .hint { color:var(--mute); font-size:12.5px; margin-top:6px; }
+</style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1 id="srv-title">mrtcade Self-Host Server</h1>
+      <p class="sub">Private P2P signaling relay, custom ROM library keys, game hosting, and community friends hub.</p>
+    </div>
+    <span class="pill ok" id="srv-status">● Server Online</span>
+  </header>
+
+  <div class="stats">
+    <div class="stat"><b id="st-online">0</b><span>Online Peers</span></div>
+    <div class="stat"><b id="st-rooms">0</b><span>Live Rooms</span></div>
+    <div class="stat"><b id="st-games">0</b><span>Library Games</span></div>
+    <div class="stat"><b id="st-cols">0</b><span>Library Keys</span></div>
+  </div>
+
+  <div class="card">
+    <h3>Admin Access <span class="hint" id="msg" style="margin:0;">Enter your Admin Token to manage this server</span></h3>
+    <div class="row">
+      <input id="tok" type="password" placeholder="Admin Token (shown in the Server GUI window)" />
+      <button id="btn-load" type="button">Unlock Dashboard</button>
+    </div>
+    <div class="hint">In the mrtcade app, users can mount your library in <strong>Settings → Library Keys</strong> using <code>main@<span id="host-hint">your-host</span></code> or point their Server URL to <code><span id="origin-hint"></span></code>.</div>
+  </div>
+
+  <div id="dash" style="display:none;">
+    <div class="card">
+      <h3>Live Rooms on This Server <button class="sec" id="btn-refresh" type="button" style="padding:5px 10px;font-size:12px;">Refresh</button></h3>
+      <div id="rooms-box" class="hint">No active netplay rooms right now.</div>
+    </div>
+
+    <div class="card">
+      <h3>Branding &amp; Library Keys</h3>
+      <div class="row">
+        <input id="b-name" placeholder="Server Name" />
+        <input id="b-acc" placeholder="#ff6a2b" />
+        <button id="btn-brand" type="button">Save Branding</button>
+      </div>
+      <div class="row">
+        <input id="c-key" placeholder="Library Key (e.g. friends-pack)" />
+        <input id="c-name" placeholder="Collection Display Name" />
+        <select id="c-vis"><option value="public">Public</option><option value="key-only">Key-Only (Private)</option></select>
+        <button id="btn-col" type="button">Add / Update Key</button>
+      </div>
+      <table><thead><tr><th>Key</th><th>Name</th><th>Visibility</th><th>Mount String</th><th></th></tr></thead><tbody id="c-body"></tbody></table>
+    </div>
+
+    <div class="card">
+      <h3>Game Library</h3>
+      <div class="row">
+        <input id="g-title" placeholder="Game Title" />
+        <select id="g-con"><option value="nes">NES</option><option value="snes">SNES</option><option value="gba">GBA</option><option value="sega">Mega Drive / Sega</option><option value="ps1">PlayStation 1</option><option value="flash">Flash (.swf)</option></select>
+        <input id="g-key" value="main" placeholder="Library Key" />
+      </div>
+      <div class="row">
+        <input id="g-url" placeholder="External ROM URL (or pick file)" />
+        <input id="g-cover" placeholder="Cover Image URL (optional)" />
+        <input id="g-file" type="file" />
+        <button id="btn-game" type="button">Save Game</button>
+      </div>
+      <table><thead><tr><th>Title</th><th>Console</th><th>Key</th><th>Source</th><th></th></tr></thead><tbody id="g-body"></tbody></table>
+    </div>
+
+    <div class="card">
+      <h3>Members / Friends</h3>
+      <div class="row">
+        <input id="f-name" placeholder="Member username" />
+        <button id="btn-fr" type="button">Add Member</button>
+      </div>
+      <div id="f-list" class="chips"></div>
+    </div>
+  </div>
+
+<script>
+let TOKEN = localStorage.getItem('mrtcade_srv_tok') || '';
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s || '').replace(/[&<>"']/g, (c) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+const hdr = () => ({ 'Content-Type': 'application/json', Authorization: 'Bearer ' + TOKEN });
+
+$('host-hint').textContent = location.host;
+$('origin-hint').textContent = location.origin;
+if (TOKEN) $('tok').value = TOKEN;
+
+async function pollPublicStats() {
+  try {
+    const r = await fetch('/api/health', { cache: 'no-store' });
+    const d = await r.json();
+    if (d.name) $('srv-title').textContent = d.name;
+    if (d.accent) document.documentElement.style.setProperty('--acc', d.accent);
+    $('st-online').textContent = d.online ?? 0;
+    $('st-rooms').textContent = d.rooms ?? 0;
+    $('st-games').textContent = d.games ?? 0;
+    $('st-cols').textContent = d.collections ?? 0;
+  } catch {}
+}
+
+async function refresh() {
+  await pollPublicStats();
+  if (!TOKEN) return;
+  const r = await fetch('/api/admin/state', { headers: hdr() });
+  if (!r.ok) { $('msg').textContent = 'Invalid admin token'; $('dash').style.display = 'none'; return; }
+  localStorage.setItem('mrtcade_srv_tok', TOKEN);
+  const { config, rooms } = await r.json();
+  $('dash').style.display = 'block';
+  $('msg').textContent = 'Unlocked · Connected';
+  $('srv-title').textContent = config.branding.name;
+  $('b-name').value = config.branding.name;
+  $('b-acc').value = config.branding.accent;
+  document.documentElement.style.setProperty('--acc', config.branding.accent);
+  $('st-games').textContent = (config.games || []).length;
+  $('st-cols').textContent = (config.collections || []).length;
+  $('st-rooms').textContent = (rooms || []).length;
+
+  $('rooms-box').innerHTML = (rooms && rooms.length)
+    ? '<table><thead><tr><th>Code</th><th>Game</th><th>System</th><th>Host</th><th>Players</th></tr></thead><tbody>' +
+      rooms.map(rm => `<tr><td><code>${esc(rm.code)}</code></td><td>${esc(rm.romName)}</td><td>${esc(rm.consoleType)}</td><td>${esc(rm.hostName)}</td><td>${rm.players || 1}/2</td></tr>`).join('') +
+      '</tbody></table>'
+    : 'No active netplay rooms right now.';
+
+  $('c-body').innerHTML = (config.collections || []).map(c =>
+    `<tr><td><code>${esc(c.key)}</code></td><td>${esc(c.name)}</td><td>${esc(c.visibility)}</td><td><code>${esc(c.key)}@${esc(location.host)}</code></td><td>${c.key === 'main' ? '' : `<button class="bad" onclick="delCol('${esc(c.key)}')">Delete</button>`}</td></tr>`
+  ).join('');
+
+  $('g-body').innerHTML = (config.games || []).length
+    ? config.games.map(g => `<tr><td>${esc(g.title)}</td><td>${esc(g.consoleType)}</td><td><code>${esc(g.libraryKey)}</code></td><td>${g.storedFile ? 'Uploaded File' : (g.externalUrl ? 'External URL' : '—')}</td><td><button class="bad" onclick="delGame('${esc(g.id)}')">Delete</button></td></tr>`).join('')
+    : '<tr><td colspan="5" style="color:var(--mute);">No games added yet.</td></tr>';
+
+  $('f-list').innerHTML = (config.friends || []).length
+    ? config.friends.map(f => `<span class="chip">${esc(f)} <button class="bad" onclick="delFriend('${esc(f)}')">×</button></span>`).join('')
+    : '<span class="hint">No members listed yet.</span>';
+}
+
+window.delGame = async (id) => { await fetch('/api/admin/games/' + encodeURIComponent(id), { method: 'DELETE', headers: hdr() }); refresh(); };
+window.delCol = async (key) => { await fetch('/api/admin/collections/' + encodeURIComponent(key), { method: 'DELETE', headers: hdr() }); refresh(); };
+window.delFriend = async (name) => { await fetch('/api/admin/friends/' + encodeURIComponent(name), { method: 'DELETE', headers: hdr() }); refresh(); };
+
+$('btn-load').onclick = () => { TOKEN = $('tok').value.trim(); refresh(); };
+$('btn-refresh').onclick = refresh;
+$('btn-brand').onclick = async () => { await fetch('/api/admin/branding', { method: 'POST', headers: hdr(), body: JSON.stringify({ name: $('b-name').value, accent: $('b-acc').value }) }); refresh(); };
+$('btn-col').onclick = async () => { await fetch('/api/admin/collections', { method: 'POST', headers: hdr(), body: JSON.stringify({ key: $('c-key').value, name: $('c-name').value, visibility: $('c-vis').value }) }); $('c-key').value=''; $('c-name').value=''; refresh(); };
+$('btn-fr').onclick = async () => { await fetch('/api/admin/friends', { method: 'POST', headers: hdr(), body: JSON.stringify({ name: $('f-name').value }) }); $('f-name').value=''; refresh(); };
+$('btn-game').onclick = async () => {
+  let storedFile = '', size = 0;
+  const f = $('g-file').files[0];
+  if (f) {
+    const up = await fetch('/api/admin/games/upload', { method: 'POST', headers: { Authorization: 'Bearer ' + TOKEN, 'x-file-name': encodeURIComponent(f.name) }, body: f });
+    const uj = await up.json(); storedFile = uj.storedFile || ''; size = uj.size || 0;
+  }
+  await fetch('/api/admin/games', { method: 'POST', headers: hdr(), body: JSON.stringify({ title: $('g-title').value, consoleType: $('g-con').value, libraryKey: $('g-key').value, externalUrl: $('g-url').value, coverUrl: $('g-cover').value, storedFile, size }) });
+  $('g-title').value=''; $('g-url').value=''; $('g-cover').value=''; $('g-file').value=''; refresh();
+};
+
+pollPublicStats();
+if (TOKEN) refresh();
+setInterval(pollPublicStats, 5000);
+</script>
+</body>
+</html>
