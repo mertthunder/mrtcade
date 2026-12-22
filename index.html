@@ -256,22 +256,6 @@
             <canvas id="emu-canvas" width="256" height="240"></canvas>
             <video id="remote-video" class="remote-video hidden" autoplay playsinline></video>
             <div class="scanlines"></div>
-            <div id="speedrun-hud" class="speedrun-hud hidden" aria-label="Speedrun Timer">
-              <div class="sr-top">
-                <span id="sr-split-name">Run</span>
-                <span id="sr-delta" class="sr-delta"></span>
-              </div>
-              <div id="sr-igt" class="sr-igt">00:00.00</div>
-              <div class="sr-sub">
-                <span id="sr-rta">RTA 00:00.00</span>
-                <span id="sr-pb"></span>
-              </div>
-              <div class="sr-actions">
-                <button id="sr-btn-split" type="button">Split</button>
-                <button id="sr-btn-reset" type="button">Reset</button>
-                <button id="sr-btn-hide" type="button">Hide</button>
-              </div>
-            </div>
             <!-- Bağlantı / ROM Transfer Durum Katmanı (Mobilde siyah ekran yerine canlı bilgi gösterir) -->
             <div id="stage-status-overlay" class="stage-status-overlay hidden">
               <div class="sso-card">
@@ -2589,6 +2573,24 @@
       <div id="ra-modal-body" style="padding:14px 18px;overflow-y:auto;display:flex;flex-direction:column;gap:10px;">
         <p class="hint">Load a supported ROM (NES, SNES, GBA, Mega Drive, PS1) and configure your RetroAchievements credentials in Settings.</p>
       </div>
+    </div>
+  </div>
+
+  <!-- Floating Speedrun Timer & Auto-Splits HUD (Direct child of body so visible in Normal, Fullscreen, Cinema & Big Picture) -->
+  <div id="speedrun-hud" class="speedrun-hud hidden" aria-label="Speedrun Timer">
+    <div class="sr-top">
+      <span id="sr-split-name">Run</span>
+      <span id="sr-delta" class="sr-delta"></span>
+    </div>
+    <div id="sr-igt" class="sr-igt">00:00.00</div>
+    <div class="sr-sub">
+      <span id="sr-rta">RTA 00:00.00</span>
+      <span id="sr-pb"></span>
+    </div>
+    <div class="sr-actions">
+      <button id="sr-btn-split" type="button">Split</button>
+      <button id="sr-btn-reset" type="button">Reset</button>
+      <button id="sr-btn-hide" type="button">Hide</button>
     </div>
   </div>
 

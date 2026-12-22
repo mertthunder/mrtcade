@@ -585,6 +585,23 @@ export class LibretroWasmCore implements EmulatorCore {
     this.lastKnownStateChecksum = computeFnv1a(state, 0, state.byteLength, Math.max(1, Math.floor(state.byteLength / 4096)));
   }
 
+  public readRamByte(addr: number): number | null {
+    const m = this.emscriptenModule;
+    if (!m || !m.HEAPU8) return null;
+    try {
+      const getMem = m._retro_get_memory_data || m.retro_get_memory_data;
+      const getSize = m._retro_get_memory_size || m.retro_get_memory_size;
+      if (typeof getMem === 'function') {
+        const ptr = Number(getMem(2)) >>> 0; // RETRO_MEMORY_SYSTEM_RAM = 2
+        const sz = typeof getSize === 'function' ? Number(getSize(2)) >>> 0 : 0x20000;
+        if (ptr > 0 && addr >= 0 && addr < sz && ptr + addr < m.HEAPU8.length) {
+          return m.HEAPU8[ptr + addr] & 0xff;
+        }
+      }
+    } catch {}
+    return null;
+  }
+
   public getStateChecksum(): number {
     if (this.supportsFastRollback) {
       const snap = this.saveStateSync();

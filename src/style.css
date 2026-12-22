@@ -3956,11 +3956,11 @@ body.is-web .apk-only {
 
 .speedrun-hud {
   position: fixed;
-  top: 64px;
+  top: 56px;
   right: 18px;
-  z-index: 450;
+  z-index: 950;
   pointer-events: auto;
-  min-width: 186px;
+  min-width: 196px;
   padding: 10px 12px;
   border-radius: 10px;
   background: rgba(14, 13, 12, 0.92);

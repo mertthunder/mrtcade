@@ -352,6 +352,8 @@ class Mrtcade {
   private updateDismissed = false;
   private speedrun = new SpeedrunTimer();
   private speedrunHudTimer: number | null = null;
+  private liveScoreTimer: number | null = null;
+  private liveScoreBootAt = 0;
   private lastScoreSyncAt = 0;
   private sentAchEvents = new Set<string>();
   private achToastQueue: Array<{ name: string; desc: string; xp?: number; tier?: string }> = [];
@@ -1633,8 +1635,10 @@ class Mrtcade {
     this.engine.start(connected);
     this.speedrun.attachGame(rom.hash, rom.name, rom.consoleType, this.core.targetFps ?? 60);
     if (this.settings.speedrunTimer) {
+      this.speedrun.start();
       this.startSpeedrunHudLoop();
     }
+    this.startLiveScoreWatcher();
     this.reportAchievementEvent('', rom.name.replace(/\.[^.]+$/, ''), rom.consoleType);
     if (this.settings.scanlines && this.settings.bezel && this.settings.bezel !== 'none') {
       this.reportAchievementEvent('sec_crt_nostalgic');
@@ -6818,6 +6822,11 @@ class Mrtcade {
         ));
     if (returningToMenu) {
       this.closeActiveGame();
+      document.getElementById('speedrun-hud')?.classList.add('hidden');
+      if (this.liveScoreTimer !== null) {
+        clearInterval(this.liveScoreTimer);
+        this.liveScoreTimer = null;
+      }
     }
 
     this.activeView = view;
@@ -8605,12 +8614,16 @@ class Mrtcade {
     const next = typeof force === 'boolean' ? force : !this.settings.speedrunTimer;
     this.settings.speedrunTimer = next;
     saveSettings(this.settings);
+    const cb = document.getElementById('s-speedrun-timer') as HTMLInputElement | null;
+    if (cb) cb.checked = next;
     if (next) {
       if (!this.speedrun.getSnapshot().running) {
         this.speedrun.start();
       }
-      this.startSpeedrunHudLoop();
-      this.renderSpeedrunHud();
+      if (this.activeView === 'play') {
+        this.startSpeedrunHudLoop();
+        this.renderSpeedrunHud();
+      }
     } else {
       document.getElementById('speedrun-hud')?.classList.add('hidden');
       if (this.speedrunHudTimer !== null) {
@@ -8622,12 +8635,48 @@ class Mrtcade {
     document.getElementById('bp-ov-speedrun')?.classList.toggle('active', next);
   }
 
+  private startLiveScoreWatcher(): void {
+    if (this.liveScoreTimer !== null) clearInterval(this.liveScoreTimer);
+    this.liveScoreBootAt = Date.now();
+    this.liveScoreTimer = window.setInterval(() => {
+      if (this.activeView !== 'play' || !this.core || !this.currentRom) return;
+      if (Date.now() - this.liveScoreBootAt < 3000) return;
+      const liveScore = readLiveGameScore(this.core, this.currentRom.name, this.currentRom.consoleType);
+      if (liveScore && liveScore > 0) {
+        this.recordLocalHighScore(this.currentRom.name.replace(/\.[^.]+$/, ''), this.currentRom.consoleType, liveScore);
+      }
+      if (this.currentRom.consoleType === 'nes' && typeof this.core.readRamByte === 'function') {
+        const lowName = this.currentRom.name.toLowerCase();
+        if (lowName.includes('contra')) {
+          const stg = this.core.readRamByte(0x0030);
+          const demo = this.core.readRamByte(0x001c);
+          if (demo === 0 && stg !== null) {
+            if (stg >= 1) this.reportAchievementEvent('sk_contra_s2');
+            if (stg >= 2) this.reportAchievementEvent('sk_contra_s3');
+            if (stg >= 4) this.reportAchievementEvent('sk_contra_s5');
+            if (stg >= 7) this.reportAchievementEvent('sk_contra_s8');
+          }
+        } else if (lowName.includes('super mario') || lowName.includes('smb')) {
+          const w = this.core.readRamByte(0x075f);
+          if (w !== null && w < 8) {
+            if (w >= 1) this.reportAchievementEvent('sk_mario_w2');
+            if (w >= 3) this.reportAchievementEvent('sk_mario_w4');
+            if (w >= 7) this.reportAchievementEvent('sk_mario_w8');
+          }
+        }
+      }
+    }, 1000);
+  }
+
   private bindSpeedrunHud(): void {
     document.getElementById('s-speedrun-timer')?.addEventListener('change', (e) => {
       this.toggleSpeedrunHud(Boolean((e.target as HTMLInputElement).checked));
     });
     document.getElementById('btn-speedrun-toggle')?.addEventListener('click', () => this.toggleSpeedrunHud());
-    document.getElementById('bp-ov-speedrun')?.addEventListener('click', () => this.toggleSpeedrunHud());
+    document.getElementById('bp-ov-speedrun')?.addEventListener('click', () => {
+      this.toggleSpeedrunHud();
+      document.getElementById('bp-ingame-overlay')?.classList.add('hidden');
+    });
     document.getElementById('sr-btn-split')?.addEventListener('click', () => {
       this.speedrun.triggerSplit();
       this.renderSpeedrunHud();
@@ -8668,6 +8717,7 @@ class Mrtcade {
     if (this.speedrunHudTimer !== null) clearInterval(this.speedrunHudTimer);
     this.speedrunHudTimer = window.setInterval(() => {
       if (!this.settings.speedrunTimer || this.activeView !== 'play' || !this.core) return;
+      this.speedrun.checkRamSplits(this.core);
       this.renderSpeedrunHud();
     }, 50);
   }

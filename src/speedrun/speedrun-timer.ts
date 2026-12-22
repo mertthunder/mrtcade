@@ -110,7 +110,9 @@ export function readLiveGameScore(core: EmulatorCore | null, romName: string, co
     const b0 = core.readRamByte(0x0053);
     const b1 = core.readRamByte(0x0054);
     const b2 = core.readRamByte(0x0055);
+    const phase = core.readRamByte(0x00c0);
     if (b0 === null || b1 === null || b2 === null) return null;
+    if (phase !== null && phase === 0) return null;
     const isBcd = (x: number) => ((x >> 4) & 0x0f) <= 9 && (x & 0x0f) <= 9;
     if (!isBcd(b0) || !isBcd(b1) || !isBcd(b2)) return null;
     const bcd = (x: number) => ((x >> 4) & 0x0f) * 10 + (x & 0x0f);
@@ -216,8 +218,16 @@ export class SpeedrunTimer {
     this.lastSplitTimeMs = null;
   }
 
+  private lastFrameTickMs = 0;
+
   public getIgtMs(): number {
-    return (this.frameCount * 1000) / Math.max(1, this.targetFps);
+    const frameIgt = (this.frameCount * 1000) / Math.max(1, this.targetFps);
+    // When running under Libretro soloNativeLoop or Flash (where onFrame isn't stepped manually),
+    // keep IGT smoothly synchronized with RTA so the timer never stalls at 00:00.00!
+    if (this.running && (this.frameCount === 0 || performance.now() - this.lastFrameTickMs > 250)) {
+      return Math.max(frameIgt, this.getRtaMs());
+    }
+    return frameIgt;
   }
 
   public getRtaMs(): number {
@@ -265,7 +275,12 @@ export class SpeedrunTimer {
       this.start();
     }
     this.frameCount++;
+    this.lastFrameTickMs = performance.now();
+    this.checkRamSplits(core);
+  }
 
+  public checkRamSplits(core: EmulatorCore | null): void {
+    if (this.finished || !this.running) return;
     if (!core || typeof core.readRamByte !== 'function' || !this.splitter) return;
     const curSplit = this.splitter.splits[this.splitIndex];
     const rule = curSplit?.rule;
