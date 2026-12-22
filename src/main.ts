@@ -1962,6 +1962,52 @@ class Mrtcade {
             saveSettings(this.settings);
             this.syncSettingInputs();
 
+            // PC-only native emulator netplay (PS2 PCSX2 / Xbox Xemu)
+            if (offerPayload.consoleType === 'ps2' || offerPayload.consoleType === 'xbox') {
+              const core: 'pcsx2' | 'xemu' = offerPayload.consoleType === 'xbox' ? 'xemu' : 'pcsx2';
+              this.consoleType = offerPayload.consoleType;
+              this.currentRom = {
+                name: offerPayload.romName || `${offerPayload.consoleType.toUpperCase()} Game`,
+                size: 0,
+                hash: offerPayload.romHash || `PC_CORE:${core}`,
+                consoleType: offerPayload.consoleType,
+                data: new Uint8Array(0),
+              };
+              $('rom-name-label').textContent = this.currentRom.name;
+              $('console-plate').textContent = `${core.toUpperCase()} · P2P NETPLAY (EARLY BETA)`;
+              if (!this.station.isDesktopHostAvailable()) {
+                this.setStatus(
+                  `${core.toUpperCase()} Netplay requires Windows desktop mrtcade (mrtcade.exe / mrtcade-rust.exe).`,
+                  'warn'
+                );
+              } else {
+                const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '');
+                const want = norm(offerPayload.romName || '');
+                const sysGames = this.station.state.games.filter(
+                  (g) => !g.remoteHostDeviceId && g.system === offerPayload.consoleType
+                );
+                let matchedPath =
+                  sysGames.find((g) => norm(g.title) === want)?.path ||
+                  sysGames.find((g) => want && (norm(g.title).includes(want) || want.includes(norm(g.title))))?.path ||
+                  '';
+                if (!matchedPath) {
+                  this.setStatus(
+                    `Select your local ${offerPayload.consoleType.toUpperCase()} ISO/CHD for "${offerPayload.romName}"…`,
+                    'ok'
+                  );
+                  matchedPath = (await this.station.pickFile(`Select ${offerPayload.romName}`, 'game')) || '';
+                }
+                if (matchedPath) {
+                  const res = await this.pcCoreNetplay?.start(core, matchedPath, 'guest');
+                  if (!res?.ok) {
+                    this.setStatus(res?.error || `Could not start ${core.toUpperCase()} as Guest.`, 'err');
+                  } else {
+                    $<HTMLButtonElement>('btn-resync').disabled = false;
+                  }
+                }
+              }
+            }
+
             return await this.transport.acceptHostOfferAndCreateAnswerPayload(
               offerPayload,
               this.currentRom?.hash ?? 'NONE'
@@ -2083,7 +2129,12 @@ class Mrtcade {
           this.setConnLed('on', `bağlı · ${nick}`);
         }
         if (this.role === 'host' && this.currentRom) {
-          if (this.shouldUseRemotePlay(this.currentRom.consoleType)) {
+          if (this.currentRom.consoleType === 'ps2' || this.currentRom.consoleType === 'xbox') {
+            this.setStatus(
+              `${this.currentRom.name} (${this.currentRom.consoleType.toUpperCase()}) P2P Netplay connected! Press F1 + Resync to sync savestate.`,
+              'ok'
+            );
+          } else if (this.shouldUseRemotePlay(this.currentRom.consoleType)) {
             if (this.currentRom.archiveSource) {
               this.pushArchiveLinkToPeer(this.currentRom, true);
             }
@@ -7510,6 +7561,20 @@ class Mrtcade {
       tag.textContent = con.toUpperCase();
       coverDiv.appendChild(tag);
 
+      if (isStation && !entry.game.remoteHostDeviceId && (entry.game.system === 'ps2' || entry.game.system === 'xbox')) {
+        const hostBtn = document.createElement('button');
+        hostBtn.type = 'button';
+        hostBtn.className = 'btn btn-accent btn-sm';
+        hostBtn.style.cssText = 'position:absolute;bottom:8px;right:8px;z-index:3;font-size:10px;padding:3px 8px;border-radius:7px;';
+        hostBtn.textContent = 'Host Netplay';
+        hostBtn.title = 'Host P2P Netplay Lobby';
+        hostBtn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          void this.hostPcCoreNetplay(entry.game);
+        });
+        coverDiv.appendChild(hostBtn);
+      }
+
       const body = document.createElement('div');
       body.className = 'gcard-body';
       const tEl = document.createElement('div');
@@ -8577,14 +8642,18 @@ class Mrtcade {
             try {
               modal?.classList.add('hidden');
               this.setView('play');
-              document.getElementById('btn-host-room')?.click();
-              window.setTimeout(async () => {
-                const code = (document.getElementById('host-code')?.textContent || '').trim();
-                if (code && code !== '—') {
+              this.setPanelMode('host');
+              const preset = this.settings.roomConnChoice === 'relay' ? 'relay' : 'direct-p2p';
+              void this.createOffer(preset);
+              for (let i = 0; i < 20; i++) {
+                await new Promise((r) => window.setTimeout(r, 150));
+                const code = this.getCurrentHostRoomCode();
+                if (code) {
                   await this.tournaments.bindMatchRoom(tid, mid, code).catch(() => {});
                   this.setStatus(`Tournament Match live! Room Code: ${code}`, 'ok');
+                  break;
                 }
-              }, 800);
+              }
             } catch (e: any) {
               setMsg(String(e?.message || e), 'var(--hot)');
             }
@@ -8594,10 +8663,11 @@ class Mrtcade {
           b.addEventListener('click', () => {
             const code = b.dataset.tplay!;
             modal?.classList.add('hidden');
-            const inp = document.getElementById('guest-room-code') as HTMLInputElement | null;
-            if (inp) inp.value = code;
             this.setView('play');
-            document.getElementById('btn-join-room')?.click();
+            this.setPanelMode('guest');
+            const inp = document.getElementById('txt-guest-offer-input') as HTMLInputElement | null;
+            if (inp) inp.value = code;
+            void this.joinWithCode();
           });
         });
         listEl.querySelectorAll<HTMLButtonElement>('[data-twatch]').forEach((b) => {
@@ -9129,23 +9199,7 @@ class Mrtcade {
         return this.station.launchGame(game, onLifecycle);
       },
       hostStationNetplay: async (game) => {
-        const core = game.system === 'xbox' ? 'xemu' : 'pcsx2';
-        this.bigPicture?.pauseBackgroundMedia();
-        if (this.bigPicture?.isActive()) this.bigPicture.exit();
-        this.setView('play');
-        $('rom-name-label').textContent = game.title;
-        $('console-plate').textContent = `${core.toUpperCase()} · P2P NETPLAY (EARLY BETA)`;
-        const res = await this.pcCoreNetplay?.start(core, game.path, 'host');
-        if (!res?.ok) {
-          this.setStatus(res?.error || `Could not start ${core.toUpperCase()} netplay.`, 'err');
-          return;
-        }
-        $<HTMLButtonElement>('btn-resync').disabled = false;
-        this.setStatus(
-          `${game.title} (${core.toUpperCase()}) ready for P2P Netplay — share your Room Code to invite P2!`,
-          'ok'
-        );
-        $('btn-host-room')?.click();
+        await this.hostPcCoreNetplay(game);
       },
       killActiveStationGame: () => this.station.killActive(),
       fetchOwnedSteamLibrary: () => this.station.fetchOwnedSteamLibrary(),
@@ -11515,6 +11569,39 @@ class Mrtcade {
     hookBios('btn-pcc-pcsx2-bios', 'pcsx2', 'PS2');
     hookBios('btn-pcc-xemu-bios', 'xemu', 'Xbox');
     void this.refreshPcCoreStatusUi();
+  }
+
+  private async hostPcCoreNetplay(game: StationScannedGame): Promise<void> {
+    const core: 'pcsx2' | 'xemu' = game.system === 'xbox' ? 'xemu' : 'pcsx2';
+    const conType: ConsoleType = core === 'xemu' ? 'xbox' : 'ps2';
+    this.bigPicture?.pauseBackgroundMedia();
+    if (this.bigPicture?.isActive()) this.bigPicture.exit();
+    this.setView('play');
+    this.setPanelMode('host');
+    this.consoleType = conType;
+    this.currentRom = {
+      name: game.title,
+      size: game.size || 0,
+      hash: `PC_CORE:${core}:${game.id}`,
+      consoleType: conType,
+      data: new Uint8Array(0),
+    };
+    $('rom-name-label').textContent = game.title;
+    $('console-plate').textContent = `${core.toUpperCase()} · P2P NETPLAY (EARLY BETA)`;
+
+    const res = await this.pcCoreNetplay?.start(core, game.path, 'host');
+    if (!res?.ok) {
+      this.setStatus(res?.error || `Could not start ${core.toUpperCase()} netplay.`, 'err');
+      return;
+    }
+    $<HTMLButtonElement>('btn-resync').disabled = false;
+
+    const preset = this.settings.roomConnChoice === 'relay' ? 'relay' : 'direct-p2p';
+    void this.createOffer(preset);
+    window.setTimeout(() => {
+      void this.refreshHubLobby();
+      void this.fetchInAppLobby();
+    }, 1200);
   }
 
   private bindRemotePlay(): void {

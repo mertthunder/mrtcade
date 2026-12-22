@@ -3528,9 +3528,29 @@ namespace MrtcadeHost
                     }
                     else
                     {
-                        EnsurePcsx2DeterministicIni(pcsx2Dir, pcsx2Bios);
-                        string args = "-fullscreen -batch" + (string.IsNullOrEmpty(romPath) ? "" : " -- \"" + romPath + "\"");
-                        Process.Start(new ProcessStartInfo(exe, args) { WorkingDirectory = Path.GetDirectoryName(exe), UseShellExecute = false });
+                        string exeParent = Path.GetDirectoryName(exe);
+                        EnsurePcsx2DeterministicIni(!string.IsNullOrEmpty(exeParent) ? exeParent : pcsx2Dir, pcsx2Bios);
+                        if (!string.IsNullOrEmpty(romPath) && File.Exists(romPath))
+                        {
+                            try
+                            {
+                                byte[] magic = new byte[8];
+                                bool isChd = false;
+                                using (FileStream fs = File.OpenRead(romPath))
+                                {
+                                    isChd = (fs.Read(magic, 0, 8) == 8 && Encoding.ASCII.GetString(magic) == "MComprHD");
+                                }
+                                if (isChd && !romPath.EndsWith(".chd", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    string fixedPath = Path.ChangeExtension(romPath, ".chd");
+                                    if (!File.Exists(fixedPath)) File.Move(romPath, fixedPath);
+                                    romPath = fixedPath;
+                                }
+                            }
+                            catch { }
+                        }
+                        string args = "-batch -fastboot -fullscreen" + (string.IsNullOrEmpty(romPath) ? "" : " -- \"" + romPath + "\"");
+                        Process.Start(new ProcessStartInfo(exe, args) { WorkingDirectory = !string.IsNullOrEmpty(exeParent) ? exeParent : pcsx2Dir, UseShellExecute = false });
                     }
                     WriteResponse(stream, "200 OK", "application/json; charset=utf-8", Encoding.UTF8.GetBytes("{\"ok\":true}"));
                     return;
@@ -4939,7 +4959,7 @@ namespace MrtcadeHost
                 if (!string.IsNullOrEmpty(found) && File.Exists(found))
                 {
                     string exeParent = Path.GetDirectoryName(found);
-                    EnsurePcsx2DeterministicIni(!string.IsNullOrEmpty(exeParent) ? exeParent : pcsx2Dir, Path.Combine(GetPcCoresRoot(), "bios", "pcsx2"));
+                    EnsurePcsx2DeterministicIni(!string.IsNullOrEmpty(exeParent) ? exeParent : pcsx2Dir, Path.Combine(pcsx2Dir, "bios"));
                     exe = found;
                     if (string.IsNullOrEmpty(argsTpl) || argsTpl.IndexOf("-bigpicture", StringComparison.OrdinalIgnoreCase) >= 0 || argsTpl == "-batch -fullscreen \"{rom}\"")
                         argsTpl = "-batch -fastboot -fullscreen -- \"{rom}\"";
@@ -4956,7 +4976,7 @@ namespace MrtcadeHost
                 string found = FindFileRecursive(xemuDir, new string[] { "xemu.exe" }, 0);
                 if (!string.IsNullOrEmpty(found) && File.Exists(found))
                 {
-                    string biosDir = Path.Combine(GetPcCoresRoot(), "bios", "xemu");
+                    string biosDir = Path.Combine(xemuDir, "bios");
                     string mcpx = FindFileRecursive(biosDir, new string[] { "*mcpx*.bin", "*bootrom*.bin" }, 0);
                     string flash = FindFileRecursive(biosDir, new string[] { "*complex*.bin", "*flash*.bin", "*4627*.bin", "*bios*.bin" }, 0);
                     EnsureXemuConfig(xemuDir, biosDir, mcpx, flash);

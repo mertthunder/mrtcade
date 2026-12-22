@@ -2401,7 +2401,7 @@ fn station_launch(
         let found = find_file_by_ext_rs(&pcsx2_dir, &[".exe"], &["pcsx2"], 0);
         if !found.is_empty() && Path::new(&found).is_file() {
             let exe_parent = Path::new(&found).parent().unwrap_or(&pcsx2_dir);
-            ensure_pcsx2_ini_rs(exe_parent, &root.join("bios").join("pcsx2"));
+            ensure_pcsx2_ini_rs(exe_parent, &pcsx2_dir.join("bios"));
             exe = found;
             if args_tpl.is_empty() || args_tpl.contains("-bigpicture") || args_tpl == "-batch -fullscreen \"{rom}\"" {
                 args_tpl = "-batch -fastboot -fullscreen -- \"{rom}\"".to_string();
@@ -2416,7 +2416,7 @@ fn station_launch(
         let xemu_dir = root.join("xemu");
         let found = find_file_by_ext_rs(&xemu_dir, &[".exe"], &["xemu"], 0);
         if !found.is_empty() && Path::new(&found).is_file() {
-            let bios_dir = root.join("bios").join("xemu");
+            let bios_dir = xemu_dir.join("bios");
             let mcpx = find_file_by_ext_rs(&bios_dir, &[".bin"], &["mcpx", "bootrom"], 0);
             let flash = find_file_by_ext_rs(&bios_dir, &[".bin"], &["complex", "flash", "4627", "bios"], 0);
             ensure_xemu_toml_rs(&xemu_dir, &mcpx, &flash);
@@ -4188,11 +4188,32 @@ fn pc_cores_launch(core: String, rom_path: String, netplay_role: Option<String>)
         if exe.is_empty() {
             return serde_json::json!({ "ok": false, "error": "PCSX2 is not installed yet." });
         }
-        ensure_pcsx2_ini_rs(&dir, &bios_dir);
+        let exe_parent = Path::new(&exe).parent().unwrap_or(&dir);
+        ensure_pcsx2_ini_rs(exe_parent, &bios_dir);
+        let mut final_rom = rom_path.clone();
+        if !final_rom.is_empty() && Path::new(&final_rom).is_file() {
+            let is_chd = {
+                if let Ok(mut f) = fs::File::open(&final_rom) {
+                    let mut magic = [0u8; 8];
+                    std::io::Read::read(&mut f, &mut magic).unwrap_or(0) >= 8 && &magic == b"MComprHD"
+                } else {
+                    false
+                }
+            };
+            if is_chd {
+                let p = Path::new(&final_rom);
+                if p.extension().and_then(|e| e.to_str()).map(|s| !s.eq_ignore_ascii_case("chd")).unwrap_or(true) {
+                    let fixed = p.with_extension("chd");
+                    if fs::rename(p, &fixed).is_ok() {
+                        final_rom = fixed.to_string_lossy().to_string();
+                    }
+                }
+            }
+        }
         let mut cmd = Command::new(&exe);
-        cmd.args(["-fullscreen", "-batch"]);
-        if !rom_path.is_empty() { cmd.arg("--").arg(&rom_path); }
-        if let Some(par) = Path::new(&exe).parent() { cmd.current_dir(par); }
+        cmd.args(["-batch", "-fastboot", "-fullscreen"]);
+        if !final_rom.is_empty() { cmd.arg("--").arg(&final_rom); }
+        cmd.current_dir(exe_parent);
         match cmd.spawn() {
             Ok(_) => serde_json::json!({ "ok": true }),
             Err(e) => serde_json::json!({ "ok": false, "error": e.to_string() }),

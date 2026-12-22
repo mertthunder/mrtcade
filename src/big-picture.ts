@@ -1640,6 +1640,10 @@ export class BigPictureController {
               if (isRemote) void this.bridge.launchStationGame(g, () => {});
               else void this.launchExternalWithOverlay(g);
             },
+            hostAction:
+              !isRemote && (g.system === 'ps2' || g.system === 'xbox')
+                ? () => void this.bridge.hostStationNetplay?.(g)
+                : undefined,
           });
         }
       }
