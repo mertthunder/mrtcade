@@ -737,6 +737,11 @@
               <span id="theme-status" class="hint" data-i18n="hintThemeSafe">Temalar yalnızca CSS değişkenleri içerir; JS veya uzak URL engellenir.</span>
             </div>
             <div class="field">
+              <label for="s-speedrun-timer">Speedrun Timer &amp; Auto-Splits (F8)</label>
+              <input id="s-speedrun-timer" class="switch" type="checkbox" data-setting="speedrunTimer" />
+              <span class="hint">Show live IGT/RTA timer and automatic stage splits (Contra, Super Mario Bros., etc.) during gameplay.</span>
+            </div>
+            <div class="field">
               <label for="s-scanlines" data-i18n="lblScanlines">Tarama çizgileri</label>
               <input id="s-scanlines" class="switch" type="checkbox" data-setting="scanlines" />
               <span class="hint" data-i18n="hintScanlines">Eski tüplü televizyon görünümü.</span>
@@ -1013,7 +1018,7 @@
               </select>
               <span class="hint">Pick your controller to preview live inputs, triggers &amp; sticks in real time across PC and Android.</span>
             </div>
-            <div class="field stack">
+            <div class="field stack hidden">
               <div id="controller-visualizer-host" class="cv-card"></div>
             </div>
             <div class="field">
@@ -1794,6 +1799,10 @@
             <span class="bp-tile-ico">◉</span>
             <span>Ekran Görüntüsü</span>
           </button>
+          <button id="bp-ov-speedrun" class="bp-ov-tile" type="button">
+            <span class="bp-tile-ico"><svg class="i" viewBox="0 0 24 24" width="16" height="16"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 1.5M9 2h6M12 2v3"/></svg></span>
+            <span>Speedrun Timer</span>
+          </button>
           <button id="bp-ov-reset" class="bp-ov-tile" type="button">
             <span class="bp-tile-ico">↺</span>
             <span>Oyunu Sıfırla</span>
@@ -2199,10 +2208,15 @@
               <div class="spf-box">
                 <div class="spf-box-head">
                   <h4 data-i18n="profTrophiesTitle">Trophy Showcase</h4>
-                  <span id="spf-trophy-prog" class="mono spf-box-meta">0 / 0</span>
+                  <span id="spf-trophy-prog" class="mono spf-box-meta">0 / 250</span>
                 </div>
                 <div class="spf-trophy-bar"><i id="spf-trophy-fill"></i></div>
+                <div class="spf-tr-controls">
+                  <input id="spf-tr-search" type="text" placeholder="Search 250 achievements…" autocomplete="off" />
+                  <div id="spf-tr-cats" class="spf-tr-cats"></div>
+                </div>
                 <div id="spf-trophies" class="spf-trophies"></div>
+                <button id="spf-tr-more" class="btn btn-sm btn-ghost hidden" type="button" style="width:100%;margin-top:8px;">Show All Achievements</button>
               </div>
 
               <div class="spf-box">
@@ -2521,7 +2535,7 @@
           <strong style="font-size:15px;">Tournaments &amp; Bigger Lobbies</strong>
           <span class="hint" style="margin-left:8px;">Up to 16 Teams · 32 Players · Multi-Match Spectate</span>
         </div>
-        <button id="btn-tourn-close" class="btn btn-ghost btn-sm" type="button">✕</button>
+        <button id="btn-tourn-close" class="btn btn-ghost btn-sm" type="button" title="Close"><svg class="i" viewBox="0 0 24 24" width="16" height="16"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
       </div>
       <div style="padding:14px 18px;overflow-y:auto;display:flex;flex-direction:column;gap:14px;">
         <div class="ps-section-card" style="padding:12px;">
@@ -2570,11 +2584,21 @@
     <div class="modal-card" style="max-width:560px;width:92vw;max-height:84vh;display:flex;flex-direction:column;">
       <div class="modal-head" style="display:flex;align-items:center;justify-content:space-between;padding:14px 18px;border-bottom:1px solid var(--line);">
         <strong style="font-size:15px;">RetroAchievements</strong>
-        <button id="btn-ra-close" class="btn btn-ghost btn-sm" type="button">✕</button>
+        <button id="btn-ra-close" class="btn btn-ghost btn-sm" type="button" title="Close"><svg class="i" viewBox="0 0 24 24" width="16" height="16"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
       </div>
       <div id="ra-modal-body" style="padding:14px 18px;overflow-y:auto;display:flex;flex-direction:column;gap:10px;">
         <p class="hint">Load a supported ROM (NES, SNES, GBA, Mega Drive, PS1) and configure your RetroAchievements credentials in Settings.</p>
       </div>
+    </div>
+  </div>
+
+  <!-- In-Game Achievement Unlocked Toast -->
+  <div id="ach-toast" class="ach-toast hidden" role="status" aria-live="polite">
+    <div class="ach-toast-ico"><svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor"><path d="M12 2l2.9 6.26L22 9.27l-5 4.87L18.18 22 12 18.56 5.82 22 7 14.14l-5-4.87 7.1-1.01L12 2z"/></svg></div>
+    <div class="ach-toast-body">
+      <div class="ach-toast-kicker">ACHIEVEMENT UNLOCKED <span id="ach-toast-xp" class="mono">+25 XP</span></div>
+      <strong id="ach-toast-title">Title</strong>
+      <small id="ach-toast-desc">Description</small>
     </div>
   </div>
 

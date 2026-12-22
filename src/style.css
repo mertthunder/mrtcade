@@ -3955,20 +3955,23 @@ body.is-web .apk-only {
 }
 
 .speedrun-hud {
-  position: absolute;
-  top: 14px;
-  right: 14px;
-  z-index: 90;
+  position: fixed;
+  top: 64px;
+  right: 18px;
+  z-index: 450;
   pointer-events: auto;
-  min-width: 176px;
+  min-width: 186px;
   padding: 10px 12px;
   border-radius: 10px;
-  background: rgba(14, 13, 12, 0.9);
+  background: rgba(14, 13, 12, 0.92);
   backdrop-filter: blur(8px);
   border: 1px solid var(--line-2);
   font-family: var(--mono);
   color: var(--paper);
   box-shadow: 0 10px 26px rgba(0, 0, 0, 0.55);
+}
+.speedrun-hud.hidden {
+  display: none !important;
 }
 
 .modal {
@@ -8951,6 +8954,95 @@ button.bp-prof:focus-visible {
   border-color: rgba(245, 185, 66, 0.4);
   background: linear-gradient(135deg, rgba(245, 185, 66, 0.12), rgba(255, 255, 255, 0.03));
 }
+.spf-trophy.tier-platinum:not(.locked) {
+  border-color: rgba(168, 85, 247, 0.55);
+  background: linear-gradient(135deg, rgba(168, 85, 247, 0.18), rgba(34, 211, 238, 0.06));
+}
+.spf-trophy.tier-platinum:not(.locked) .spf-trophy-ico {
+  background: rgba(168, 85, 247, 0.28);
+  color: #c084fc;
+}
+.spf-trophy.tier-silver:not(.locked) .spf-trophy-ico {
+  background: rgba(148, 163, 184, 0.22);
+  color: #e2e8f0;
+}
+.spf-tr-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin-bottom: 10px;
+}
+.spf-tr-controls input {
+  width: 100%;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(0, 0, 0, 0.35);
+  color: var(--paper);
+  font-size: 12px;
+}
+.spf-tr-cats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.spf-tr-cat {
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.04);
+  color: rgba(244, 239, 227, 0.72);
+  font-size: 10.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.spf-tr-cat.active {
+  border-color: var(--signal);
+  background: rgba(255, 106, 43, 0.2);
+  color: #fff;
+}
+.ach-toast {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  z-index: 1500;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px;
+  min-width: 280px;
+  max-width: 380px;
+  border-radius: 12px;
+  border: 1px solid rgba(245, 185, 66, 0.6);
+  background: rgba(18, 17, 15, 0.96);
+  backdrop-filter: blur(10px);
+  box-shadow: 0 18px 46px rgba(0, 0, 0, 0.7);
+  color: var(--paper);
+  animation: spfFadeIn 0.22s ease;
+}
+.ach-toast.hidden { display: none !important; }
+.ach-toast-ico {
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  background: rgba(245, 185, 66, 0.22);
+  color: #fbbf24;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.ach-toast-kicker {
+  font: 800 10px var(--mono);
+  letter-spacing: 0.08em;
+  color: #fbbf24;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.ach-toast-body strong { display: block; font-size: 13.5px; color: #fff; margin-top: 2px; }
+.ach-toast-body small { display: block; font-size: 11.5px; color: var(--mute); }
 .spf-trophy.locked {
   opacity: 0.42;
   filter: grayscale(0.85);

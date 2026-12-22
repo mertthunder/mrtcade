@@ -353,6 +353,10 @@ class Mrtcade {
   private speedrun = new SpeedrunTimer();
   private speedrunHudTimer: number | null = null;
   private lastScoreSyncAt = 0;
+  private sentAchEvents = new Set<string>();
+  private achToastQueue: Array<{ name: string; desc: string; xp?: number; tier?: string }> = [];
+  private achToastBusy = false;
+  private konamiSeq: string[] = [];
   private tournaments = new TournamentClient('https://mrtcade.online', () => this.account.getToken());
   private raClient = new RetroAchievementsClient('https://mrtcade.online');
   private flashTouch = new FlashTouchControls({
@@ -451,6 +455,7 @@ class Mrtcade {
     this.bindSpeedrunHud();
     this.bindTournamentsUi();
     this.bindRetroAchievementsUi();
+    this.bindKonamiDetector();
     this.bindRemotePlay();
     this.bindPcCoresUi();
     this.bindAndroidErgonomics();
@@ -1387,7 +1392,8 @@ class Mrtcade {
     let nextCore: EmulatorCore | null = null;
 
     if (rom.consoleType === 'nes') {
-      if (this.settings.nesCoreEngine === 'libretro') {
+      const preferLibretro = this.settings.nesCoreEngine === 'libretro' || /tetris/i.test(rom.name || '');
+      if (preferLibretro) {
         const libCore = new LibretroWasmCore({
           system: 'nes',
           volume: this.effectiveVolume(),
@@ -1433,14 +1439,35 @@ class Mrtcade {
           volume: this.effectiveVolume(),
         });
         this.pendingCore = jsCore;
-        await jsCore.init(this.canvas);
-        await jsCore.loadRom(rom);
-        if (loadSeq !== this.romLoadSeq) {
+        try {
+          await jsCore.init(this.canvas);
+          await jsCore.loadRom(rom);
+          if (loadSeq !== this.romLoadSeq) {
+            jsCore.destroy();
+            if (this.pendingCore === jsCore) this.pendingCore = null;
+            return;
+          }
+          nextCore = jsCore;
+        } catch (jsErr) {
           jsCore.destroy();
           if (this.pendingCore === jsCore) this.pendingCore = null;
-          return;
+          if (loadSeq !== this.romLoadSeq) return;
+          console.warn('JSNES ROM hatası, Libretro FCEUmm yedeğine geçiliyor:', jsErr);
+          const libCore = new LibretroWasmCore({
+            system: 'nes',
+            volume: this.effectiveVolume(),
+            soloNativeLoop: !connected,
+          });
+          this.pendingCore = libCore;
+          await libCore.init(this.canvas);
+          await libCore.loadRom(rom);
+          if (loadSeq !== this.romLoadSeq) {
+            libCore.destroy();
+            if (this.pendingCore === libCore) this.pendingCore = null;
+            return;
+          }
+          nextCore = libCore;
         }
-        nextCore = jsCore;
       }
     } else if (rom.consoleType === 'snes' || rom.consoleType === 'gba' || rom.consoleType === 'sega') {
       const libCore = new LibretroWasmCore({
@@ -1580,12 +1607,37 @@ class Mrtcade {
         if (liveScore && liveScore > 0) {
           this.recordLocalHighScore(this.currentRom.name.replace(/\.[^.]+$/, ''), this.currentRom.consoleType, liveScore);
         }
+        // Live NES RAM stage/world progression achievements (Contra & Super Mario Bros.)
+        if (this.currentRom.consoleType === 'nes' && typeof this.core.readRamByte === 'function') {
+          const lowName = this.currentRom.name.toLowerCase();
+          if (lowName.includes('contra')) {
+            const stg = this.core.readRamByte(0x0030);
+            const demo = this.core.readRamByte(0x001c);
+            if (demo === 0 && stg !== null) {
+              if (stg >= 1) this.reportAchievementEvent('sk_contra_s2');
+              if (stg >= 2) this.reportAchievementEvent('sk_contra_s3');
+              if (stg >= 4) this.reportAchievementEvent('sk_contra_s5');
+              if (stg >= 7) this.reportAchievementEvent('sk_contra_s8');
+            }
+          } else if (lowName.includes('super mario') || lowName.includes('smb')) {
+            const w = this.core.readRamByte(0x075f);
+            if (w !== null && w < 8) {
+              if (w >= 1) this.reportAchievementEvent('sk_mario_w2');
+              if (w >= 3) this.reportAchievementEvent('sk_mario_w4');
+              if (w >= 7) this.reportAchievementEvent('sk_mario_w8');
+            }
+          }
+        }
       }
     };
     this.engine.start(connected);
     this.speedrun.attachGame(rom.hash, rom.name, rom.consoleType, this.core.targetFps ?? 60);
     if (this.settings.speedrunTimer) {
       this.startSpeedrunHudLoop();
+    }
+    this.reportAchievementEvent('', rom.name.replace(/\.[^.]+$/, ''), rom.consoleType);
+    if (this.settings.scanlines && this.settings.bezel && this.settings.bezel !== 'none') {
+      this.reportAchievementEvent('sec_crt_nostalgic');
     }
     if (this.settings.raEnabled && this.settings.raUsername && this.settings.raApiKey && rom.consoleType !== 'flash') {
       this.raClient.setBaseUrl(this.resolveEffectiveServerUrl() || 'https://mrtcade.online');
@@ -6481,29 +6533,10 @@ class Mrtcade {
     const host = $('pad-test');
     host.innerHTML = BUTTONS.map((b) => `<span class="chip" data-bit="${b.bit}">${b.short}</span>`).join('');
     const chips = Array.from(host.querySelectorAll<HTMLElement>('.chip'));
-    const cvHost = document.getElementById('controller-visualizer-host');
-    if (cvHost) {
-      if (!this.controllerVisualizer) {
-        this.controllerVisualizer = new ControllerVisualizer(cvHost);
-      }
-      this.controllerVisualizer.configure({
-        visual: this.settings.controllerVisual || 'auto',
-        deadzone: this.settings.deadzone,
-        padIndex: this.settings.padIndex,
-      });
-      this.controllerVisualizer.start();
-    }
+    this.controllerVisualizer?.stop();
     const loop = () => {
       const open = this.dialog.open || this.psDlg.classList.contains('ps-embedded');
-      if (!open) {
-        this.controllerVisualizer?.stop();
-        return;
-      }
-      this.controllerVisualizer?.configure({
-        visual: this.settings.controllerVisual || 'auto',
-        deadzone: this.settings.deadzone,
-        padIndex: this.settings.padIndex,
-      });
+      if (!open) return;
       const mask = this.input.samplePhysicalGamepadMask();
       for (const chip of chips) chip.classList.toggle('on', (mask & Number(chip.dataset.bit)) !== 0);
       this.padTestRaf = requestAnimationFrame(loop);
@@ -8305,6 +8338,67 @@ class Mrtcade {
   // Steam-Style Big Picture Mode (TV / Gamepad Fullscreen)
   // =====================================================================
 
+  private showNextAchToast(): void {
+    if (this.achToastBusy || this.achToastQueue.length === 0) return;
+    const item = this.achToastQueue.shift();
+    if (!item) return;
+    this.achToastBusy = true;
+    const el = document.getElementById('ach-toast');
+    const titleEl = document.getElementById('ach-toast-title');
+    const descEl = document.getElementById('ach-toast-desc');
+    const xpEl = document.getElementById('ach-toast-xp');
+    if (titleEl) titleEl.textContent = item.name;
+    if (descEl) descEl.textContent = item.desc;
+    if (xpEl) xpEl.textContent = `+${item.xp || 25} XP`;
+    el?.classList.remove('hidden');
+    window.setTimeout(() => {
+      el?.classList.add('hidden');
+      this.achToastBusy = false;
+      window.setTimeout(() => this.showNextAchToast(), 250);
+    }, 4200);
+  }
+
+  public reportAchievementEvent(event: string, game = '', consoleType = ''): void {
+    const tok = this.account.getToken();
+    if (!tok) return;
+    const key = `${event}|${game.toLowerCase()}|${consoleType}`;
+    if (this.sentAchEvents.has(key)) return;
+    this.sentAchEvents.add(key);
+    const base = (this.resolveEffectiveServerUrl() || 'https://mrtcade.online').replace(/\/+$/, '');
+    void fetch(`${base}/api/user/achievement-event`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${tok}`,
+      },
+      body: JSON.stringify({ event, game, consoleType }),
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (d?.ok && Array.isArray(d.newlyUnlocked) && d.newlyUnlocked.length > 0) {
+          for (const a of d.newlyUnlocked.slice(0, 4)) {
+            this.achToastQueue.push({ name: a.name, desc: a.desc, xp: a.xp, tier: a.tier });
+          }
+          this.showNextAchToast();
+        }
+      })
+      .catch(() => {});
+  }
+
+  private bindKonamiDetector(): void {
+    const KONAMI = ['ArrowUp', 'ArrowUp', 'ArrowDown', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'ArrowLeft', 'ArrowRight', 'KeyB', 'KeyA'];
+    window.addEventListener('keydown', (e) => {
+      if (this.activeView !== 'play') return;
+      const code = e.code === 'KeyZ' ? 'KeyB' : e.code === 'KeyX' ? 'KeyA' : e.code;
+      this.konamiSeq.push(code);
+      if (this.konamiSeq.length > KONAMI.length) this.konamiSeq.shift();
+      if (this.konamiSeq.length === KONAMI.length && KONAMI.every((k, i) => this.konamiSeq[i] === k)) {
+        this.konamiSeq = [];
+        this.reportAchievementEvent('sk_konami');
+      }
+    });
+  }
+
   private bindTournamentsUi(): void {
     const modal = document.getElementById('tournaments-modal');
     const listEl = document.getElementById('tourn-list');
@@ -8507,25 +8601,33 @@ class Mrtcade {
     document.getElementById('ra-backdrop')?.addEventListener('click', () => raModal?.classList.add('hidden'));
   }
 
-  private bindSpeedrunHud(): void {
-    document.getElementById('btn-speedrun-toggle')?.addEventListener('click', () => {
-      this.settings.speedrunTimer = !this.settings.speedrunTimer;
-      saveSettings(this.settings);
-      if (this.settings.speedrunTimer) {
-        if (this.currentRom && !this.speedrun.getSnapshot().running) {
-          this.speedrun.start();
-        }
-        this.startSpeedrunHudLoop();
-        this.renderSpeedrunHud();
-      } else {
-        document.getElementById('speedrun-hud')?.classList.add('hidden');
-        if (this.speedrunHudTimer !== null) {
-          clearInterval(this.speedrunHudTimer);
-          this.speedrunHudTimer = null;
-        }
+  private toggleSpeedrunHud(force?: boolean): void {
+    const next = typeof force === 'boolean' ? force : !this.settings.speedrunTimer;
+    this.settings.speedrunTimer = next;
+    saveSettings(this.settings);
+    if (next) {
+      if (!this.speedrun.getSnapshot().running) {
+        this.speedrun.start();
       }
-      document.getElementById('btn-speedrun-toggle')?.classList.toggle('active', this.settings.speedrunTimer);
+      this.startSpeedrunHudLoop();
+      this.renderSpeedrunHud();
+    } else {
+      document.getElementById('speedrun-hud')?.classList.add('hidden');
+      if (this.speedrunHudTimer !== null) {
+        clearInterval(this.speedrunHudTimer);
+        this.speedrunHudTimer = null;
+      }
+    }
+    document.getElementById('btn-speedrun-toggle')?.classList.toggle('active', next);
+    document.getElementById('bp-ov-speedrun')?.classList.toggle('active', next);
+  }
+
+  private bindSpeedrunHud(): void {
+    document.getElementById('s-speedrun-timer')?.addEventListener('change', (e) => {
+      this.toggleSpeedrunHud(Boolean((e.target as HTMLInputElement).checked));
     });
+    document.getElementById('btn-speedrun-toggle')?.addEventListener('click', () => this.toggleSpeedrunHud());
+    document.getElementById('bp-ov-speedrun')?.addEventListener('click', () => this.toggleSpeedrunHud());
     document.getElementById('sr-btn-split')?.addEventListener('click', () => {
       this.speedrun.triggerSplit();
       this.renderSpeedrunHud();
@@ -10323,21 +10425,85 @@ class Mrtcade {
       }
     }
 
-    // Left Column: Trophy Showcase + Progress Bar
+    // Left Column: Trophy Showcase + Category Filters + Search (250 Achievements)
     const progEl = document.getElementById('spf-trophy-prog');
     const fillEl = document.getElementById('spf-trophy-fill');
     if (progEl) progEl.textContent = `${unlockedTrophies} / ${totalTrophies}`;
     if (fillEl) fillEl.style.width = `${totalTrophies > 0 ? Math.round((unlockedTrophies / totalTrophies) * 100) : 0}%`;
     const trEl = document.getElementById('spf-trophies');
+    const catsEl = document.getElementById('spf-tr-cats');
+    const searchEl = document.getElementById('spf-tr-search') as HTMLInputElement | null;
+    const moreBtn = document.getElementById('spf-tr-more');
     if (trEl) {
-      trEl.innerHTML = '';
-      const sorted = [...(p.trophies || [])].sort((a, b) => Number(b.unlocked) - Number(a.unlocked));
-      for (const t of sorted) {
-        const div = document.createElement('div');
-        div.className = `spf-trophy tier-${t.tier || 'bronze'} ${t.unlocked ? '' : 'locked'}`;
-        div.innerHTML = `<span class="spf-trophy-ico">${svgIcon('star-fill', 'i', 16)}</span><div><strong>${t.name}</strong><small>${t.desc}</small></div>`;
-        trEl.appendChild(div);
+      const allTrophies: Array<any> = [...(p.trophies || [])].sort((a, b) => Number(b.unlocked) - Number(a.unlocked));
+      const catDefs = [
+        { id: 'all', label: `All (${allTrophies.length})` },
+        { id: 'unlocked', label: `Unlocked (${unlockedTrophies})` },
+        { id: 'core', label: 'Core' },
+        { id: 'skill', label: 'Skill & RAM' },
+        { id: 'secret', label: 'Secrets' },
+        { id: 'nes', label: 'NES' },
+        { id: 'snes', label: 'SNES' },
+        { id: 'gba', label: 'GBA' },
+        { id: 'sega', label: 'Sega' },
+        { id: 'ps1', label: 'PS1' },
+        { id: 'ps2xbox', label: 'PS2/Xbox' },
+        { id: 'arcade', label: 'Arcade' },
+        { id: 'flash', label: 'Flash' },
+        { id: 'mashup', label: 'Mashups' },
+      ];
+      let activeCat = 'all';
+      let showAll = false;
+      const renderTrophies = () => {
+        const q = (searchEl?.value || '').trim().toLowerCase();
+        const filtered = allTrophies.filter((t) => {
+          if (activeCat === 'unlocked' && !t.unlocked) return false;
+          if (activeCat !== 'all' && activeCat !== 'unlocked' && t.category !== activeCat) return false;
+          if (q && !String(t.name || '').toLowerCase().includes(q) && !String(t.desc || '').toLowerCase().includes(q)) return false;
+          return true;
+        });
+        const limit = showAll || q ? filtered.length : 24;
+        trEl.innerHTML = '';
+        for (const t of filtered.slice(0, limit)) {
+          const div = document.createElement('div');
+          div.className = `spf-trophy tier-${t.tier || 'bronze'} ${t.unlocked ? '' : 'locked'}`;
+          div.innerHTML = `<span class="spf-trophy-ico">${svgIcon('star-fill', 'i', 16)}</span><div><strong>${t.name}</strong><small>${t.desc}</small></div>`;
+          trEl.appendChild(div);
+        }
+        if (moreBtn) {
+          const remaining = filtered.length - limit;
+          moreBtn.classList.toggle('hidden', remaining <= 0);
+          moreBtn.textContent = `Show All ${filtered.length} Achievements (+${remaining} more)`;
+        }
+      };
+      if (catsEl) {
+        catsEl.innerHTML = '';
+        for (const c of catDefs) {
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.className = 'spf-tr-cat' + (c.id === activeCat ? ' active' : '');
+          b.textContent = c.label;
+          b.addEventListener('click', () => {
+            activeCat = c.id;
+            showAll = false;
+            catsEl.querySelectorAll('.spf-tr-cat').forEach((n) => n.classList.remove('active'));
+            b.classList.add('active');
+            renderTrophies();
+          });
+          catsEl.appendChild(b);
+        }
       }
+      if (searchEl) {
+        searchEl.value = '';
+        searchEl.oninput = () => renderTrophies();
+      }
+      if (moreBtn) {
+        moreBtn.onclick = () => {
+          showAll = true;
+          renderTrophies();
+        };
+      }
+      renderTrophies();
     }
 
     // Left Column: Total Time Played per Game (aggregated across all lobbies + local ROM cache + Steam hours)

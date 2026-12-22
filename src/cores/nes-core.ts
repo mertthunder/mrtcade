@@ -181,7 +181,11 @@ export class NesEmulatorCore implements EmulatorCore {
     this.applyControllerMask(1, p1Mask);
     this.applyControllerMask(2, p2Mask);
     this.shouldRenderCurrentFrame = render;
-    this.nes.frame();
+    try {
+      this.nes.frame();
+    } catch (err) {
+      console.warn('[NES] frame exception recovered:', err);
+    }
   }
 
   public saveStateSync(): string {
