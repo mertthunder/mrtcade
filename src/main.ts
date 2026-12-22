@@ -8486,28 +8486,47 @@ class Mrtcade {
           return;
         }
         listEl.innerHTML = '';
+        const myId = this.accountUser?.id || '';
+        const isAdmin = String(this.accountUser?.role || '').toLowerCase() === 'admin';
         for (const t of items) {
           const card = document.createElement('div');
           card.className = 'ps-section-card';
           card.style.padding = '12px';
           const cap = `${t.teams.length}/${t.maxTeams} teams (${t.playersPerTeam === 2 ? '2v2' : '1v1'})`;
+          const canDelete = Boolean(isAdmin || (myId && t.hostUserId === myId));
+          const canStart = t.status === 'open' && (!t.hostUserId || t.hostUserId === myId || isAdmin);
+          const teamNameById = (id: string | null) => t.teams.find((x) => x.id === id)?.name || 'TBD';
+          const teamNames = t.teams.map((tm) => `${tm.name} (${tm.members.map((m) => m.nick).join(', ')})`).join(' · ');
+          const matchesHtml = (t.matches || [])
+            .filter((m) => m.status !== 'bye')
+            .map((m) => {
+              const vs = `R${m.round} M${m.slot + 1}: ${teamNameById(m.teamAId)} vs ${teamNameById(m.teamBId)}`;
+              const hasRoom = Boolean(m.roomCode);
+              return `
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px;border:1px solid var(--line);border-radius:8px;background:rgba(255,255,255,0.02);width:100%;">
+                  <span style="font-size:12px;"><strong>${vs}</strong>${hasRoom ? ` <span class="mono" style="color:var(--phos);margin-left:6px;">Room ${m.roomCode}</span>` : ''}</span>
+                  <div style="display:flex;gap:5px;flex-wrap:wrap;">
+                    ${!hasRoom && m.status !== 'done' ? `<button class="btn btn-sm btn-accent" data-thost="${t.id}" data-tmatch="${m.matchId}" type="button">Host Match</button>` : ''}
+                    ${hasRoom ? `<button class="btn btn-sm btn-accent" data-tplay="${m.roomCode}" type="button">Join Match</button>` : ''}
+                    ${hasRoom ? `<button class="btn btn-sm btn-ghost" data-twatch="${m.roomCode}" type="button">Watch</button>` : ''}
+                  </div>
+                </div>`;
+            })
+            .join('');
           card.innerHTML = `
             <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
               <div>
                 <strong style="font-size:14px;">${t.name}</strong>
                 <span class="hint" style="margin-left:8px;">${t.game} · ${String(t.consoleType).toUpperCase()} · ${cap} · ${t.status.toUpperCase()}</span>
               </div>
-              <div style="display:flex;gap:6px;">
+              <div style="display:flex;gap:6px;flex-wrap:wrap;">
                 ${t.status === 'open' ? `<button class="btn btn-sm btn-accent" data-tjoin="${t.id}" type="button">Join Team</button>` : ''}
-                ${t.status === 'open' && t.teams.length >= 2 ? `<button class="btn btn-sm" data-tstart="${t.id}" type="button">Start Bracket</button>` : ''}
+                ${canStart ? `<button class="btn btn-sm" data-tstart="${t.id}" type="button" ${t.teams.length < 2 ? 'title="Need at least 2 teams to start"' : ''}>Start Bracket</button>` : ''}
+                ${canDelete ? `<button class="btn btn-sm btn-ghost" style="color:var(--bad);border-color:rgba(236,90,74,0.45);" data-tdel="${t.id}" type="button">Delete</button>` : ''}
               </div>
             </div>
-            <div style="margin-top:8px;display:flex;flex-wrap:wrap;gap:6px;">
-              ${t.matches
-                .filter((m) => m.roomCode)
-                .map((m) => `<button class="btn btn-sm btn-ghost" data-twatch="${m.roomCode}" type="button">Watch R${m.round} M${m.slot + 1} (${m.roomCode})</button>`)
-                .join('')}
-            </div>
+            ${teamNames ? `<div class="hint" style="margin-top:6px;font-size:11.5px;">Teams: ${teamNames}</div>` : '<div class="hint" style="margin-top:6px;font-size:11.5px;">No teams yet — click Join Team (need at least 2 teams to start bracket).</div>'}
+            ${matchesHtml ? `<div style="margin-top:8px;display:flex;flex-direction:column;gap:6px;">${matchesHtml}</div>` : ''}
           `;
           listEl.appendChild(card);
         }
@@ -8528,11 +8547,57 @@ class Mrtcade {
             const id = b.dataset.tstart!;
             try {
               await this.tournaments.start(id);
-              setMsg('Bracket started!', 'var(--phos)');
+              setMsg('Bracket started! Click Host Match to launch your game room.', 'var(--phos)');
               void refresh();
             } catch (e: any) {
               setMsg(String(e?.message || e), 'var(--hot)');
             }
+          });
+        });
+        listEl.querySelectorAll<HTMLButtonElement>('[data-tdel]').forEach((b) => {
+          b.addEventListener('click', async () => {
+            const id = b.dataset.tdel!;
+            try {
+              await this.tournaments.delete(id);
+              setMsg('Tournament deleted.', 'var(--phos)');
+              void refresh();
+            } catch (e: any) {
+              setMsg(String(e?.message || e), 'var(--hot)');
+            }
+          });
+        });
+        listEl.querySelectorAll<HTMLButtonElement>('[data-thost]').forEach((b) => {
+          b.addEventListener('click', async () => {
+            const tid = b.dataset.thost!;
+            const mid = b.dataset.tmatch!;
+            if (!this.currentRom) {
+              setMsg('Load the tournament game ROM first, then click Host Match!', '#fbbf24');
+              return;
+            }
+            try {
+              modal?.classList.add('hidden');
+              this.setView('play');
+              document.getElementById('btn-host-room')?.click();
+              window.setTimeout(async () => {
+                const code = (document.getElementById('host-code')?.textContent || '').trim();
+                if (code && code !== '—') {
+                  await this.tournaments.bindMatchRoom(tid, mid, code).catch(() => {});
+                  this.setStatus(`Tournament Match live! Room Code: ${code}`, 'ok');
+                }
+              }, 800);
+            } catch (e: any) {
+              setMsg(String(e?.message || e), 'var(--hot)');
+            }
+          });
+        });
+        listEl.querySelectorAll<HTMLButtonElement>('[data-tplay]').forEach((b) => {
+          b.addEventListener('click', () => {
+            const code = b.dataset.tplay!;
+            modal?.classList.add('hidden');
+            const inp = document.getElementById('guest-room-code') as HTMLInputElement | null;
+            if (inp) inp.value = code;
+            this.setView('play');
+            document.getElementById('btn-join-room')?.click();
           });
         });
         listEl.querySelectorAll<HTMLButtonElement>('[data-twatch]').forEach((b) => {

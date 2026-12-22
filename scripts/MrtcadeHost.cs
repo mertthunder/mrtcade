@@ -3289,13 +3289,26 @@ namespace MrtcadeHost
                 Directory.CreateDirectory(iniDir);
                 Directory.CreateDirectory(biosDir);
                 Directory.CreateDirectory(Path.Combine(pcsx2Dir, "sstates"));
+                string portableFlag = Path.Combine(pcsx2Dir, "portable.txt");
+                if (!File.Exists(portableFlag)) File.WriteAllText(portableFlag, "");
                 string iniPath = Path.Combine(iniDir, "PCSX2.ini");
-                if (!File.Exists(iniPath))
+                if (File.Exists(iniPath))
+                {
+                    string cur = File.ReadAllText(iniPath);
+                    if (cur.IndexOf("EnableFastBoot", StringComparison.OrdinalIgnoreCase) < 0)
+                    {
+                        File.WriteAllText(iniPath, cur + "\r\n[EmuCore]\r\nEnableFastBoot = true\r\n");
+                    }
+                }
+                else
                 {
                     StringBuilder sb = new StringBuilder();
                     sb.AppendLine("[Folders]");
                     sb.AppendLine("Bios = " + biosDir);
                     sb.AppendLine("Savestates = " + Path.Combine(pcsx2Dir, "sstates"));
+                    sb.AppendLine();
+                    sb.AppendLine("[EmuCore]");
+                    sb.AppendLine("EnableFastBoot = true");
                     sb.AppendLine();
                     sb.AppendLine("[EmuCore/GS]");
                     sb.AppendLine("FrameLimitEnable = true");
@@ -3585,9 +3598,11 @@ namespace MrtcadeHost
             {
                 try
                 {
-                    using (Form top = new Form { TopMost = true, ShowInTaskbar = false, Width = 1, Height = 1, StartPosition = FormStartPosition.CenterScreen })
+                    using (Form top = new Form { TopMost = true, ShowInTaskbar = false, Width = 1, Height = 1, Opacity = 0, StartPosition = FormStartPosition.CenterScreen })
                     using (FolderBrowserDialog dlg = new FolderBrowserDialog())
                     {
+                        top.Show();
+                        top.Activate();
                         dlg.Description = string.IsNullOrEmpty(title) ? "Select ROM / Game Folder" : title;
                         dlg.ShowNewFolderButton = false;
                         if (dlg.ShowDialog(top) == DialogResult.OK)
@@ -3612,9 +3627,11 @@ namespace MrtcadeHost
             {
                 try
                 {
-                    using (Form top = new Form { TopMost = true, ShowInTaskbar = false, Width = 1, Height = 1, StartPosition = FormStartPosition.CenterScreen })
+                    using (Form top = new Form { TopMost = true, ShowInTaskbar = false, Width = 1, Height = 1, Opacity = 0, StartPosition = FormStartPosition.CenterScreen })
                     using (OpenFileDialog dlg = new OpenFileDialog())
                     {
+                        top.Show();
+                        top.Activate();
                         dlg.Title = string.IsNullOrEmpty(title) ? "Select Emulator Executable" : title;
                         dlg.Filter = filter;
                         dlg.CheckFileExists = true;
@@ -4841,22 +4858,30 @@ namespace MrtcadeHost
                         }
                     }
 
+                    string finalDest = destPath;
                     byte[] head = new byte[256];
                     int readN = 0;
                     using (FileStream chk = File.OpenRead(partPath)) { readN = chk.Read(head, 0, head.Length); }
-                    string probe = Encoding.ASCII.GetString(head, 0, readN).TrimStart().ToLowerInvariant();
-                    if (probe.StartsWith("<!doctype html") || probe.StartsWith("<html"))
+                    if (readN >= 8 && Encoding.ASCII.GetString(head, 0, 8) == "MComprHD")
                     {
-                        throw new Exception("Google Drive returned an HTML page instead of the ISO. Check sharing permissions or quota.");
+                        finalDest = Path.ChangeExtension(destPath, ".chd");
+                    }
+                    else
+                    {
+                        string probe = Encoding.ASCII.GetString(head, 0, readN).TrimStart().ToLowerInvariant();
+                        if (probe.StartsWith("<!doctype html") || probe.StartsWith("<html"))
+                        {
+                            throw new Exception("Google Drive returned an HTML page instead of the ISO. Check sharing permissions or quota.");
+                        }
                     }
 
-                    if (File.Exists(destPath)) File.Delete(destPath);
-                    File.Move(partPath, destPath);
-                    long finalLen = new FileInfo(destPath).Length;
+                    if (File.Exists(finalDest)) File.Delete(finalDest);
+                    File.Move(partPath, finalDest);
+                    long finalLen = new FileInfo(finalDest).Length;
                     lock (_romDlLock)
                     {
                         _romDlActive = false; _romDlDone = true; _romDlPct = 100;
-                        _romDlBytes = finalLen; _romDlTotal = finalLen; _romDlPath = destPath; _romDlError = "";
+                        _romDlBytes = finalLen; _romDlTotal = finalLen; _romDlPath = finalDest; _romDlError = "";
                     }
                 }
                 catch (Exception ex)
@@ -4885,6 +4910,27 @@ namespace MrtcadeHost
             string rom = ExtractJsonStringField(body, "rom");
             string steamAppId = ExtractJsonStringField(body, "steamAppId");
 
+            // Fix misnamed PS2 CHD files (e.g. Google Drive .chd saved as .iso -> PCSX2 drops to BIOS browser!)
+            if (string.Equals(system, "ps2", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(rom) && File.Exists(rom))
+            {
+                try
+                {
+                    byte[] magic = new byte[8];
+                    bool isChdMagic = false;
+                    using (FileStream fs = File.OpenRead(rom))
+                    {
+                        isChdMagic = (fs.Read(magic, 0, 8) == 8 && Encoding.ASCII.GetString(magic) == "MComprHD");
+                    }
+                    if (isChdMagic && !rom.EndsWith(".chd", StringComparison.OrdinalIgnoreCase))
+                    {
+                        string fixedPath = Path.ChangeExtension(rom, ".chd");
+                        if (!File.Exists(fixedPath)) File.Move(rom, fixedPath);
+                        rom = fixedPath;
+                    }
+                }
+                catch { }
+            }
+
             // Auto-resolve managed PC-only cores (PCSX2 / Xemu) if exe is empty
             if (string.IsNullOrEmpty(exe) && string.Equals(system, "ps2", StringComparison.OrdinalIgnoreCase))
             {
@@ -4892,10 +4938,17 @@ namespace MrtcadeHost
                 string found = FindFileRecursive(pcsx2Dir, new string[] { "pcsx2-qt.exe", "pcsx2.exe" }, 0);
                 if (!string.IsNullOrEmpty(found) && File.Exists(found))
                 {
-                    EnsurePcsx2DeterministicIni(pcsx2Dir, Path.Combine(GetPcCoresRoot(), "bios", "pcsx2"));
+                    string exeParent = Path.GetDirectoryName(found);
+                    EnsurePcsx2DeterministicIni(!string.IsNullOrEmpty(exeParent) ? exeParent : pcsx2Dir, Path.Combine(GetPcCoresRoot(), "bios", "pcsx2"));
                     exe = found;
-                    if (string.IsNullOrEmpty(argsTpl)) argsTpl = "-fullscreen -bigpicture \"{rom}\"";
+                    if (string.IsNullOrEmpty(argsTpl) || argsTpl.IndexOf("-bigpicture", StringComparison.OrdinalIgnoreCase) >= 0 || argsTpl == "-batch -fullscreen \"{rom}\"")
+                        argsTpl = "-batch -fastboot -fullscreen -- \"{rom}\"";
                 }
+            }
+            else if (string.Equals(system, "ps2", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(exe))
+            {
+                if (string.IsNullOrEmpty(argsTpl) || argsTpl.IndexOf("-bigpicture", StringComparison.OrdinalIgnoreCase) >= 0 || argsTpl == "-batch -fullscreen \"{rom}\"")
+                    argsTpl = "-batch -fastboot -fullscreen -- \"{rom}\"";
             }
             else if (string.IsNullOrEmpty(exe) && string.Equals(system, "xbox", StringComparison.OrdinalIgnoreCase))
             {

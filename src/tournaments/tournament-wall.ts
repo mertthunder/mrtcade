@@ -100,6 +100,40 @@ export class TournamentClient {
     return d.tournament;
   }
 
+  public async leave(id: string): Promise<TournamentItem> {
+    const r = await fetch(`${this.baseUrl}/api/tournaments/${encodeURIComponent(id)}/leave`, {
+      method: 'POST',
+      headers: this.headers(),
+    });
+    const d = await r.json();
+    if (!r.ok || !d.ok) throw new Error(d?.error || 'Could not leave tournament');
+    return d.tournament;
+  }
+
+  public async delete(id: string): Promise<boolean> {
+    const r = await fetch(`${this.baseUrl}/api/tournaments/${encodeURIComponent(id)}/delete`, {
+      method: 'POST',
+      headers: this.headers(),
+    });
+    const d = await r.json();
+    if (!r.ok || !d.ok) throw new Error(d?.error || 'Could not delete tournament');
+    return true;
+  }
+
+  public async bindMatchRoom(id: string, matchId: string, roomCode: string): Promise<TournamentItem> {
+    const r = await fetch(
+      `${this.baseUrl}/api/tournaments/${encodeURIComponent(id)}/match/${encodeURIComponent(matchId)}/room`,
+      {
+        method: 'POST',
+        headers: this.headers(),
+        body: JSON.stringify({ roomCode }),
+      }
+    );
+    const d = await r.json();
+    if (!r.ok || !d.ok) throw new Error(d?.error || 'Could not bind room to match');
+    return d.tournament;
+  }
+
   public getLiveMatches(t: TournamentItem): TournamentMatch[] {
     return (t.matches || []).filter((m) => Boolean(m.roomCode) && m.status !== 'done');
   }

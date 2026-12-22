@@ -1033,7 +1033,7 @@ export class StationManager {
       const st = await this.getPcCoreStatus();
       if (game.system === 'ps2' && st.pcsx2Installed && st.pcsx2Exe) {
         exe = st.pcsx2Exe;
-        if (!args) args = '-fullscreen -bigpicture "{rom}"';
+        if (!args || args.includes('-bigpicture')) args = '-batch -fullscreen -- "{rom}"';
       } else if (game.system === 'xbox' && st.xemuInstalled && st.xemuExe) {
         exe = st.xemuExe;
         if (!args) args = '-full-screen -dvd_path "{rom}"';

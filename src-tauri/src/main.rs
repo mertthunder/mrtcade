@@ -1784,7 +1784,7 @@ fn station_pick_folder(title: Option<String>) -> String {
         .unwrap_or_else(|| "Select Folder".to_string())
         .replace('\'', "");
     let ps = format!(
-        "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.FolderBrowserDialog; $d.Description = '{safe_title}'; if ($d.ShowDialog() -eq 'OK') {{ Write-Output $d.SelectedPath }}"
+        "Add-Type -AssemblyName System.Windows.Forms; $top = New-Object System.Windows.Forms.Form; $top.TopMost = $true; $top.TopLevel = $true; $top.ShowInTaskbar = $false; $top.StartPosition = 'CenterScreen'; $top.Width = 1; $top.Height = 1; $top.Opacity = 0; $top.Show(); $top.Activate(); $d = New-Object System.Windows.Forms.FolderBrowserDialog; $d.Description = '{safe_title}'; $res = $d.ShowDialog($top); $top.Dispose(); if ($res -eq 'OK') {{ Write-Output $d.SelectedPath }}"
     );
     Command::new("powershell")
         .args(["-NoProfile", "-STA", "-Command", &ps])
@@ -1803,11 +1803,11 @@ fn station_pick_file(title: Option<String>, kind: Option<String>) -> String {
     let filter = match kind.as_deref() {
         Some("core") => "Emulator Cores (*.dll)|*.dll|All Files (*.*)|*.*",
         Some("img") => "Images (*.png;*.jpg;*.jpeg;*.webp)|*.png;*.jpg;*.jpeg;*.webp|All Files (*.*)|*.*",
-        Some("game") => "All Games (*.exe;*.lnk;*.bat;*.iso;*.chd;*.cso;*.rvz;*.wbfs;*.gcm;*.nsp;*.xci;*.wua;*.wux;*.xex;*.bin;*.cue;*.pkg;*.nes;*.sfc;*.smc;*.gba;*.md;*.swf)|*.exe;*.lnk;*.bat;*.iso;*.chd;*.cso;*.rvz;*.wbfs;*.gcm;*.nsp;*.xci;*.wua;*.wux;*.xex;*.bin;*.cue;*.pkg;*.nes;*.sfc;*.smc;*.gba;*.md;*.swf|All Files (*.*)|*.*",
+        Some("game") => "All Games (*.exe;*.lnk;*.bat;*.iso;*.xiso;*.chd;*.cso;*.rvz;*.wbfs;*.gcm;*.nsp;*.xci;*.wua;*.wux;*.xex;*.bin;*.cue;*.pkg;*.nes;*.sfc;*.smc;*.gba;*.md;*.swf)|*.exe;*.lnk;*.bat;*.iso;*.xiso;*.chd;*.cso;*.rvz;*.wbfs;*.gcm;*.nsp;*.xci;*.wua;*.wux;*.xex;*.bin;*.cue;*.pkg;*.nes;*.sfc;*.smc;*.gba;*.md;*.swf|All Files (*.*)|*.*",
         _ => "Executables (*.exe;*.bat;*.lnk)|*.exe;*.bat;*.lnk|All Files (*.*)|*.*",
     };
     let ps = format!(
-        "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Title = '{safe_title}'; $d.Filter = '{filter}'; if ($d.ShowDialog() -eq 'OK') {{ Write-Output $d.FileName }}"
+        "Add-Type -AssemblyName System.Windows.Forms; $top = New-Object System.Windows.Forms.Form; $top.TopMost = $true; $top.TopLevel = $true; $top.ShowInTaskbar = $false; $top.StartPosition = 'CenterScreen'; $top.Width = 1; $top.Height = 1; $top.Opacity = 0; $top.Show(); $top.Activate(); $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Title = '{safe_title}'; $d.Filter = '{filter}'; $res = $d.ShowDialog($top); $top.Dispose(); if ($res -eq 'OK') {{ Write-Output $d.FileName }}"
     );
     Command::new("powershell")
         .args(["-NoProfile", "-STA", "-Command", &ps])
@@ -2370,8 +2370,29 @@ fn station_launch(
     let mut exe = payload.get("exe").and_then(|v| v.as_str()).unwrap_or("").to_string();
     let core = payload.get("core").and_then(|v| v.as_str()).unwrap_or("");
     let mut args_tpl = payload.get("args").and_then(|v| v.as_str()).unwrap_or("").to_string();
-    let rom = payload.get("rom").and_then(|v| v.as_str()).unwrap_or("");
+    let mut rom = payload.get("rom").and_then(|v| v.as_str()).unwrap_or("").to_string();
     let steam_id = payload.get("steamAppId").and_then(|v| v.as_str()).unwrap_or("");
+
+    // Fix misnamed PS2 CHD files (e.g. Google Drive .chd saved as .iso -> PCSX2 drops to BIOS browser if ext != .chd!)
+    if system.eq_ignore_ascii_case("ps2") && !rom.is_empty() && Path::new(&rom).is_file() {
+        let is_chd_magic = {
+            if let Ok(mut f) = fs::File::open(&rom) {
+                let mut magic = [0u8; 8];
+                std::io::Read::read(&mut f, &mut magic).unwrap_or(0) >= 8 && &magic == b"MComprHD"
+            } else {
+                false
+            }
+        };
+        if is_chd_magic {
+            let p = Path::new(&rom);
+            if p.extension().and_then(|e| e.to_str()).map(|s| !s.eq_ignore_ascii_case("chd")).unwrap_or(true) {
+                let fixed = p.with_extension("chd");
+                if fs::rename(p, &fixed).is_ok() {
+                    rom = fixed.to_string_lossy().to_string();
+                }
+            }
+        }
+    }
 
     // Auto-resolve managed PC-only cores (PCSX2 / Xemu) if exe is empty
     if exe.is_empty() && system.eq_ignore_ascii_case("ps2") {
@@ -2379,11 +2400,16 @@ fn station_launch(
         let pcsx2_dir = root.join("pcsx2");
         let found = find_file_by_ext_rs(&pcsx2_dir, &[".exe"], &["pcsx2"], 0);
         if !found.is_empty() && Path::new(&found).is_file() {
-            ensure_pcsx2_ini_rs(&pcsx2_dir, &root.join("bios").join("pcsx2"));
+            let exe_parent = Path::new(&found).parent().unwrap_or(&pcsx2_dir);
+            ensure_pcsx2_ini_rs(exe_parent, &root.join("bios").join("pcsx2"));
             exe = found;
-            if args_tpl.is_empty() {
-                args_tpl = "-fullscreen -bigpicture \"{rom}\"".to_string();
+            if args_tpl.is_empty() || args_tpl.contains("-bigpicture") || args_tpl == "-batch -fullscreen \"{rom}\"" {
+                args_tpl = "-batch -fastboot -fullscreen -- \"{rom}\"".to_string();
             }
+        }
+    } else if system.eq_ignore_ascii_case("ps2") && !exe.is_empty() {
+        if args_tpl.is_empty() || args_tpl.contains("-bigpicture") || args_tpl == "-batch -fullscreen \"{rom}\"" {
+            args_tpl = "-batch -fastboot -fullscreen -- \"{rom}\"".to_string();
         }
     } else if exe.is_empty() && system.eq_ignore_ascii_case("xbox") {
         let root = pc_cores_root_rs();
@@ -2437,6 +2463,7 @@ fn station_launch(
         return serde_json::json!({ "ok": true, "detached": true });
     }
 
+    let rom = rom.as_str();
     let rom_low = rom.to_lowercase();
     let rom_is_exec = system.eq_ignore_ascii_case("pc")
         || rom_low.ends_with(".exe")
@@ -3984,10 +4011,23 @@ fn ensure_pcsx2_ini_rs(pcsx2_dir: &Path, bios_dir: &Path) {
     let _ = fs::create_dir_all(&ini_dir);
     let _ = fs::create_dir_all(bios_dir);
     let _ = fs::create_dir_all(&ss_dir);
+    // Ensure PCSX2 Qt runs in portable mode so it ALWAYS reads our managed inis/PCSX2.ini & BIOS folder!
+    let portable_flag = pcsx2_dir.join("portable.txt");
+    if !portable_flag.exists() {
+        let _ = fs::write(&portable_flag, "");
+    }
     let ini_path = ini_dir.join("PCSX2.ini");
-    if ini_path.exists() { return; }
+    if ini_path.exists() {
+        if let Ok(cur) = fs::read_to_string(&ini_path) {
+            if !cur.contains("EnableFastBoot") {
+                let updated = format!("{cur}\n[EmuCore]\nEnableFastBoot = true\n");
+                let _ = fs::write(&ini_path, updated);
+            }
+        }
+        return;
+    }
     let body = format!(
-        "[Folders]\nBios = {}\nSavestates = {}\n\n[EmuCore/GS]\nFrameLimitEnable = true\nVsyncEnable = 1\n\n[Pad1]\nType = DualShock2\nUp = Keyboard/Up\nDown = Keyboard/Down\nLeft = Keyboard/Left\nRight = Keyboard/Right\nCross = Keyboard/Z\nCircle = Keyboard/X\nSquare = Keyboard/A\nTriangle = Keyboard/S\nL1 = Keyboard/Q\nR1 = Keyboard/E\nL2 = Keyboard/1\nR2 = Keyboard/2\nSelect = Keyboard/Shift\nStart = Keyboard/Return\n\n[Pad2]\nType = DualShock2\nUp = Keyboard/I\nDown = Keyboard/K\nLeft = Keyboard/J\nRight = Keyboard/L\nCross = Keyboard/N\nCircle = Keyboard/M\nSquare = Keyboard/H\nTriangle = Keyboard/U\nL1 = Keyboard/Y\nR1 = Keyboard/O\nL2 = Keyboard/7\nR2 = Keyboard/8\nSelect = Keyboard/Backspace\nStart = Keyboard/Space\n",
+        "[Folders]\nBios = {}\nSavestates = {}\n\n[EmuCore]\nEnableFastBoot = true\n\n[EmuCore/GS]\nFrameLimitEnable = true\nVsyncEnable = 1\n\n[Pad1]\nType = DualShock2\nUp = Keyboard/Up\nDown = Keyboard/Down\nLeft = Keyboard/Left\nRight = Keyboard/Right\nCross = Keyboard/Z\nCircle = Keyboard/X\nSquare = Keyboard/A\nTriangle = Keyboard/S\nL1 = Keyboard/Q\nR1 = Keyboard/E\nL2 = Keyboard/1\nR2 = Keyboard/2\nSelect = Keyboard/Shift\nStart = Keyboard/Return\n\n[Pad2]\nType = DualShock2\nUp = Keyboard/I\nDown = Keyboard/K\nLeft = Keyboard/J\nRight = Keyboard/L\nCross = Keyboard/N\nCircle = Keyboard/M\nSquare = Keyboard/H\nTriangle = Keyboard/U\nL1 = Keyboard/Y\nR1 = Keyboard/O\nL2 = Keyboard/7\nR2 = Keyboard/8\nSelect = Keyboard/Backspace\nStart = Keyboard/Space\n",
         bios_dir.to_string_lossy(),
         ss_dir.to_string_lossy()
     );
@@ -4418,36 +4458,41 @@ fn station_download_rom(payload: serde_json::Value) -> serde_json::Value {
             }
         }
 
-        // Final check that we did not download an HTML error page
+        // Auto-detect CHD magic header ("MComprHD") so Google Drive .chd files never stay named .iso!
+        let mut final_dest = dest_path.clone();
         if res.is_ok() {
             if let Ok(mut f) = fs::File::open(&part_path) {
                 let mut head = [0u8; 256];
                 let n = std::io::Read::read(&mut f, &mut head).unwrap_or(0);
-                let probe = String::from_utf8_lossy(&head[..n]).trim_start().to_ascii_lowercase();
-                if probe.starts_with("<!doctype html") || probe.starts_with("<html") {
-                    res = Err("Google Drive returned an HTML page instead of the ISO. Check sharing permissions or quota.".to_string());
+                if n >= 8 && &head[0..8] == b"MComprHD" {
+                    final_dest = dest_path.with_extension("chd");
+                } else {
+                    let probe = String::from_utf8_lossy(&head[..n]).trim_start().to_ascii_lowercase();
+                    if probe.starts_with("<!doctype html") || probe.starts_with("<html") {
+                        res = Err("Google Drive returned an HTML page instead of the ISO. Check sharing permissions or quota.".to_string());
+                    }
                 }
             }
         }
 
         match res {
             Ok(()) => {
-                let _ = fs::remove_file(&dest_path);
-                if let Err(e) = fs::rename(&part_path, &dest_path) {
+                let _ = fs::remove_file(&final_dest);
+                if let Err(e) = fs::rename(&part_path, &final_dest) {
                     if let Ok(mut st) = rom_dl_state().lock() {
                         st.active = false;
                         st.error = format!("Could not finalize ISO file: {e}");
                     }
                     return;
                 }
-                let final_len = fs::metadata(&dest_path).map(|m| m.len()).unwrap_or(0);
+                let final_len = fs::metadata(&final_dest).map(|m| m.len()).unwrap_or(0);
                 if let Ok(mut st) = rom_dl_state().lock() {
                     st.active = false;
                     st.done = true;
                     st.pct = 100;
                     st.bytes_downloaded = final_len;
                     st.total_bytes = final_len;
-                    st.file_path = dest_path.to_string_lossy().to_string();
+                    st.file_path = final_dest.to_string_lossy().to_string();
                     st.error.clear();
                 }
             }
