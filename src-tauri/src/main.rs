@@ -2358,6 +2358,44 @@ fn station_scan(payload: serde_json::Value) -> serde_json::Value {
     serde_json::json!({ "ok": true, "games": games })
 }
 
+fn resolve_ps2_rom_path_rs(raw: &str) -> String {
+    if raw.trim().is_empty() {
+        return String::new();
+    }
+    let mut cur = raw.to_string();
+    if !Path::new(&cur).is_file() {
+        for ext in ["chd", "iso", "cso", "bin", "gz"] {
+            let cand = Path::new(&cur).with_extension(ext);
+            if cand.is_file() {
+                cur = cand.to_string_lossy().to_string();
+                break;
+            }
+        }
+    }
+    if Path::new(&cur).is_file() {
+        let is_chd_magic = {
+            if let Ok(mut f) = fs::File::open(&cur) {
+                let mut magic = [0u8; 8];
+                std::io::Read::read(&mut f, &mut magic).unwrap_or(0) >= 8 && &magic == b"MComprHD"
+            } else {
+                false
+            }
+        };
+        if is_chd_magic {
+            let p = Path::new(&cur);
+            if p.extension().and_then(|e| e.to_str()).map(|s| !s.eq_ignore_ascii_case("chd")).unwrap_or(true) {
+                let fixed = p.with_extension("chd");
+                if fixed.is_file() {
+                    cur = fixed.to_string_lossy().to_string();
+                } else if fs::rename(p, &fixed).is_ok() {
+                    cur = fixed.to_string_lossy().to_string();
+                }
+            }
+        }
+    }
+    cur
+}
+
 #[tauri::command]
 fn station_launch(
     st: tauri::State<'_, StationRuntimeState>,
@@ -2373,24 +2411,11 @@ fn station_launch(
     let mut rom = payload.get("rom").and_then(|v| v.as_str()).unwrap_or("").to_string();
     let steam_id = payload.get("steamAppId").and_then(|v| v.as_str()).unwrap_or("");
 
-    // Fix misnamed PS2 CHD files (e.g. Google Drive .chd saved as .iso -> PCSX2 drops to BIOS browser if ext != .chd!)
-    if system.eq_ignore_ascii_case("ps2") && !rom.is_empty() && Path::new(&rom).is_file() {
-        let is_chd_magic = {
-            if let Ok(mut f) = fs::File::open(&rom) {
-                let mut magic = [0u8; 8];
-                std::io::Read::read(&mut f, &mut magic).unwrap_or(0) >= 8 && &magic == b"MComprHD"
-            } else {
-                false
-            }
-        };
-        if is_chd_magic {
-            let p = Path::new(&rom);
-            if p.extension().and_then(|e| e.to_str()).map(|s| !s.eq_ignore_ascii_case("chd")).unwrap_or(true) {
-                let fixed = p.with_extension("chd");
-                if fs::rename(p, &fixed).is_ok() {
-                    rom = fixed.to_string_lossy().to_string();
-                }
-            }
+    // Resolve stale .iso -> .chd sibling paths & fix misnamed PS2 CHD files (PCSX2 drops to BIOS browser if ext != .chd!)
+    if system.eq_ignore_ascii_case("ps2") && !rom.is_empty() {
+        rom = resolve_ps2_rom_path_rs(&rom);
+        if !Path::new(&rom).is_file() {
+            return serde_json::json!({ "ok": false, "error": format!("PS2 game file not found on disk: {rom}") });
         }
     }
 
@@ -2403,12 +2428,12 @@ fn station_launch(
             let exe_parent = Path::new(&found).parent().unwrap_or(&pcsx2_dir);
             ensure_pcsx2_ini_rs(exe_parent, &pcsx2_dir.join("bios"));
             exe = found;
-            if args_tpl.is_empty() || args_tpl.contains("-bigpicture") || args_tpl == "-batch -fullscreen \"{rom}\"" {
+            if args_tpl.is_empty() || args_tpl.contains("-bigpicture") || !args_tpl.contains("-fastboot") {
                 args_tpl = "-batch -fastboot -fullscreen -- \"{rom}\"".to_string();
             }
         }
     } else if system.eq_ignore_ascii_case("ps2") && !exe.is_empty() {
-        if args_tpl.is_empty() || args_tpl.contains("-bigpicture") || args_tpl == "-batch -fullscreen \"{rom}\"" {
+        if args_tpl.is_empty() || args_tpl.contains("-bigpicture") || !args_tpl.contains("-fastboot") {
             args_tpl = "-batch -fastboot -fullscreen -- \"{rom}\"".to_string();
         }
     } else if exe.is_empty() && system.eq_ignore_ascii_case("xbox") {
@@ -4016,14 +4041,13 @@ fn ensure_pcsx2_ini_rs(pcsx2_dir: &Path, bios_dir: &Path) {
     if !portable_flag.exists() {
         let _ = fs::write(&portable_flag, "");
     }
+    let portable_ini = pcsx2_dir.join("portable.ini");
+    if !portable_ini.exists() {
+        let _ = fs::write(&portable_ini, "");
+    }
     let ini_path = ini_dir.join("PCSX2.ini");
     if ini_path.exists() {
-        if let Ok(cur) = fs::read_to_string(&ini_path) {
-            if !cur.contains("EnableFastBoot") {
-                let updated = format!("{cur}\n[EmuCore]\nEnableFastBoot = true\n");
-                let _ = fs::write(&ini_path, updated);
-            }
-        }
+        patch_pcsx2_ini_rs(&ini_path, bios_dir);
         return;
     }
     let body = format!(
@@ -4031,7 +4055,60 @@ fn ensure_pcsx2_ini_rs(pcsx2_dir: &Path, bios_dir: &Path) {
         bios_dir.to_string_lossy(),
         ss_dir.to_string_lossy()
     );
-    let _ = fs::write(ini_path, body);
+    let _ = fs::write(&ini_path, body);
+    patch_pcsx2_ini_rs(&ini_path, bios_dir);
+}
+
+/// Set `key = value` inside `[section]` (create section/key if missing) — keeps all other lines intact.
+fn ini_set_key_rs(content: &str, section: &str, key: &str, value: &str) -> String {
+    let header = format!("[{section}]");
+    let mut lines: Vec<String> = content.lines().map(|l| l.to_string()).collect();
+    let mut sec_start: Option<usize> = None;
+    for (i, l) in lines.iter().enumerate() {
+        if l.trim().eq_ignore_ascii_case(&header) { sec_start = Some(i); break; }
+    }
+    let new_line = format!("{key} = {value}");
+    match sec_start {
+        Some(s) => {
+            let mut end = lines.len();
+            for j in (s + 1)..lines.len() {
+                if lines[j].trim().starts_with('[') { end = j; break; }
+            }
+            for j in (s + 1)..end {
+                let t = lines[j].trim();
+                let k = t.split('=').next().unwrap_or("").trim();
+                if k.eq_ignore_ascii_case(key) && t.contains('=') {
+                    lines[j] = new_line;
+                    return lines.join("\r\n") + "\r\n";
+                }
+            }
+            lines.insert(s + 1, new_line);
+        }
+        None => {
+            if !lines.is_empty() && !lines.last().map(|l| l.trim().is_empty()).unwrap_or(true) {
+                lines.push(String::new());
+            }
+            lines.push(header);
+            lines.push(new_line);
+        }
+    }
+    lines.join("\r\n") + "\r\n"
+}
+
+/// Force PCSX2 Qt to skip the first-run Setup Wizard and use our managed BIOS so games boot directly.
+fn patch_pcsx2_ini_rs(ini_path: &Path, bios_dir: &Path) {
+    let Ok(mut cur) = fs::read_to_string(ini_path) else { return; };
+    let bios_file = find_file_by_ext_rs(bios_dir, &[".bin", ".rom"], &[], 0);
+    let bios_name = Path::new(&bios_file).file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+    cur = ini_set_key_rs(&cur, "UI", "SetupWizardIncomplete", "false");
+    cur = ini_set_key_rs(&cur, "UI", "ConfirmShutdown", "false");
+    cur = ini_set_key_rs(&cur, "AutoUpdater", "CheckAtStartup", "false");
+    cur = ini_set_key_rs(&cur, "EmuCore", "EnableFastBoot", "true");
+    cur = ini_set_key_rs(&cur, "Folders", "Bios", &bios_dir.to_string_lossy());
+    if !bios_name.is_empty() {
+        cur = ini_set_key_rs(&cur, "Filenames", "BIOS", &bios_name);
+    }
+    let _ = fs::write(ini_path, cur);
 }
 
 fn ensure_xemu_toml_rs(xemu_dir: &Path, mcpx: &str, flash: &str) {
@@ -4190,25 +4267,9 @@ fn pc_cores_launch(core: String, rom_path: String, netplay_role: Option<String>)
         }
         let exe_parent = Path::new(&exe).parent().unwrap_or(&dir);
         ensure_pcsx2_ini_rs(exe_parent, &bios_dir);
-        let mut final_rom = rom_path.clone();
-        if !final_rom.is_empty() && Path::new(&final_rom).is_file() {
-            let is_chd = {
-                if let Ok(mut f) = fs::File::open(&final_rom) {
-                    let mut magic = [0u8; 8];
-                    std::io::Read::read(&mut f, &mut magic).unwrap_or(0) >= 8 && &magic == b"MComprHD"
-                } else {
-                    false
-                }
-            };
-            if is_chd {
-                let p = Path::new(&final_rom);
-                if p.extension().and_then(|e| e.to_str()).map(|s| !s.eq_ignore_ascii_case("chd")).unwrap_or(true) {
-                    let fixed = p.with_extension("chd");
-                    if fs::rename(p, &fixed).is_ok() {
-                        final_rom = fixed.to_string_lossy().to_string();
-                    }
-                }
-            }
+        let final_rom = resolve_ps2_rom_path_rs(&rom_path);
+        if !final_rom.is_empty() && !Path::new(&final_rom).is_file() {
+            return serde_json::json!({ "ok": false, "error": format!("PS2 game file not found on disk: {final_rom}") });
         }
         let mut cmd = Command::new(&exe);
         cmd.args(["-batch", "-fastboot", "-fullscreen"]);

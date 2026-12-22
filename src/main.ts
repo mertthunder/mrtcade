@@ -8558,7 +8558,7 @@ class Mrtcade {
           card.className = 'ps-section-card';
           card.style.padding = '12px';
           const cap = `${t.teams.length}/${t.maxTeams} teams (${t.playersPerTeam === 2 ? '2v2' : '1v1'})`;
-          const canDelete = Boolean(isAdmin || (myId && t.hostUserId === myId));
+          const canDelete = Boolean(isAdmin || (myId && (!t.hostUserId || t.hostUserId === myId)));
           const canStart = t.status === 'open' && (!t.hostUserId || t.hostUserId === myId || isAdmin);
           const teamNameById = (id: string | null) => t.teams.find((x) => x.id === id)?.name || 'TBD';
           const teamNames = t.teams.map((tm) => `${tm.name} (${tm.members.map((m) => m.nick).join(', ')})`).join(' · ');
@@ -8631,30 +8631,24 @@ class Mrtcade {
             }
           });
         });
+        const byId = new Map(items.map((x) => [x.id, x]));
         listEl.querySelectorAll<HTMLButtonElement>('[data-thost]').forEach((b) => {
           b.addEventListener('click', async () => {
             const tid = b.dataset.thost!;
             const mid = b.dataset.tmatch!;
-            if (!this.currentRom) {
-              setMsg('Load the tournament game ROM first, then click Host Match!', '#fbbf24');
-              return;
-            }
+            const tItem = byId.get(tid);
+            if (!tItem) return;
             try {
               modal?.classList.add('hidden');
-              this.setView('play');
-              this.setPanelMode('host');
-              const preset = this.settings.roomConnChoice === 'relay' ? 'relay' : 'direct-p2p';
-              void this.createOffer(preset);
-              for (let i = 0; i < 20; i++) {
-                await new Promise((r) => window.setTimeout(r, 150));
-                const code = this.getCurrentHostRoomCode();
-                if (code) {
-                  await this.tournaments.bindMatchRoom(tid, mid, code).catch(() => {});
-                  this.setStatus(`Tournament Match live! Room Code: ${code}`, 'ok');
-                  break;
-                }
+              const ok = await this.hostTournamentMatch(tItem, tid, mid, setMsg);
+              if (!ok) {
+                modal?.classList.remove('hidden');
+                setMsg('Match room not started. Pick the game and try Host Match again.', '#fbbf24');
+              } else {
+                void refresh();
               }
             } catch (e: any) {
+              modal?.classList.remove('hidden');
               setMsg(String(e?.message || e), 'var(--hot)');
             }
           });
@@ -11577,6 +11571,8 @@ class Mrtcade {
     this.bigPicture?.pauseBackgroundMedia();
     if (this.bigPicture?.isActive()) this.bigPicture.exit();
     this.setView('play');
+    this.settings.cinemaFocus = false;
+    this.applyDisplay();
     this.setPanelMode('host');
     this.consoleType = conType;
     this.currentRom = {
@@ -11589,19 +11585,205 @@ class Mrtcade {
     $('rom-name-label').textContent = game.title;
     $('console-plate').textContent = `${core.toUpperCase()} · P2P NETPLAY (EARLY BETA)`;
 
-    const res = await this.pcCoreNetplay?.start(core, game.path, 'host');
-    if (!res?.ok) {
-      this.setStatus(res?.error || `Could not start ${core.toUpperCase()} netplay.`, 'err');
-      return;
-    }
-    $<HTMLButtonElement>('btn-resync').disabled = false;
-
     const preset = this.settings.roomConnChoice === 'relay' ? 'relay' : 'direct-p2p';
+    // Register the lobby FIRST so friends can see it even while the emulator is still booting (or fails to boot).
     void this.createOffer(preset);
     window.setTimeout(() => {
       void this.refreshHubLobby();
       void this.fetchInAppLobby();
     }, 1200);
+
+    const res = await this.pcCoreNetplay?.start(core, game.path, 'host');
+    if (!res?.ok) {
+      const err = res?.error || `Could not start ${core.toUpperCase()} netplay.`;
+      this.setStatus(err, 'err');
+      window.setTimeout(() => this.setStatus(`${err} (lobby stays open - fix the emulator and relaunch)`, 'err'), 2500);
+      return;
+    }
+    $<HTMLButtonElement>('btn-resync').disabled = false;
+  }
+
+  private chooseFromList(
+    title: string,
+    options: Array<{ key: string; label: string }>,
+    browseLabel: string,
+    onBrowseSync?: () => void
+  ): Promise<{ key: string } | 'browse' | null> {
+    return new Promise((resolve) => {
+      const wrap = document.createElement('div');
+      wrap.style.cssText =
+        'position:fixed;inset:0;z-index:4000;background:rgba(0,0,0,0.72);display:flex;align-items:center;justify-content:center;';
+      const box = document.createElement('div');
+      box.style.cssText =
+        'width:min(520px,92vw);max-height:78vh;overflow:auto;padding:16px;background:#161412;border:1px solid rgba(255,255,255,0.14);border-radius:12px;display:flex;flex-direction:column;gap:8px;color:#ebe5d6;';
+      const h = document.createElement('strong');
+      h.textContent = title;
+      box.appendChild(h);
+      const done = (v: { key: string } | 'browse' | null) => {
+        wrap.remove();
+        resolve(v);
+      };
+      for (const o of options.slice(0, 200)) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'btn btn-sm';
+        b.style.textAlign = 'left';
+        b.textContent = o.label;
+        b.addEventListener('click', () => done({ key: o.key }));
+        box.appendChild(b);
+      }
+      if (!options.length) {
+        const hint = document.createElement('div');
+        hint.className = 'hint';
+        hint.textContent = 'No matching game found in your library.';
+        box.appendChild(hint);
+      }
+      const browse = document.createElement('button');
+      browse.type = 'button';
+      browse.className = 'btn btn-accent';
+      browse.textContent = browseLabel;
+      browse.addEventListener('click', () => {
+        onBrowseSync?.();
+        done('browse');
+      });
+      const cancel = document.createElement('button');
+      cancel.type = 'button';
+      cancel.className = 'btn btn-ghost btn-sm';
+      cancel.textContent = 'Cancel';
+      cancel.addEventListener('click', () => done(null));
+      box.append(browse, cancel);
+      wrap.appendChild(box);
+      wrap.addEventListener('click', (e) => {
+        if (e.target === wrap) done(null);
+      });
+      document.body.appendChild(wrap);
+    });
+  }
+
+  /** Tournament "Host Match": auto-find (or let the host pick) the right game, then open the lobby and bind its room code to the match. */
+  private async hostTournamentMatch(
+    t: { game: string; consoleType: string },
+    tid: string,
+    mid: string,
+    report: (msg: string, color?: string) => void
+  ): Promise<boolean> {
+    const con = String(t.consoleType || '').toLowerCase();
+    const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '');
+    const want = norm(t.game || '');
+    const fuzzy = (title: string) => {
+      const n = norm(title);
+      return n === want || (want.length > 2 && (n.includes(want) || want.includes(n)));
+    };
+
+    if (con === 'ps2' || con === 'xbox') {
+      if (!this.station.isDesktopHostAvailable()) {
+        report('PS2 / Xbox tournaments need the Windows desktop app.', '#fbbf24');
+        return false;
+      }
+      const games = this.station.state.games.filter((g) => !g.remoteHostDeviceId && g.system === con);
+      let game: StationScannedGame | undefined = games.find((g) => fuzzy(g.title));
+      if (!game) {
+        const choice = await this.chooseFromList(
+          `Select ${con.toUpperCase()} game for "${t.game}"`,
+          games.map((g) => ({ key: g.id, label: g.title })),
+          'Browse for ISO / CHD file...'
+        );
+        if (!choice) return false;
+        if (choice === 'browse') {
+          const p = await this.station.pickFile(`Select ${t.game} (${con.toUpperCase()})`, 'game');
+          if (!p) return false;
+          game = { id: `tourn-${tid}`, title: t.game, path: p, system: con, size: 0 } as unknown as StationScannedGame;
+        } else {
+          game = games.find((g) => g.id === choice.key);
+        }
+      }
+      if (!game) return false;
+      await this.hostPcCoreNetplay(game);
+    } else {
+      const sameCon = this.currentRom && (!con || this.currentRom.consoleType === con) && (!want || fuzzy(this.currentRom.name.replace(/\.[^.]+$/, '')));
+      if (!sameCon) {
+        const allMetas = await romCache.listMeta();
+        const conMetas = allMetas.filter((m) => !con || m.consoleType === con);
+        const srvMatching = this.customServerGames.filter((g) => !con || String(g.consoleType || '').toLowerCase() === con);
+        const matchedMeta = conMetas.find((m) => fuzzy(m.displayTitle || m.name.replace(/\.[^.]+$/, '')));
+        let selectedCacheHash = matchedMeta ? matchedMeta.hash : '';
+        let selectedSrvItem = !matchedMeta ? srvMatching.find((g) => fuzzy(g.title)) : undefined;
+
+        if (!selectedCacheHash && !selectedSrvItem) {
+          const useMetas = conMetas.length || srvMatching.length ? conMetas : allMetas;
+          const useSrv = conMetas.length || srvMatching.length ? srvMatching : this.customServerGames;
+          const options: Array<{ key: string; label: string }> = [
+            ...useMetas.map((m) => ({
+              key: `cache:${m.hash}`,
+              label: `${m.displayTitle || m.name.replace(/\.[^.]+$/, '')} (${String(m.consoleType).toUpperCase()})`,
+            })),
+            ...useSrv.map((g) => ({
+              key: `srv:${g.id}`,
+              label: `[Library] ${g.title} (${String(g.consoleType || '').toUpperCase()})`,
+            })),
+          ];
+          const beforeHash = this.currentRom?.hash || '';
+          const fileInput = $<HTMLInputElement>('rom-file-input');
+          let fileCanceled = false;
+          const onCancelPick = () => { fileCanceled = true; };
+          const choice = await this.chooseFromList(
+            `Select ${con ? con.toUpperCase() + ' ' : ''}game for "${t.game}"`,
+            options,
+            'Browse for ROM file...',
+            () => {
+              fileInput.addEventListener('cancel', onCancelPick, { once: true });
+              fileInput.click();
+            }
+          );
+          if (!choice) {
+            fileInput.removeEventListener('cancel', onCancelPick);
+            return false;
+          }
+          if (choice === 'browse') {
+            let got = false;
+            for (let i = 0; i < 300; i++) {
+              await new Promise((r) => window.setTimeout(r, 300));
+              if (fileCanceled) break;
+              if (this.currentRom && this.currentRom.hash !== beforeHash) { got = true; break; }
+            }
+            fileInput.removeEventListener('cancel', onCancelPick);
+            if (!got) return false;
+          } else if (choice.key.startsWith('cache:')) {
+            fileInput.removeEventListener('cancel', onCancelPick);
+            selectedCacheHash = choice.key.slice(6);
+          } else if (choice.key.startsWith('srv:')) {
+            fileInput.removeEventListener('cancel', onCancelPick);
+            const srvId = choice.key.slice(4);
+            selectedSrvItem = useSrv.find((g) => g.id === srvId);
+          }
+        }
+        if (selectedCacheHash) {
+          const rom = await romCache.get(selectedCacheHash);
+          if (!rom) { report('Could not load that game from your library.', 'var(--hot)'); return false; }
+          await this.selectAndSyncRom(rom);
+        } else if (selectedSrvItem) {
+          await this.launchCustomServerGame(selectedSrvItem);
+        }
+      }
+      if (!this.currentRom) return false;
+      this.setView('play');
+      this.settings.cinemaFocus = false;
+      this.applyDisplay();
+      this.setPanelMode('host');
+      const preset = this.settings.roomConnChoice === 'relay' ? 'relay' : 'direct-p2p';
+      void this.createOffer(preset);
+    }
+
+    for (let i = 0; i < 40; i++) {
+      await new Promise((r) => window.setTimeout(r, 200));
+      const code = this.getCurrentHostRoomCode();
+      if (code) {
+        await this.tournaments.bindMatchRoom(tid, mid, code).catch(() => {});
+        this.setStatus(`Tournament Match live! Room Code: ${code}`, 'ok');
+        return true;
+      }
+    }
+    return false;
   }
 
   private bindRemotePlay(): void {

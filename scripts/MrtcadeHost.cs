@@ -3281,6 +3281,68 @@ namespace MrtcadeHost
             return m.Groups[1].Value.Replace("\\\\", "\\").Replace("\\\"", "\"").Replace("\\/", "/");
         }
 
+        private static string IniSetKey(string content, string section, string key, string value)
+        {
+            string header = "[" + section + "]";
+            List<string> lines = new List<string>(content.Replace("\r\n", "\n").Split('\n'));
+            while (lines.Count > 0 && lines[lines.Count - 1].Trim().Length == 0) lines.RemoveAt(lines.Count - 1);
+            string newLine = key + " = " + value;
+            int s = -1;
+            for (int i = 0; i < lines.Count; i++)
+            {
+                if (string.Equals(lines[i].Trim(), header, StringComparison.OrdinalIgnoreCase)) { s = i; break; }
+            }
+            if (s >= 0)
+            {
+                int end = lines.Count;
+                for (int j = s + 1; j < lines.Count; j++)
+                {
+                    if (lines[j].Trim().StartsWith("[")) { end = j; break; }
+                }
+                for (int j = s + 1; j < end; j++)
+                {
+                    string t = lines[j].Trim();
+                    int eq = t.IndexOf('=');
+                    if (eq > 0 && string.Equals(t.Substring(0, eq).Trim(), key, StringComparison.OrdinalIgnoreCase))
+                    {
+                        lines[j] = newLine;
+                        return string.Join("\r\n", lines.ToArray()) + "\r\n";
+                    }
+                }
+                lines.Insert(s + 1, newLine);
+            }
+            else
+            {
+                if (lines.Count > 0) lines.Add("");
+                lines.Add(header);
+                lines.Add(newLine);
+            }
+            return string.Join("\r\n", lines.ToArray()) + "\r\n";
+        }
+
+        private static void PatchPcsx2Ini(string iniPath, string biosDir)
+        {
+            try
+            {
+                string cur = File.ReadAllText(iniPath);
+                string biosName = "";
+                if (Directory.Exists(biosDir))
+                {
+                    string[] bins = Directory.GetFiles(biosDir, "*.bin");
+                    if (bins.Length == 0) bins = Directory.GetFiles(biosDir, "*.rom");
+                    if (bins.Length > 0) biosName = Path.GetFileName(bins[0]);
+                }
+                cur = IniSetKey(cur, "UI", "SetupWizardIncomplete", "false");
+                cur = IniSetKey(cur, "UI", "ConfirmShutdown", "false");
+                cur = IniSetKey(cur, "AutoUpdater", "CheckAtStartup", "false");
+                cur = IniSetKey(cur, "EmuCore", "EnableFastBoot", "true");
+                cur = IniSetKey(cur, "Folders", "Bios", biosDir);
+                if (biosName.Length > 0) cur = IniSetKey(cur, "Filenames", "BIOS", biosName);
+                File.WriteAllText(iniPath, cur);
+            }
+            catch { }
+        }
+
         private static void EnsurePcsx2DeterministicIni(string pcsx2Dir, string biosDir)
         {
             try
@@ -3291,14 +3353,12 @@ namespace MrtcadeHost
                 Directory.CreateDirectory(Path.Combine(pcsx2Dir, "sstates"));
                 string portableFlag = Path.Combine(pcsx2Dir, "portable.txt");
                 if (!File.Exists(portableFlag)) File.WriteAllText(portableFlag, "");
+                string portableIni = Path.Combine(pcsx2Dir, "portable.ini");
+                if (!File.Exists(portableIni)) File.WriteAllText(portableIni, "");
                 string iniPath = Path.Combine(iniDir, "PCSX2.ini");
                 if (File.Exists(iniPath))
                 {
-                    string cur = File.ReadAllText(iniPath);
-                    if (cur.IndexOf("EnableFastBoot", StringComparison.OrdinalIgnoreCase) < 0)
-                    {
-                        File.WriteAllText(iniPath, cur + "\r\n[EmuCore]\r\nEnableFastBoot = true\r\n");
-                    }
+                    PatchPcsx2Ini(iniPath, biosDir);
                 }
                 else
                 {
@@ -3348,6 +3408,7 @@ namespace MrtcadeHost
                     sb.AppendLine("Select = Keyboard/Backspace");
                     sb.AppendLine("Start = Keyboard/Space");
                     File.WriteAllText(iniPath, sb.ToString(), Encoding.UTF8);
+                    PatchPcsx2Ini(iniPath, biosDir);
                 }
             }
             catch { }
@@ -3530,24 +3591,11 @@ namespace MrtcadeHost
                     {
                         string exeParent = Path.GetDirectoryName(exe);
                         EnsurePcsx2DeterministicIni(!string.IsNullOrEmpty(exeParent) ? exeParent : pcsx2Dir, pcsx2Bios);
-                        if (!string.IsNullOrEmpty(romPath) && File.Exists(romPath))
+                        romPath = ResolvePs2RomPath(romPath);
+                        if (!string.IsNullOrEmpty(romPath) && !File.Exists(romPath))
                         {
-                            try
-                            {
-                                byte[] magic = new byte[8];
-                                bool isChd = false;
-                                using (FileStream fs = File.OpenRead(romPath))
-                                {
-                                    isChd = (fs.Read(magic, 0, 8) == 8 && Encoding.ASCII.GetString(magic) == "MComprHD");
-                                }
-                                if (isChd && !romPath.EndsWith(".chd", StringComparison.OrdinalIgnoreCase))
-                                {
-                                    string fixedPath = Path.ChangeExtension(romPath, ".chd");
-                                    if (!File.Exists(fixedPath)) File.Move(romPath, fixedPath);
-                                    romPath = fixedPath;
-                                }
-                            }
-                            catch { }
+                            WriteResponse(stream, "404 Not Found", "application/json", Encoding.UTF8.GetBytes("{\"ok\":false,\"error\":\"PS2 game file not found on disk: " + JsonEsc(romPath) + "\"}"));
+                            return;
                         }
                         string args = "-batch -fastboot -fullscreen" + (string.IsNullOrEmpty(romPath) ? "" : " -- \"" + romPath + "\"");
                         Process.Start(new ProcessStartInfo(exe, args) { WorkingDirectory = !string.IsNullOrEmpty(exeParent) ? exeParent : pcsx2Dir, UseShellExecute = false });
@@ -4919,6 +4967,45 @@ namespace MrtcadeHost
             return "{\"ok\":true,\"started\":true,\"filePath\":\"" + JsonEsc(destPath) + "\"}";
         }
 
+        private static string ResolvePs2RomPath(string raw)
+        {
+            if (string.IsNullOrEmpty(raw)) return "";
+            string cur = raw;
+            if (!File.Exists(cur))
+            {
+                string[] exts = new string[] { ".chd", ".iso", ".cso", ".bin", ".gz" };
+                for (int i = 0; i < exts.Length; i++)
+                {
+                    try
+                    {
+                        string cand = Path.ChangeExtension(cur, exts[i]);
+                        if (File.Exists(cand)) { cur = cand; break; }
+                    }
+                    catch { }
+                }
+            }
+            if (File.Exists(cur))
+            {
+                try
+                {
+                    byte[] magic = new byte[8];
+                    bool isChdMagic = false;
+                    using (FileStream fs = File.OpenRead(cur))
+                    {
+                        isChdMagic = (fs.Read(magic, 0, 8) == 8 && Encoding.ASCII.GetString(magic) == "MComprHD");
+                    }
+                    if (isChdMagic && !cur.EndsWith(".chd", StringComparison.OrdinalIgnoreCase))
+                    {
+                        string fixedPath = Path.ChangeExtension(cur, ".chd");
+                        if (File.Exists(fixedPath)) cur = fixedPath;
+                        else { File.Move(cur, fixedPath); cur = fixedPath; }
+                    }
+                }
+                catch { }
+            }
+            return cur;
+        }
+
         private static string LaunchExternalStationGame(string body)
         {
             string gameId = ExtractJsonStringField(body, "gameId");
@@ -4930,25 +5017,14 @@ namespace MrtcadeHost
             string rom = ExtractJsonStringField(body, "rom");
             string steamAppId = ExtractJsonStringField(body, "steamAppId");
 
-            // Fix misnamed PS2 CHD files (e.g. Google Drive .chd saved as .iso -> PCSX2 drops to BIOS browser!)
-            if (string.Equals(system, "ps2", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(rom) && File.Exists(rom))
+            // Resolve stale .iso -> .chd sibling paths & fix misnamed PS2 CHD files (PCSX2 drops to BIOS browser!)
+            if (string.Equals(system, "ps2", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(rom))
             {
-                try
+                rom = ResolvePs2RomPath(rom);
+                if (!File.Exists(rom))
                 {
-                    byte[] magic = new byte[8];
-                    bool isChdMagic = false;
-                    using (FileStream fs = File.OpenRead(rom))
-                    {
-                        isChdMagic = (fs.Read(magic, 0, 8) == 8 && Encoding.ASCII.GetString(magic) == "MComprHD");
-                    }
-                    if (isChdMagic && !rom.EndsWith(".chd", StringComparison.OrdinalIgnoreCase))
-                    {
-                        string fixedPath = Path.ChangeExtension(rom, ".chd");
-                        if (!File.Exists(fixedPath)) File.Move(rom, fixedPath);
-                        rom = fixedPath;
-                    }
+                    return "{\"ok\":false,\"error\":\"PS2 game file not found on disk: " + JsonEsc(rom) + "\"}";
                 }
-                catch { }
             }
 
             // Auto-resolve managed PC-only cores (PCSX2 / Xemu) if exe is empty
@@ -4961,13 +5037,13 @@ namespace MrtcadeHost
                     string exeParent = Path.GetDirectoryName(found);
                     EnsurePcsx2DeterministicIni(!string.IsNullOrEmpty(exeParent) ? exeParent : pcsx2Dir, Path.Combine(pcsx2Dir, "bios"));
                     exe = found;
-                    if (string.IsNullOrEmpty(argsTpl) || argsTpl.IndexOf("-bigpicture", StringComparison.OrdinalIgnoreCase) >= 0 || argsTpl == "-batch -fullscreen \"{rom}\"")
+                    if (string.IsNullOrEmpty(argsTpl) || argsTpl.IndexOf("-bigpicture", StringComparison.OrdinalIgnoreCase) >= 0 || argsTpl.IndexOf("-fastboot", StringComparison.OrdinalIgnoreCase) < 0)
                         argsTpl = "-batch -fastboot -fullscreen -- \"{rom}\"";
                 }
             }
             else if (string.Equals(system, "ps2", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(exe))
             {
-                if (string.IsNullOrEmpty(argsTpl) || argsTpl.IndexOf("-bigpicture", StringComparison.OrdinalIgnoreCase) >= 0 || argsTpl == "-batch -fullscreen \"{rom}\"")
+                if (string.IsNullOrEmpty(argsTpl) || argsTpl.IndexOf("-bigpicture", StringComparison.OrdinalIgnoreCase) >= 0 || argsTpl.IndexOf("-fastboot", StringComparison.OrdinalIgnoreCase) < 0)
                     argsTpl = "-batch -fastboot -fullscreen -- \"{rom}\"";
             }
             else if (string.IsNullOrEmpty(exe) && string.Equals(system, "xbox", StringComparison.OrdinalIgnoreCase))
