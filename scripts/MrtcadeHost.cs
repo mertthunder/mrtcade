@@ -3201,6 +3201,20 @@ namespace MrtcadeHost
                     return;
                 }
 
+                if (path == "/api/station/download-rom")
+                {
+                    string json = StartStationRomDownload(body);
+                    WriteResponse(stream, "200 OK", "application/json; charset=utf-8", Encoding.UTF8.GetBytes(json));
+                    return;
+                }
+
+                if (path == "/api/station/download-progress")
+                {
+                    string json = BuildStationRomDownloadProgressJson();
+                    WriteResponse(stream, "200 OK", "application/json; charset=utf-8", Encoding.UTF8.GetBytes(json));
+                    return;
+                }
+
                 if (path == "/api/station/active")
                 {
                     string json = BuildActiveExternalStatusJson();
@@ -4688,6 +4702,176 @@ namespace MrtcadeHost
             }
             sb.Append("]}");
             return sb.ToString();
+        }
+
+        private static readonly object _romDlLock = new object();
+        private static bool _romDlActive = false;
+        private static bool _romDlDone = false;
+        private static int _romDlPct = 0;
+        private static long _romDlBytes = 0;
+        private static long _romDlTotal = 0;
+        private static string _romDlPath = "";
+        private static string _romDlError = "";
+
+        private static string SanitizeRomFileNameCs(string raw, string fallbackExt)
+        {
+            string s = (raw ?? "").Trim();
+            char[] invalid = Path.GetInvalidFileNameChars();
+            for (int i = 0; i < invalid.Length; i++) s = s.Replace(invalid[i], '_');
+            s = s.Trim('.');
+            if (string.IsNullOrEmpty(s)) s = "game" + fallbackExt;
+            if (s.IndexOf('.') < 0) s += fallbackExt;
+            return s;
+        }
+
+        private static string BuildStationRomDownloadProgressJson()
+        {
+            lock (_romDlLock)
+            {
+                return "{\"ok\":true"
+                    + ",\"active\":" + (_romDlActive ? "true" : "false")
+                    + ",\"done\":" + (_romDlDone ? "true" : "false")
+                    + ",\"pct\":" + _romDlPct
+                    + ",\"bytesDownloaded\":" + _romDlBytes
+                    + ",\"totalBytes\":" + _romDlTotal
+                    + ",\"filePath\":\"" + JsonEsc(_romDlPath) + "\""
+                    + ",\"error\":\"" + JsonEsc(_romDlError) + "\"}";
+            }
+        }
+
+        private static void DownloadStreamToPartCs(string dlUrl, string partPath)
+        {
+            HttpWebRequest req = (HttpWebRequest)WebRequest.Create(dlUrl);
+            req.Method = "GET";
+            req.AllowAutoRedirect = true;
+            req.MaximumAutomaticRedirections = 12;
+            req.Timeout = 300000;
+            req.ReadWriteTimeout = 300000;
+            req.UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+            using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+            {
+                long total = resp.ContentLength > 0 ? resp.ContentLength : 0;
+                lock (_romDlLock) { _romDlTotal = total; }
+                using (Stream rs = resp.GetResponseStream())
+                using (FileStream fs = new FileStream(partPath, FileMode.Create, FileAccess.Write, FileShare.Read))
+                {
+                    byte[] buf = new byte[65536];
+                    long acc = 0;
+                    int n;
+                    while ((n = rs.Read(buf, 0, buf.Length)) > 0)
+                    {
+                        fs.Write(buf, 0, n);
+                        acc += n;
+                        lock (_romDlLock)
+                        {
+                            _romDlBytes = acc;
+                            if (total > 0) _romDlPct = (int)Math.Min(99, (acc * 100L) / total);
+                            else _romDlPct = 15;
+                        }
+                    }
+                }
+            }
+        }
+
+        private static string StartStationRomDownload(string body)
+        {
+            string url = ExtractJsonStringField(body, "url");
+            string gdriveId = ExtractJsonStringField(body, "gdriveFileId");
+            string system = (ExtractJsonStringField(body, "system") ?? "ps2").Trim().ToLowerInvariant();
+            string destFolder = ExtractJsonStringField(body, "destFolder");
+            string fallbackExt = system == "xbox" ? ".xiso" : ".iso";
+            string fileName = SanitizeRomFileNameCs(ExtractJsonStringField(body, "fileName"), fallbackExt);
+            string dlUrl = !string.IsNullOrEmpty(gdriveId)
+                ? "https://drive.usercontent.google.com/download?id=" + Uri.EscapeDataString(gdriveId) + "&export=download&confirm=t"
+                : url;
+
+            if (string.IsNullOrEmpty(dlUrl)) return "{\"ok\":false,\"error\":\"Missing download URL.\"}";
+
+            string targetDir = !string.IsNullOrEmpty(destFolder)
+                ? destFolder
+                : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "mrtcade", "roms", system);
+            Directory.CreateDirectory(targetDir);
+            string destPath = Path.Combine(targetDir, fileName);
+
+            if (File.Exists(destPath) && new FileInfo(destPath).Length > 65536)
+            {
+                long len = new FileInfo(destPath).Length;
+                lock (_romDlLock)
+                {
+                    _romDlActive = false; _romDlDone = true; _romDlPct = 100;
+                    _romDlBytes = len; _romDlTotal = len; _romDlPath = destPath; _romDlError = "";
+                }
+                return "{\"ok\":true,\"alreadyExists\":true,\"filePath\":\"" + JsonEsc(destPath) + "\"}";
+            }
+
+            lock (_romDlLock)
+            {
+                _romDlActive = true; _romDlDone = false; _romDlPct = 1;
+                _romDlBytes = 0; _romDlTotal = 0; _romDlPath = destPath; _romDlError = "";
+            }
+
+            Thread t = new Thread(() =>
+            {
+                string partPath = destPath + ".mrtpart";
+                try
+                {
+                    try { ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072 | SecurityProtocolType.Tls; } catch { }
+                    DownloadStreamToPartCs(dlUrl, partPath);
+
+                    if (!string.IsNullOrEmpty(gdriveId) && File.Exists(partPath) && new FileInfo(partPath).Length < 262144)
+                    {
+                        string html = File.ReadAllText(partPath, Encoding.UTF8);
+                        string low = html.ToLowerInvariant();
+                        if (low.Contains("<html") || low.Contains("<!doctype html"))
+                        {
+                            Match mc = Regex.Match(html, "name=\"confirm\"\\s+value=\"([^\"]+)\"", RegexOptions.IgnoreCase);
+                            Match mu = Regex.Match(html, "name=\"uuid\"\\s+value=\"([^\"]+)\"", RegexOptions.IgnoreCase);
+                            if (mu.Success)
+                            {
+                                string cVal = mc.Success ? mc.Groups[1].Value : "t";
+                                string retryUrl = "https://drive.usercontent.google.com/download?id=" + Uri.EscapeDataString(gdriveId)
+                                    + "&export=download&confirm=" + Uri.EscapeDataString(cVal)
+                                    + "&uuid=" + Uri.EscapeDataString(mu.Groups[1].Value);
+                                DownloadStreamToPartCs(retryUrl, partPath);
+                            }
+                            else
+                            {
+                                throw new Exception("Google Drive file is private or quota exceeded. Make sure sharing is 'Anyone with the link'.");
+                            }
+                        }
+                    }
+
+                    byte[] head = new byte[256];
+                    int readN = 0;
+                    using (FileStream chk = File.OpenRead(partPath)) { readN = chk.Read(head, 0, head.Length); }
+                    string probe = Encoding.ASCII.GetString(head, 0, readN).TrimStart().ToLowerInvariant();
+                    if (probe.StartsWith("<!doctype html") || probe.StartsWith("<html"))
+                    {
+                        throw new Exception("Google Drive returned an HTML page instead of the ISO. Check sharing permissions or quota.");
+                    }
+
+                    if (File.Exists(destPath)) File.Delete(destPath);
+                    File.Move(partPath, destPath);
+                    long finalLen = new FileInfo(destPath).Length;
+                    lock (_romDlLock)
+                    {
+                        _romDlActive = false; _romDlDone = true; _romDlPct = 100;
+                        _romDlBytes = finalLen; _romDlTotal = finalLen; _romDlPath = destPath; _romDlError = "";
+                    }
+                }
+                catch (Exception ex)
+                {
+                    try { if (File.Exists(partPath)) File.Delete(partPath); } catch { }
+                    lock (_romDlLock)
+                    {
+                        _romDlActive = false; _romDlDone = false; _romDlError = ex.Message ?? "Download failed.";
+                    }
+                }
+            });
+            t.IsBackground = true;
+            t.Start();
+
+            return "{\"ok\":true,\"started\":true,\"filePath\":\"" + JsonEsc(destPath) + "\"}";
         }
 
         private static string LaunchExternalStationGame(string body)

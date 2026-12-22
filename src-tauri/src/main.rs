@@ -4221,6 +4221,265 @@ fn pc_cores_savestate(action: String, b64_data: Option<String>, file_name: Optio
     serde_json::json!({ "ok": false, "error": "Unsupported action." })
 }
 
+#[derive(Clone, Default)]
+struct RomDownloadProgress {
+    active: bool,
+    done: bool,
+    pct: u32,
+    bytes_downloaded: u64,
+    total_bytes: u64,
+    file_path: String,
+    error: String,
+}
+
+static ROM_DL_STATE: std::sync::OnceLock<Mutex<RomDownloadProgress>> = std::sync::OnceLock::new();
+
+fn rom_dl_state() -> &'static Mutex<RomDownloadProgress> {
+    ROM_DL_STATE.get_or_init(|| Mutex::new(RomDownloadProgress::default()))
+}
+
+fn sanitize_rom_filename_rs(raw: &str, fallback_ext: &str) -> String {
+    let mut clean: String = raw
+        .chars()
+        .map(|c| match c {
+            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
+            c if c.is_control() => '_',
+            _ => c,
+        })
+        .collect();
+    clean = clean.trim().trim_matches('.').to_string();
+    if clean.is_empty() {
+        clean = format!("game{fallback_ext}");
+    }
+    if !clean.contains('.') {
+        clean.push_str(fallback_ext);
+    }
+    clean
+}
+
+fn extract_html_attr_rs(html: &str, attr_name: &str) -> Option<String> {
+    let needle = format!("name=\"{attr_name}\"");
+    let pos = html.find(&needle)?;
+    let tail = &html[pos..];
+    let vpos = tail.find("value=\"")?;
+    let rest = &tail[vpos + 7..];
+    let end = rest.find('"')?;
+    Some(rest[..end].to_string())
+}
+
+fn run_curl_to_file_rs(url: &str, part_path: &Path, total_bytes_hint: u64) -> Result<(), String> {
+    let _ = fs::remove_file(part_path);
+    let mut child = Command::new("curl.exe")
+        .args([
+            "-L",
+            "-sS",
+            "--fail",
+            "--connect-timeout",
+            "25",
+            "-A",
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            "-o",
+            &part_path.to_string_lossy(),
+            url,
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .map_err(|e| format!("Failed to start curl.exe: {e}"))?;
+
+    loop {
+        if let Ok(meta) = fs::metadata(part_path) {
+            let cur = meta.len();
+            if let Ok(mut st) = rom_dl_state().lock() {
+                st.bytes_downloaded = cur;
+                if total_bytes_hint > 0 {
+                    st.total_bytes = total_bytes_hint;
+                    st.pct = ((cur.saturating_mul(100) / total_bytes_hint).min(99)) as u32;
+                } else if cur > 0 {
+                    st.pct = 15;
+                }
+            }
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                if !status.success() {
+                    return Err(format!("Download failed (curl exit code {:?}).", status.code()));
+                }
+                return Ok(());
+            }
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(250)),
+            Err(e) => return Err(format!("Download monitor error: {e}")),
+        }
+    }
+}
+
+#[tauri::command]
+fn station_download_rom(payload: serde_json::Value) -> serde_json::Value {
+    let url = payload.get("url").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    let gdrive_id = payload.get("gdriveFileId").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    let system = payload.get("system").and_then(|v| v.as_str()).unwrap_or("ps2").trim().to_lowercase();
+    let dest_folder = payload.get("destFolder").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    let fallback_ext = if system == "xbox" { ".xiso" } else { ".iso" };
+    let raw_name = payload.get("fileName").and_then(|v| v.as_str()).unwrap_or("");
+    let file_name = sanitize_rom_filename_rs(raw_name, fallback_ext);
+
+    let dl_url = if !gdrive_id.is_empty() {
+        format!("https://drive.usercontent.google.com/download?id={gdrive_id}&export=download&confirm=t")
+    } else {
+        url.clone()
+    };
+    if dl_url.is_empty() {
+        return serde_json::json!({ "ok": false, "error": "Missing download URL." });
+    }
+
+    let target_dir = if !dest_folder.is_empty() {
+        PathBuf::from(&dest_folder)
+    } else {
+        let base = std::env::var("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| std::env::temp_dir());
+        base.join("mrtcade").join("roms").join(&system)
+    };
+    if let Err(e) = fs::create_dir_all(&target_dir) {
+        return serde_json::json!({ "ok": false, "error": format!("Cannot create ROM folder: {e}") });
+    }
+    let dest_path = target_dir.join(&file_name);
+    let dest_str = dest_path.to_string_lossy().to_string();
+
+    if let Ok(meta) = fs::metadata(&dest_path) {
+        if meta.is_file() && meta.len() > 65536 {
+            if let Ok(mut st) = rom_dl_state().lock() {
+                *st = RomDownloadProgress {
+                    active: false,
+                    done: true,
+                    pct: 100,
+                    bytes_downloaded: meta.len(),
+                    total_bytes: meta.len(),
+                    file_path: dest_str.clone(),
+                    error: String::new(),
+                };
+            }
+            return serde_json::json!({ "ok": true, "alreadyExists": true, "filePath": dest_str });
+        }
+    }
+
+    if let Ok(mut st) = rom_dl_state().lock() {
+        *st = RomDownloadProgress {
+            active: true,
+            done: false,
+            pct: 1,
+            bytes_downloaded: 0,
+            total_bytes: 0,
+            file_path: dest_str.clone(),
+            error: String::new(),
+        };
+    }
+
+    std::thread::spawn(move || {
+        let part_path = dest_path.with_extension("mrtpart");
+        // Probe Content-Length via HEAD so percentage bar is accurate
+        let mut total_hint: u64 = 0;
+        if let Ok(out) = Command::new("curl.exe")
+            .args(["-sSI", "-L", "--connect-timeout", "15", "-A", "Mozilla/5.0", &dl_url])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+        {
+            let hdrs = String::from_utf8_lossy(&out.stdout);
+            for line in hdrs.lines() {
+                if line.to_ascii_lowercase().starts_with("content-length:") {
+                    if let Ok(n) = line[15..].trim().parse::<u64>() {
+                        if n > 65536 { total_hint = n; }
+                    }
+                }
+            }
+        }
+
+        let mut res = run_curl_to_file_rs(&dl_url, &part_path, total_hint);
+
+        // If Google Drive returned an HTML virus-scan warning page, extract confirm + uuid and retry
+        if res.is_ok() && !gdrive_id.is_empty() {
+            if let Ok(meta) = fs::metadata(&part_path) {
+                if meta.len() < 256 * 1024 {
+                    if let Ok(raw) = fs::read_to_string(&part_path) {
+                        let low = raw.to_ascii_lowercase();
+                        if low.contains("<html") || low.contains("<!doctype html") {
+                            let conf = extract_html_attr_rs(&raw, "confirm").unwrap_or_else(|| "t".to_string());
+                            let uuid = extract_html_attr_rs(&raw, "uuid");
+                            if let Some(u) = uuid {
+                                let retry_url = format!(
+                                    "https://drive.usercontent.google.com/download?id={gdrive_id}&export=download&confirm={conf}&uuid={u}"
+                                );
+                                res = run_curl_to_file_rs(&retry_url, &part_path, total_hint);
+                            } else {
+                                res = Err("Google Drive file is private or download quota exceeded. Make sure link sharing is 'Anyone with the link'.".to_string());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Final check that we did not download an HTML error page
+        if res.is_ok() {
+            if let Ok(mut f) = fs::File::open(&part_path) {
+                let mut head = [0u8; 256];
+                let n = std::io::Read::read(&mut f, &mut head).unwrap_or(0);
+                let probe = String::from_utf8_lossy(&head[..n]).trim_start().to_ascii_lowercase();
+                if probe.starts_with("<!doctype html") || probe.starts_with("<html") {
+                    res = Err("Google Drive returned an HTML page instead of the ISO. Check sharing permissions or quota.".to_string());
+                }
+            }
+        }
+
+        match res {
+            Ok(()) => {
+                let _ = fs::remove_file(&dest_path);
+                if let Err(e) = fs::rename(&part_path, &dest_path) {
+                    if let Ok(mut st) = rom_dl_state().lock() {
+                        st.active = false;
+                        st.error = format!("Could not finalize ISO file: {e}");
+                    }
+                    return;
+                }
+                let final_len = fs::metadata(&dest_path).map(|m| m.len()).unwrap_or(0);
+                if let Ok(mut st) = rom_dl_state().lock() {
+                    st.active = false;
+                    st.done = true;
+                    st.pct = 100;
+                    st.bytes_downloaded = final_len;
+                    st.total_bytes = final_len;
+                    st.file_path = dest_path.to_string_lossy().to_string();
+                    st.error.clear();
+                }
+            }
+            Err(err_msg) => {
+                let _ = fs::remove_file(&part_path);
+                if let Ok(mut st) = rom_dl_state().lock() {
+                    st.active = false;
+                    st.done = false;
+                    st.error = err_msg;
+                }
+            }
+        }
+    });
+
+    serde_json::json!({ "ok": true, "started": true, "filePath": dest_str })
+}
+
+#[tauri::command]
+fn station_download_progress() -> serde_json::Value {
+    let st = rom_dl_state().lock().map(|g| g.clone()).unwrap_or_default();
+    serde_json::json!({
+        "ok": true,
+        "active": st.active,
+        "done": st.done,
+        "pct": st.pct,
+        "bytesDownloaded": st.bytes_downloaded,
+        "totalBytes": st.total_bytes,
+        "filePath": st.file_path,
+        "error": st.error,
+    })
+}
+
 fn main() {
     let rpc_state = DiscordRpcState {
         pipe: Mutex::new(None),
@@ -4293,6 +4552,8 @@ fn main() {
             station_steam_downloads,
             station_scan,
             station_launch,
+            station_download_rom,
+            station_download_progress,
             station_active,
             station_kill,
             remote_inject_input,

@@ -216,7 +216,7 @@ export async function searchGbaArchive(options: {
 export interface CustomServerGameItem {
   id: string;
   title: string;
-  consoleType: 'nes' | 'snes' | 'gba' | 'sega' | 'ps1' | 'flash';
+  consoleType: 'nes' | 'snes' | 'gba' | 'sega' | 'ps1' | 'ps2' | 'xbox' | 'flash';
   fileName: string;
   downloadUrl: string;
   coverUrl: string;

@@ -7740,6 +7740,63 @@ class Mrtcade {
     }
 
     try {
+      // PS2 & Xbox ISOs are huge (1-4GB+) and run on native PCSX2/Xemu — stream directly to disk on PC!
+      if (item.consoleType === 'ps2' || item.consoleType === 'xbox') {
+        if (!this.station.isDesktopHostAvailable()) {
+          throw new Error('PS2 & Xbox oyunları yalnızca Windows masaüstü uygulamasında (mrtcade.exe / mrtcade-rust.exe) indirilebilir ve oynanabilir.');
+        }
+        this.setStatus(`"${item.title}" doğrudan diske indiriliyor (PCSX2 / Xemu)…`);
+        if (statusEl) statusEl.textContent = `"${item.title}" kaynak bağlantısı alınıyor…`;
+        const base = (this.resolveEffectiveServerUrl() || 'https://mrtcade.online').replace(/\/+$/, '');
+        const keyParam = item.downloadUrl.includes('key=') ? '?' + item.downloadUrl.split('?')[1] : '';
+        const srcResp = await fetch(`${base}/api/custom-games/${encodeURIComponent(item.id)}/source${keyParam}`, { cache: 'no-store' });
+        const srcData = await srcResp.json();
+        if (!srcResp.ok || !srcData?.ok) {
+          throw new Error(srcData?.error || 'Oyun kaynak bağlantısı alınamadı.');
+        }
+        const dlRes = await this.station.downloadRomToDisk(
+          {
+            id: item.id,
+            title: item.title,
+            system: item.consoleType,
+            fileName: srcData.fileName || item.fileName || `${item.title}.${item.consoleType === 'xbox' ? 'xiso' : 'iso'}`,
+            url: srcData.directUrl || item.downloadUrl,
+            gdriveFileId: srcData.gdriveFileId || '',
+          },
+          ({ pct, bytesDownloaded, totalBytes }) => {
+            const mb = (bytesDownloaded / (1024 * 1024)).toFixed(0);
+            const totMb = totalBytes > 0 ? ` / ${(totalBytes / (1024 * 1024)).toFixed(0)} MB` : ' MB';
+            const lbl = totalBytes > 0 ? `İndiriliyor %${pct} (${mb}${totMb})` : `İndiriliyor (${mb} MB)`;
+            if (txtEl) txtEl.textContent = lbl;
+            if (fillEl) fillEl.style.width = `${Math.max(8, pct)}%`;
+            if (statusEl) statusEl.textContent = `"${item.title}" · ${lbl}`;
+            this.setStatus(`"${item.title}" · ${lbl}`);
+          }
+        );
+        prog?.remove();
+        card?.classList.remove('loading');
+        if (!dlRes.ok || !dlRes.game) {
+          throw new Error(dlRes.error || 'ISO indirilemedi.');
+        }
+        mediaBackup.record(dlRes.game.id, {
+          title: item.title,
+          fileName: srcData.fileName || item.fileName,
+          coverUrl: item.coverUrl,
+          videoId: item.videoId,
+          videoStartSec: item.videoStartSec,
+          description: item.description,
+        });
+        if (this.flashLibDialog.open) this.flashLibDialog.close();
+        this.bigPicture?.pauseBackgroundMedia();
+        this.setStatus(`"${item.title}" indirildi! ${item.consoleType === 'xbox' ? 'Xemu' : 'PCSX2'} başlatılıyor…`, 'ok');
+        const launchRes = await this.station.launchGame(dlRes.game);
+        if (!launchRes.ok && launchRes.error) {
+          this.setStatus(launchRes.error, 'err');
+        }
+        this.renderHubGrid();
+        return;
+      }
+
       this.setStatus(`"${item.title}" mrtcade özel kütüphanesinden indiriliyor…`);
       if (statusEl) statusEl.textContent = `"${item.title}" indiriliyor…`;
       const bytes = await downloadCustomGameRom(item.downloadUrl, (pct) => {

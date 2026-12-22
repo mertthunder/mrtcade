@@ -916,6 +916,105 @@ export class StationManager {
     void this.save();
   }
 
+  public async downloadRomToDisk(
+    opts: {
+      id: string;
+      title: string;
+      system: 'ps2' | 'xbox' | string;
+      fileName: string;
+      url: string;
+      gdriveFileId?: string;
+    },
+    onProgress?: (p: { pct: number; bytesDownloaded: number; totalBytes: number }) => void
+  ): Promise<{ ok: boolean; game?: StationScannedGame; error?: string }> {
+    if (!this.isDesktopHostAvailable()) {
+      return { ok: false, error: 'PS2 & Xbox downloads require the Windows Desktop app (mrtcade.exe / mrtcade-rust.exe).' };
+    }
+    const sys = opts.system.toLowerCase();
+    const destFolder = this.state.systems[sys]?.folder || '';
+    const payload = {
+      url: opts.url,
+      gdriveFileId: opts.gdriveFileId || '',
+      system: sys,
+      fileName: opts.fileName,
+      destFolder,
+    };
+
+    const tauri = getTauriInvoke();
+    let startRes: any = null;
+    try {
+      if (tauri) {
+        startRes = await tauri('station_download_rom', { payload });
+      } else if (this.isExeHost()) {
+        const r = await fetch('/api/station/download-rom', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        startRes = await r.json();
+      }
+    } catch (e: any) {
+      return { ok: false, error: String(e?.message || e) };
+    }
+
+    if (!startRes?.ok) {
+      return { ok: false, error: startRes?.error || 'Could not start native ROM download.' };
+    }
+
+    let finalPath = String(startRes.filePath || '');
+    let finalSize = 0;
+
+    if (!startRes.alreadyExists) {
+      while (true) {
+        await new Promise((r) => setTimeout(r, 350));
+        let prog: any = null;
+        try {
+          if (tauri) {
+            prog = await tauri('station_download_progress');
+          } else {
+            const r = await fetch('/api/station/download-progress', { cache: 'no-store' });
+            prog = await r.json();
+          }
+        } catch {
+          continue;
+        }
+        if (prog?.error) {
+          return { ok: false, error: String(prog.error) };
+        }
+        onProgress?.({
+          pct: Number(prog?.pct || 0),
+          bytesDownloaded: Number(prog?.bytesDownloaded || 0),
+          totalBytes: Number(prog?.totalBytes || 0),
+        });
+        if (prog?.done) {
+          finalPath = String(prog.filePath || finalPath);
+          finalSize = Number(prog.totalBytes || prog.bytesDownloaded || 0);
+          break;
+        }
+        if (!prog?.active && !prog?.done) {
+          return { ok: false, error: 'Download stopped unexpectedly.' };
+        }
+      }
+    } else {
+      onProgress?.({ pct: 100, bytesDownloaded: 0, totalBytes: 0 });
+    }
+
+    const gameId = `dl_${sys}_${opts.id}`;
+    const scanned: StationScannedGame = {
+      id: gameId,
+      title: opts.title,
+      system: sys,
+      path: finalPath,
+      size: finalSize,
+      coverPath: '',
+    };
+    const existingIdx = this.state.games.findIndex((g) => g.id === gameId || g.path.toLowerCase() === finalPath.toLowerCase());
+    if (existingIdx >= 0) this.state.games[existingIdx] = scanned;
+    else this.state.games.unshift(scanned);
+    await this.save();
+    return { ok: true, game: scanned };
+  }
+
   public async launchGame(
     game: StationScannedGame,
     onLifecycle?: (status: ActiveExternalStatus | null) => void
