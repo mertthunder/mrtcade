@@ -72,7 +72,7 @@ import {
 import { createNanoidRoomCode, LobbyRoomItem, NanoidRoomSignaler } from './network/room-signaling';
 import { detectPlatform, getClientId, startPresence } from './network/presence';
 import { formatRunTime, readLiveGameScore, SpeedrunTimer } from './speedrun/speedrun-timer';
-import { TournamentClient } from './tournaments/tournament-wall';
+import { TournamentClient, buildTournamentWallSlots } from './tournaments/tournament-wall';
 import { RetroAchievementsClient, type RaGameProgress } from './retroachievements/ra-client';
 import { canNativeCapture, codeToWinVk, getNativePadDriverStatus, SoloRemotePlayClient, SoloRemotePlayHost } from './network/solo-remote-play';
 import { FlashTouchControls, type FlashPresetId } from './ui/flash-touch-controls';
@@ -252,6 +252,9 @@ class Mrtcade {
   private padTestRaf: number | null = null;
   private controllerVisualizer: ControllerVisualizer | null = null;
   private pcCoreNetplay: PcCoreNetplaySession | null = null;
+  private pcCoreEmbedTimer: number | null = null;
+  private pcCoreShareStream: MediaStream | null = null;
+  private pcCoreFallbackTimer: number | null = null;
   private webAspect = 16 / 9;
 
   private screen = $('screen');
@@ -1691,6 +1694,39 @@ class Mrtcade {
     const guestInput = $<HTMLInputElement>('txt-guest-offer-input');
 
     $('btn-create-offer').addEventListener('click', () => void this.createOffer());
+    const syncPubBtn = () => {
+      const b = document.getElementById('btn-toggle-room-public');
+      if (!b) return;
+      b.textContent = this.settings.publicRoom ? 'Public Lobby: ON' : 'Public Lobby: OFF (Private)';
+      b.style.color = this.settings.publicRoom ? 'var(--phos)' : '#fbbf24';
+    };
+    syncPubBtn();
+    document.getElementById('btn-toggle-room-public')?.addEventListener('click', () => {
+      this.settings.publicRoom = !this.settings.publicRoom;
+      saveSettings(this.settings);
+      syncPubBtn();
+      if (this.activeHostedRoomCode) {
+        this.roomSignaler.setRoomPublic(this.activeHostedRoomCode, this.settings.publicRoom);
+      }
+      this.setStatus(
+        this.settings.publicRoom
+          ? 'Lobby set to PUBLIC — friends and players can see it in Live Rooms.'
+          : 'Lobby set to PRIVATE — only people with your Room Code can join.',
+        this.settings.publicRoom ? 'ok' : 'warn'
+      );
+    });
+    document.getElementById('btn-share-pc-screen')?.addEventListener('click', async () => {
+      const s = await this.ensurePcCoreScreenShareStream(true);
+      if (s) {
+        this.setStatus('Screen sharing active! Your tablet or friends can click Watch in Live Rooms.', 'ok');
+      } else {
+        this.setStatus('Could not start screen sharing.', 'warn');
+      }
+    });
+    document.getElementById('btn-stop-pc-embed')?.addEventListener('click', () => {
+      void this.stopPcCoreEmbedSession();
+      this.setStatus('Closed embedded PCSX2 / Xemu core.', 'ok');
+    });
     $('btn-copy-offer').addEventListener('click', async () => {
       if (await copyText(hostOffer.value, hostOffer)) {
         this.setStatus(`Davet kodu (${hostOffer.value}) kopyalandı.`, 'ok');
@@ -1818,13 +1854,22 @@ class Mrtcade {
     this.activeHostedRoomCode = '';
   }
 
-  private async createOffer(presetMode?: 'direct-p2p' | 'relay'): Promise<void> {
+  private async createOffer(presetMode?: 'direct-p2p' | 'relay', opts?: { forcePublic?: boolean }): Promise<void> {
     if (!this.currentRom) {
       this.setStatus('Önce bir oyun dosyası seç (.nes, .chd/.bin, .swf veya .html).', 'warn');
       return;
     }
     const chosenMode = presetMode ?? (await this.askRoomConnectionMode());
     if (!chosenMode) return;
+    if (opts?.forcePublic && !this.settings.publicRoom) {
+      this.settings.publicRoom = true;
+      saveSettings(this.settings);
+      const pubBtn = document.getElementById('btn-toggle-room-public');
+      if (pubBtn) {
+        pubBtn.textContent = 'Public Lobby: ON';
+        pubBtn.style.color = 'var(--phos)';
+      }
+    }
 
     const btn = $<HTMLButtonElement>('btn-create-offer');
     btn.disabled = true;
@@ -1998,10 +2043,11 @@ class Mrtcade {
                   matchedPath = (await this.station.pickFile(`Select ${offerPayload.romName}`, 'game')) || '';
                 }
                 if (matchedPath) {
-                  const res = await this.pcCoreNetplay?.start(core, matchedPath, 'guest');
+                  const res = await this.pcCoreNetplay?.start(core, matchedPath, 'guest', true);
                   if (!res?.ok) {
                     this.setStatus(res?.error || `Could not start ${core.toUpperCase()} as Guest.`, 'err');
                   } else {
+                    this.startPcCoreEmbedSync();
                     $<HTMLButtonElement>('btn-resync').disabled = false;
                   }
                 }
@@ -5280,11 +5326,17 @@ class Mrtcade {
   private bindSpectatorHostHooks(): void {
     this.roomSignaler.onSpectateJoin = async (spectatorId, nick) => {
       try {
+        const isPcCore = Boolean(
+          this.pcCoreNetplay?.isActive() || this.consoleType === 'ps2' || this.consoleType === 'xbox'
+        );
         const useDeterministicSync = Boolean(
-          this.core && !(this.core instanceof WebGameCore) && this.currentRom
+          !isPcCore && this.core && !(this.core instanceof WebGameCore) && this.currentRom
         );
         let stream: MediaStream | null = null;
-        if (!useDeterministicSync) {
+        if (isPcCore) {
+          stream = await this.ensurePcCoreScreenShareStream(false);
+          if (!stream) return;
+        } else if (!useDeterministicSync) {
           if (this.core instanceof WebGameCore) {
             stream = await this.core.captureGameStream(30);
           } else if (typeof (this.canvas as any).captureStream === 'function') {
@@ -7617,6 +7669,14 @@ class Mrtcade {
             return;
           }
           this.bigPicture?.pauseBackgroundMedia();
+          if (
+            !entry.game.remoteHostDeviceId &&
+            (entry.game.system === 'ps2' || entry.game.system === 'xbox') &&
+            this.station.isDesktopHostAvailable()
+          ) {
+            await this.playPcCoreEmbedded(entry.game, 'solo');
+            return;
+          }
           const res = await this.station.launchGame(entry.game);
           if (!res.ok && res.error) this.setStatus(res.error, 'err');
         } else if (isLocal) {
@@ -8540,10 +8600,118 @@ class Mrtcade {
       msgEl.style.color = color;
     };
 
-    const refresh = async () => {
+    let autoRefreshTimer: number | null = null;
+    const populateGameSuggestions = async () => {
+      const dl = document.getElementById('tourn-game-list');
+      if (!dl) return;
+      const seen = new Set<string>();
+      const titles: string[] = [];
+      const pushTitle = (t: string) => {
+        const clean = t.trim();
+        if (!clean) return;
+        const k = clean.toLowerCase();
+        if (seen.has(k)) return;
+        seen.add(k);
+        titles.push(clean);
+      };
+      for (const c of this.cachedHubGames) pushTitle(c.displayTitle || c.name.replace(/\.[^.]+$/, ''));
+      for (const s of this.customServerGames) pushTitle(s.title);
+      for (const g of this.station.state.games) {
+        if (!g.remoteHostDeviceId && (g.system === 'ps2' || g.system === 'xbox')) pushTitle(g.title);
+      }
+      dl.innerHTML = titles
+        .slice(0, 200)
+        .map((t) => `<option value="${t.replace(/"/g, '&quot;')}"></option>`)
+        .join('');
+    };
+
+    const openSpectatorWallOverlay = (t: import('./tournaments/tournament-wall').TournamentItem) => {
+      const liveMatches = this.tournaments.getLiveMatches(t);
+      if (!liveMatches.length) {
+        setMsg('No live matches with active room codes to watch yet.', '#fbbf24');
+        return;
+      }
+      const slots = buildTournamentWallSlots(liveMatches, 4);
+      const wrap = document.createElement('div');
+      wrap.style.cssText =
+        'position:fixed;inset:0;z-index:4500;background:rgba(8,8,10,0.96);display:flex;flex-direction:column;padding:16px;gap:10px;color:#ebe5d6;';
+      const head = document.createElement('div');
+      head.style.cssText = 'display:flex;align-items:center;justify-content:space-between;';
+      head.innerHTML = `<strong>${t.name} — Multi-Match Spectator Wall (${slots.length} live · click tile for audio)</strong>`;
+      const closeBtn = document.createElement('button');
+      closeBtn.type = 'button';
+      closeBtn.className = 'btn btn-sm btn-accent';
+      closeBtn.textContent = 'Close Wall';
+      head.appendChild(closeBtn);
+      const grid = document.createElement('div');
+      const cols = slots.length <= 1 ? 1 : 2;
+      grid.style.cssText = `flex:1;min-height:0;display:grid;grid-template-columns:repeat(${cols},minmax(0,1fr));gap:10px;`;
+      wrap.append(head, grid);
+      document.body.appendChild(wrap);
+
+      const cleanups: Array<() => void> = [];
+      const videos: HTMLVideoElement[] = [];
+      const pcs: RTCPeerConnection[] = [];
+      for (const sl of slots) {
+        const tile = document.createElement('div');
+        tile.style.cssText =
+          'position:relative;background:#0d0c0b;border:1px solid rgba(255,255,255,0.14);border-radius:10px;overflow:hidden;display:flex;align-items:center;justify-content:center;cursor:pointer;';
+        const vid = document.createElement('video');
+        vid.autoplay = true;
+        vid.playsInline = true;
+        vid.muted = sl.muted;
+        vid.style.cssText = 'width:100%;height:100%;object-fit:contain;';
+        const lbl = document.createElement('div');
+        lbl.style.cssText =
+          'position:absolute;top:8px;left:10px;background:rgba(0,0,0,0.65);padding:3px 8px;border-radius:6px;font-size:11px;';
+        lbl.textContent = `Match ${sl.matchId} · Room ${sl.roomCode}`;
+        tile.append(vid, lbl);
+        grid.appendChild(tile);
+        videos.push(vid);
+        tile.addEventListener('click', () => {
+          for (const v of videos) v.muted = v !== vid;
+        });
+
+        let pc: RTCPeerConnection | null = null;
+        const stop = this.roomSignaler.spectateRoom(
+          sl.roomCode,
+          this.settings.nick || 'Spectator',
+          '',
+          async (offerSdp, _romName, _con, sendIce) => {
+            const iceServers = this.roomSignaler.sessionInfo?.iceServers?.length
+              ? this.roomSignaler.sessionInfo.iceServers
+              : [{ urls: 'stun:stun.l.google.com:19302' }];
+            pc = new RTCPeerConnection({ iceServers });
+            pcs.push(pc);
+            pc.onicecandidate = (ev) => {
+              if (ev.candidate) sendIce(ev.candidate.toJSON());
+            };
+            pc.ontrack = (ev) => {
+              vid.srcObject = ev.streams?.[0] || new MediaStream([ev.track]);
+              void vid.play().catch(() => {});
+            };
+            await pc.setRemoteDescription({ type: 'offer', sdp: offerSdp });
+            const ans = await pc.createAnswer();
+            await pc.setLocalDescription(ans);
+            return ans.sdp || '';
+          },
+          (err) => { lbl.textContent = `Match ${sl.matchId}: ${err}`; },
+          (cand) => { void pc?.addIceCandidate(cand).catch(() => {}); }
+        );
+        cleanups.push(stop);
+      }
+
+      closeBtn.addEventListener('click', () => {
+        for (const fn of cleanups) { try { fn(); } catch {} }
+        for (const pc of pcs) { try { pc.close(); } catch {} }
+        wrap.remove();
+      });
+    };
+
+    const refresh = async (silent = false) => {
       if (!listEl) return;
       this.tournaments.setBaseUrl(this.resolveEffectiveServerUrl() || 'https://mrtcade.online');
-      listEl.innerHTML = '<div class="hint">Loading tournaments…</div>';
+      if (!silent) listEl.innerHTML = '<div class="hint">Loading tournaments…</div>';
       try {
         const items = await this.tournaments.list();
         if (!items.length) {
@@ -8557,23 +8725,43 @@ class Mrtcade {
           const card = document.createElement('div');
           card.className = 'ps-section-card';
           card.style.padding = '12px';
-          const cap = `${t.teams.length}/${t.maxTeams} teams (${t.playersPerTeam === 2 ? '2v2' : '1v1'})`;
-          const canDelete = Boolean(isAdmin || (myId && (!t.hostUserId || t.hostUserId === myId)));
-          const canStart = t.status === 'open' && (!t.hostUserId || t.hostUserId === myId || isAdmin);
+          const cap = `${t.teams.length}/${t.maxTeams} teams (${t.playersPerTeam === 2 ? '2v2' : '1v1'} · ${t.format === 'round-robin' ? 'Round Robin' : 'Bracket'})`;
+          const isOrganizer = Boolean(isAdmin || (myId && (!t.hostUserId || t.hostUserId === myId)));
+          const isRegistered = Boolean(myId && t.teams.some((tm) => tm.members.some((m) => m.userId === myId)));
+          const canDelete = isOrganizer;
+          const canStart = t.status === 'open' && isOrganizer;
           const teamNameById = (id: string | null) => t.teams.find((x) => x.id === id)?.name || 'TBD';
+          const championName = t.winnerTeamId ? teamNameById(t.winnerTeamId) : '';
+          const liveMatchCount = this.tournaments.getLiveMatches(t).length;
           const teamNames = t.teams.map((tm) => `${tm.name} (${tm.members.map((m) => m.nick).join(', ')})`).join(' · ');
           const matchesHtml = (t.matches || [])
             .filter((m) => m.status !== 'bye')
             .map((m) => {
-              const vs = `R${m.round} M${m.slot + 1}: ${teamNameById(m.teamAId)} vs ${teamNameById(m.teamBId)}`;
+              const nameA = teamNameById(m.teamAId);
+              const nameB = teamNameById(m.teamBId);
+              const vs = `R${m.round} M${m.slot + 1}: ${nameA} vs ${nameB}`;
               const hasRoom = Boolean(m.roomCode);
+              const bothReady = Boolean(m.teamAId && m.teamBId);
+              const inMatch = Boolean(
+                myId &&
+                  t.teams.some(
+                    (tm) => (tm.id === m.teamAId || tm.id === m.teamBId) && tm.members.some((mem) => mem.userId === myId)
+                  )
+              );
+              const canManageMatch = isOrganizer || inMatch;
+              const winTag =
+                m.status === 'done' && m.winnerTeamId
+                  ? ` <span style="color:var(--phos);font-weight:700;margin-left:6px;">Winner: ${teamNameById(m.winnerTeamId)}</span>`
+                  : '';
               return `
-                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px;border:1px solid var(--line);border-radius:8px;background:rgba(255,255,255,0.02);width:100%;">
-                  <span style="font-size:12px;"><strong>${vs}</strong>${hasRoom ? ` <span class="mono" style="color:var(--phos);margin-left:6px;">Room ${m.roomCode}</span>` : ''}</span>
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px;border:1px solid var(--line);border-radius:8px;background:rgba(255,255,255,0.02);width:100%;flex-wrap:wrap;">
+                  <span style="font-size:12px;"><strong>${vs}</strong>${hasRoom && m.status !== 'done' ? ` <span class="mono" style="color:var(--phos);margin-left:6px;">Room ${m.roomCode}</span>` : ''}${winTag}</span>
                   <div style="display:flex;gap:5px;flex-wrap:wrap;">
-                    ${!hasRoom && m.status !== 'done' ? `<button class="btn btn-sm btn-accent" data-thost="${t.id}" data-tmatch="${m.matchId}" type="button">Host Match</button>` : ''}
-                    ${hasRoom ? `<button class="btn btn-sm btn-accent" data-tplay="${m.roomCode}" type="button">Join Match</button>` : ''}
-                    ${hasRoom ? `<button class="btn btn-sm btn-ghost" data-twatch="${m.roomCode}" type="button">Watch</button>` : ''}
+                    ${!hasRoom && bothReady && m.status !== 'done' ? `<button class="btn btn-sm btn-accent" data-thost="${t.id}" data-tmatch="${m.matchId}" type="button">Host Match</button>` : ''}
+                    ${hasRoom && m.status !== 'done' ? `<button class="btn btn-sm btn-accent" data-tplay="${m.roomCode}" type="button">Join Match</button>` : ''}
+                    ${hasRoom && m.status !== 'done' ? `<button class="btn btn-sm btn-ghost" data-twatch="${m.roomCode}" type="button">Watch</button>` : ''}
+                    ${hasRoom && m.status !== 'done' && canManageMatch ? `<button class="btn btn-sm btn-ghost" data-trehost="${t.id}" data-tmatch="${m.matchId}" type="button">Re-Host</button>` : ''}
+                    ${bothReady && m.status !== 'done' && canManageMatch ? `<button class="btn btn-sm btn-ghost" data-twin="${t.id}" data-tmatch="${m.matchId}" data-tteam="${m.teamAId}" type="button" title="Report ${nameA} as winner">${nameA} Won</button><button class="btn btn-sm btn-ghost" data-twin="${t.id}" data-tmatch="${m.matchId}" data-tteam="${m.teamBId}" type="button" title="Report ${nameB} as winner">${nameB} Won</button>` : ''}
                   </div>
                 </div>`;
             })
@@ -8582,11 +8770,13 @@ class Mrtcade {
             <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
               <div>
                 <strong style="font-size:14px;">${t.name}</strong>
-                <span class="hint" style="margin-left:8px;">${t.game} · ${String(t.consoleType).toUpperCase()} · ${cap} · ${t.status.toUpperCase()}</span>
+                <span class="hint" style="margin-left:8px;">${t.game} · ${String(t.consoleType).toUpperCase()} · ${cap} · ${t.status.toUpperCase()}${championName ? ` · Champion: ${championName}` : ''}</span>
               </div>
               <div style="display:flex;gap:6px;flex-wrap:wrap;">
-                ${t.status === 'open' ? `<button class="btn btn-sm btn-accent" data-tjoin="${t.id}" type="button">Join Team</button>` : ''}
+                ${t.status === 'open' && !isRegistered ? `<button class="btn btn-sm btn-accent" data-tjoin="${t.id}" type="button">Join Team</button>` : ''}
+                ${t.status === 'open' && isRegistered ? `<button class="btn btn-sm btn-ghost" data-tleave="${t.id}" type="button">Leave Team</button>` : ''}
                 ${canStart ? `<button class="btn btn-sm" data-tstart="${t.id}" type="button" ${t.teams.length < 2 ? 'title="Need at least 2 teams to start"' : ''}>Start Bracket</button>` : ''}
+                ${liveMatchCount > 0 ? `<button class="btn btn-sm btn-ghost" data-twall="${t.id}" type="button">Spectator Wall (${liveMatchCount})</button>` : ''}
                 ${canDelete ? `<button class="btn btn-sm btn-ghost" style="color:var(--bad);border-color:rgba(236,90,74,0.45);" data-tdel="${t.id}" type="button">Delete</button>` : ''}
               </div>
             </div>
@@ -8595,12 +8785,42 @@ class Mrtcade {
           `;
           listEl.appendChild(card);
         }
+        const byId = new Map(items.map((x) => [x.id, x]));
         listEl.querySelectorAll<HTMLButtonElement>('[data-tjoin]').forEach((b) => {
           b.addEventListener('click', async () => {
             const id = b.dataset.tjoin!;
+            const tItem = byId.get(id);
             try {
-              await this.tournaments.join(id, this.settings.nick || 'Team');
-              setMsg('Joined tournament!', 'var(--phos)');
+              let chosenTeam = this.settings.nick || 'Team';
+              if (tItem && tItem.playersPerTeam === 2) {
+                const openTeams = tItem.teams.filter((tm) => tm.members.length < 2);
+                if (openTeams.length > 0) {
+                  const pick = await this.chooseFromList(
+                    `Join a 2v2 Team in "${tItem.name}"`,
+                    openTeams.map((tm) => ({
+                      key: tm.name,
+                      label: `Partner with ${tm.name} (${tm.members.map((m) => m.nick).join(', ')}) — 1/2`,
+                    })),
+                    `Create New Team "${chosenTeam}"`
+                  );
+                  if (!pick) return;
+                  if (pick !== 'browse') chosenTeam = pick.key;
+                }
+              }
+              await this.tournaments.join(id, chosenTeam);
+              setMsg(`Joined tournament (Team: ${chosenTeam})!`, 'var(--phos)');
+              void refresh();
+            } catch (e: any) {
+              setMsg(String(e?.message || e), 'var(--hot)');
+            }
+          });
+        });
+        listEl.querySelectorAll<HTMLButtonElement>('[data-tleave]').forEach((b) => {
+          b.addEventListener('click', async () => {
+            const id = b.dataset.tleave!;
+            try {
+              await this.tournaments.leave(id);
+              setMsg('Left tournament.', 'var(--phos)');
               void refresh();
             } catch (e: any) {
               setMsg(String(e?.message || e), 'var(--hot)');
@@ -8631,7 +8851,12 @@ class Mrtcade {
             }
           });
         });
-        const byId = new Map(items.map((x) => [x.id, x]));
+        listEl.querySelectorAll<HTMLButtonElement>('[data-twall]').forEach((b) => {
+          b.addEventListener('click', () => {
+            const tItem = byId.get(b.dataset.twall!);
+            if (tItem) openSpectatorWallOverlay(tItem);
+          });
+        });
         listEl.querySelectorAll<HTMLButtonElement>('[data-thost]').forEach((b) => {
           b.addEventListener('click', async () => {
             const tid = b.dataset.thost!;
@@ -8649,6 +8874,40 @@ class Mrtcade {
               }
             } catch (e: any) {
               modal?.classList.remove('hidden');
+              setMsg(String(e?.message || e), 'var(--hot)');
+            }
+          });
+        });
+        listEl.querySelectorAll<HTMLButtonElement>('[data-trehost]').forEach((b) => {
+          b.addEventListener('click', async () => {
+            const tid = b.dataset.trehost!;
+            const mid = b.dataset.tmatch!;
+            const tItem = byId.get(tid);
+            if (!tItem) return;
+            try {
+              await this.tournaments.clearMatchRoom(tid, mid);
+              modal?.classList.add('hidden');
+              const ok = await this.hostTournamentMatch(tItem, tid, mid, setMsg);
+              if (!ok) {
+                modal?.classList.remove('hidden');
+                setMsg('Room cleared. Pick the game and click Host Match.', '#fbbf24');
+              }
+              void refresh();
+            } catch (e: any) {
+              setMsg(String(e?.message || e), 'var(--hot)');
+            }
+          });
+        });
+        listEl.querySelectorAll<HTMLButtonElement>('[data-twin]').forEach((b) => {
+          b.addEventListener('click', async () => {
+            const tid = b.dataset.twin!;
+            const mid = b.dataset.tmatch!;
+            const winnerTeamId = b.dataset.tteam!;
+            try {
+              await this.tournaments.reportResult(tid, mid, winnerTeamId);
+              setMsg('Match result recorded & bracket advanced!', 'var(--phos)');
+              void refresh();
+            } catch (e: any) {
               setMsg(String(e?.message || e), 'var(--hot)');
             }
           });
@@ -8672,15 +8931,32 @@ class Mrtcade {
           });
         });
       } catch (e: any) {
-        listEl.innerHTML = `<div class="hint" style="color:var(--hot);">Failed to load tournaments: ${String(e?.message || e)}</div>`;
+        if (!silent) {
+          listEl.innerHTML = `<div class="hint" style="color:var(--hot);">Failed to load tournaments: ${String(e?.message || e)}</div>`;
+        }
       }
     };
 
     const open = () => {
       modal?.classList.remove('hidden');
+      void populateGameSuggestions();
       void refresh();
+      if (autoRefreshTimer !== null) clearInterval(autoRefreshTimer);
+      autoRefreshTimer = window.setInterval(() => {
+        if (modal?.classList.contains('hidden')) {
+          if (autoRefreshTimer !== null) { clearInterval(autoRefreshTimer); autoRefreshTimer = null; }
+          return;
+        }
+        void refresh(true);
+      }, 5000);
     };
-    const close = () => modal?.classList.add('hidden');
+    const close = () => {
+      modal?.classList.add('hidden');
+      if (autoRefreshTimer !== null) {
+        clearInterval(autoRefreshTimer);
+        autoRefreshTimer = null;
+      }
+    };
 
     document.getElementById('btn-tournaments-top')?.addEventListener('click', open);
     document.getElementById('btn-hub-tournaments')?.addEventListener('click', open);
@@ -8691,6 +8967,7 @@ class Mrtcade {
       const name = ($<HTMLInputElement>('tourn-name')?.value || '').trim();
       const game = ($<HTMLInputElement>('tourn-game')?.value || '').trim() || this.currentRom?.name || 'Retro Cup';
       const consoleType = ($<HTMLSelectElement>('tourn-console')?.value || 'nes');
+      const format = (($<HTMLSelectElement>('tourn-format')?.value || 'single-elim') as 'single-elim' | 'round-robin');
       const maxTeams = Number($<HTMLSelectElement>('tourn-max-teams')?.value || 8);
       const playersPerTeam = Number($<HTMLSelectElement>('tourn-team-size')?.value || 2) as 1 | 2;
       if (!name) {
@@ -8699,7 +8976,7 @@ class Mrtcade {
       }
       this.tournaments.setBaseUrl(this.resolveEffectiveServerUrl() || 'https://mrtcade.online');
       try {
-        await this.tournaments.create({ name, game, consoleType, maxTeams, playersPerTeam });
+        await this.tournaments.create({ name, game, consoleType, format, maxTeams, playersPerTeam });
         setMsg(`Created "${name}" (${maxTeams} teams · max ${maxTeams * playersPerTeam} players)!`, 'var(--phos)');
         $<HTMLInputElement>('tourn-name').value = '';
         void refresh();
@@ -11565,6 +11842,135 @@ class Mrtcade {
     void this.refreshPcCoreStatusUi();
   }
 
+  private startPcCoreEmbedSync(): void {
+    if (this.pcCoreEmbedTimer !== null) clearInterval(this.pcCoreEmbedTimer);
+    document.getElementById('btn-share-pc-screen')?.classList.remove('hidden');
+    document.getElementById('btn-stop-pc-embed')?.classList.remove('hidden');
+    const pushBounds = () => {
+      if (!this.pcCoreNetplay?.isActive()) return;
+      const playHidden = $('view-play').classList.contains('hidden');
+      const modalOpen = Boolean(
+        document.querySelector('.modal:not(.hidden), dialog[open]') || this.bigPicture?.isActive()
+      );
+      const rect = this.screen.getBoundingClientRect();
+      const visible = !playHidden && !modalOpen && rect.width >= 64 && rect.height >= 64;
+      void this.station.setPcCoreEmbedBounds(rect.left, rect.top, rect.width, rect.height, visible);
+    };
+    pushBounds();
+    this.pcCoreEmbedTimer = window.setInterval(pushBounds, 250);
+  }
+
+  private async stopPcCoreEmbedSession(): Promise<void> {
+    if (this.pcCoreEmbedTimer !== null) {
+      clearInterval(this.pcCoreEmbedTimer);
+      this.pcCoreEmbedTimer = null;
+    }
+    if (this.pcCoreFallbackTimer !== null) {
+      clearInterval(this.pcCoreFallbackTimer);
+      this.pcCoreFallbackTimer = null;
+    }
+    if (this.pcCoreShareStream) {
+      for (const t of this.pcCoreShareStream.getTracks()) {
+        try { t.stop(); } catch {}
+      }
+      this.pcCoreShareStream = null;
+    }
+    this.pcCoreNetplay?.stop();
+    await this.station.stopPcCoreEmbed();
+    document.getElementById('btn-share-pc-screen')?.classList.add('hidden');
+    document.getElementById('btn-stop-pc-embed')?.classList.add('hidden');
+  }
+
+  private async ensurePcCoreScreenShareStream(preferPrompt: boolean): Promise<MediaStream | null> {
+    if (this.pcCoreShareStream && this.pcCoreShareStream.getVideoTracks().some((t) => t.readyState === 'live')) {
+      return this.pcCoreShareStream;
+    }
+    if (navigator.mediaDevices && typeof navigator.mediaDevices.getDisplayMedia === 'function') {
+      try {
+        const s = await navigator.mediaDevices.getDisplayMedia({
+          video: { frameRate: { ideal: 60, max: 60 } },
+          audio: true,
+        });
+        this.pcCoreShareStream = s;
+        s.getVideoTracks()[0]?.addEventListener('ended', () => {
+          this.pcCoreShareStream = null;
+        });
+        return s;
+      } catch {
+        if (preferPrompt) return null;
+      }
+    }
+    // Automatic zero-prompt fallback: pump native desktop frame capture onto canvas for Tablet / Spectator streaming
+    if (this.station.isDesktopHostAvailable() && typeof (this.canvas as any).captureStream === 'function') {
+      const ctx = this.canvas.getContext('2d');
+      if (ctx) {
+        this.canvas.width = 960;
+        this.canvas.height = 540;
+        if (this.pcCoreFallbackTimer !== null) clearInterval(this.pcCoreFallbackTimer);
+        let busy = false;
+        this.pcCoreFallbackTimer = window.setInterval(async () => {
+          if (busy) return;
+          busy = true;
+          try {
+            const tauriInvoke = (window as any).__TAURI__?.core?.invoke;
+            let b64 = '';
+            if (typeof tauriInvoke === 'function') {
+              const r = await tauriInvoke('remote_capture_frame', { maxWidth: 960, quality: 70 });
+              b64 = String(r?.jpegBase64 || r?.data || '');
+            } else {
+              const resp = await fetch('/api/remote/capture-frame?w=960&q=70', { cache: 'no-store' });
+              if (resp.ok) {
+                const d = await resp.json();
+                b64 = String(d?.jpegBase64 || d?.data || '');
+              }
+            }
+            if (b64) {
+              const img = new Image();
+              img.onload = () => {
+                ctx.drawImage(img, 0, 0, this.canvas.width, this.canvas.height);
+              };
+              img.src = b64.startsWith('data:') ? b64 : `data:image/jpeg;base64,${b64}`;
+            }
+          } catch {}
+          busy = false;
+        }, 65);
+        this.pcCoreShareStream = (this.canvas as any).captureStream(20) as MediaStream;
+        return this.pcCoreShareStream;
+      }
+    }
+    return null;
+  }
+
+  private async playPcCoreEmbedded(game: StationScannedGame, role: 'solo' | 'host' | 'guest' = 'solo'): Promise<void> {
+    const core: 'pcsx2' | 'xemu' = game.system === 'xbox' ? 'xemu' : 'pcsx2';
+    const conType: ConsoleType = core === 'xemu' ? 'xbox' : 'ps2';
+    this.bigPicture?.pauseBackgroundMedia();
+    if (this.bigPicture?.isActive()) this.bigPicture.exit();
+    this.setView('play');
+    this.settings.cinemaFocus = false;
+    this.applyDisplay();
+    this.consoleType = conType;
+    this.currentRom = {
+      name: game.title,
+      size: game.size || 0,
+      hash: `PC_CORE:${core}:${game.id}`,
+      consoleType: conType,
+      data: new Uint8Array(0),
+    };
+    $('rom-name-label').textContent = game.title;
+    $('console-plate').textContent = `${core.toUpperCase()} · EMBEDDED STAGE`;
+    this.setStatus(`Launching ${game.title} inside Play Stage (${core.toUpperCase()})…`, 'ok');
+
+    const res = await this.pcCoreNetplay?.start(core, game.path, role, true);
+    if (!res?.ok) {
+      this.setStatus(res?.error || `Could not start ${core.toUpperCase()}. Check Settings -> Station -> PC-Only Cores.`, 'err');
+      return;
+    }
+    this.startPcCoreEmbedSync();
+    $<HTMLButtonElement>('btn-resync').disabled = false;
+    this.setStatus(`${game.title} running on Play Stage! Click Share Screen to watch from Tablet.`, 'ok');
+  }
+
   private async hostPcCoreNetplay(game: StationScannedGame): Promise<void> {
     const core: 'pcsx2' | 'xemu' = game.system === 'xbox' ? 'xemu' : 'pcsx2';
     const conType: ConsoleType = core === 'xemu' ? 'xbox' : 'ps2';
@@ -11583,23 +11989,24 @@ class Mrtcade {
       data: new Uint8Array(0),
     };
     $('rom-name-label').textContent = game.title;
-    $('console-plate').textContent = `${core.toUpperCase()} · P2P NETPLAY (EARLY BETA)`;
+    $('console-plate').textContent = `${core.toUpperCase()} · P2P NETPLAY (EMBEDDED)`;
 
     const preset = this.settings.roomConnChoice === 'relay' ? 'relay' : 'direct-p2p';
-    // Register the lobby FIRST so friends can see it even while the emulator is still booting (or fails to boot).
-    void this.createOffer(preset);
+    // Register the lobby FIRST & force Public so friends and Tablet always see it in Live Rooms!
+    void this.createOffer(preset, { forcePublic: true });
     window.setTimeout(() => {
       void this.refreshHubLobby();
       void this.fetchInAppLobby();
     }, 1200);
 
-    const res = await this.pcCoreNetplay?.start(core, game.path, 'host');
+    const res = await this.pcCoreNetplay?.start(core, game.path, 'host', true);
     if (!res?.ok) {
       const err = res?.error || `Could not start ${core.toUpperCase()} netplay.`;
       this.setStatus(err, 'err');
       window.setTimeout(() => this.setStatus(`${err} (lobby stays open - fix the emulator and relaunch)`, 'err'), 2500);
       return;
     }
+    this.startPcCoreEmbedSync();
     $<HTMLButtonElement>('btn-resync').disabled = false;
   }
 
@@ -11771,7 +12178,7 @@ class Mrtcade {
       this.applyDisplay();
       this.setPanelMode('host');
       const preset = this.settings.roomConnChoice === 'relay' ? 'relay' : 'direct-p2p';
-      void this.createOffer(preset);
+      void this.createOffer(preset, { forcePublic: true });
     }
 
     for (let i = 0; i < 40; i++) {

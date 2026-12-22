@@ -70,11 +70,16 @@ export class PcCoreNetplaySession {
     return this.active;
   }
 
-  public async start(core: PcHeavyCore, romPath: string, role: 'host' | 'guest'): Promise<{ ok: boolean; error?: string }> {
+  public async start(
+    core: PcHeavyCore,
+    romPath: string,
+    role: 'host' | 'guest' | 'solo',
+    embed = true
+  ): Promise<{ ok: boolean; error?: string; resolvedRom?: string; embedded?: boolean }> {
     this.stop();
     this.core = core;
-    this.role = role;
-    const res = await this.station.launchPcCoreNetplay(core, romPath, role);
+    this.role = role === 'guest' ? 'guest' : 'host';
+    const res = await this.station.launchPcCoreNetplay(core, romPath, role, embed);
     if (!res.ok) return res;
     this.active = true;
     this.lastRemoteMask = 0;
@@ -87,7 +92,7 @@ export class PcCoreNetplaySession {
         this.sendPacket({ type: 'PC_CORE_INPUT', role: this.role, mask });
       }
     }, 16);
-    return { ok: true };
+    return res;
   }
 
   public handleRemoteInput(remoteMask: number): void {

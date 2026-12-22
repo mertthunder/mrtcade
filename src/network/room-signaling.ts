@@ -241,7 +241,9 @@ export class NanoidRoomSignaler {
                 }
               }, 25000);
               onStatus?.(
-                `Oda canlı lobide aktif (${cleanCode})${this.sessionInfo?.fakeIp ? ` · Sanal IP: ${this.sessionInfo.fakeIp}` : ''}. Arkadaşın bekleniyor…`
+                meta?.isPublic === false
+                  ? `Private room active (${cleanCode}) — hidden from Live Rooms. Share code or switch to Public.`
+                  : `Room is LIVE in Live Rooms (${cleanCode}). Waiting for friend…`
               );
             };
             sws.onmessage = (ev) => {
@@ -256,7 +258,9 @@ export class NanoidRoomSignaler {
                   };
                 } else if (msg.type === 'ROOM_HOSTED') {
                   onStatus?.(
-                    `Oda canlı lobide yayında (${cleanCode})${this.sessionInfo?.fakeIp ? ` · Sanal IP: ${this.sessionInfo.fakeIp}` : ''}. Arkadaşın bekleniyor…`
+                    msg.isPublic === false
+                      ? `Private room active (${cleanCode}) — hidden from Live Rooms. Share code or switch to Public.`
+                      : `Room is LIVE in Live Rooms (${cleanCode}). Waiting for friend…`
                   );
                 } else if (msg.type === 'GUEST_ANSWER' && msg.answer?.type === 'answer') {
                   finish(msg.answer as SignalingPayload);
@@ -553,6 +557,16 @@ export class NanoidRoomSignaler {
       try {
         this.serverWs.send(JSON.stringify({ type: 'LEAVE_ROOM', roomCode }));
       } catch {}
+    }
+  }
+
+  public setRoomPublic(roomCode: string, isPublic: boolean): boolean {
+    if (!this.serverWs || this.serverWs.readyState !== WebSocket.OPEN) return false;
+    try {
+      this.serverWs.send(JSON.stringify({ type: 'ROOM_SET_PUBLIC', roomCode, isPublic }));
+      return true;
+    } catch {
+      return false;
     }
   }
 

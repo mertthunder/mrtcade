@@ -2426,7 +2426,7 @@ fn station_launch(
         let found = find_file_by_ext_rs(&pcsx2_dir, &[".exe"], &["pcsx2"], 0);
         if !found.is_empty() && Path::new(&found).is_file() {
             let exe_parent = Path::new(&found).parent().unwrap_or(&pcsx2_dir);
-            ensure_pcsx2_ini_rs(exe_parent, &pcsx2_dir.join("bios"));
+            ensure_pcsx2_ini_rs(exe_parent, &pcsx2_dir.join("bios"), false);
             exe = found;
             if args_tpl.is_empty() || args_tpl.contains("-bigpicture") || !args_tpl.contains("-fastboot") {
                 args_tpl = "-batch -fastboot -fullscreen -- \"{rom}\"".to_string();
@@ -4030,7 +4030,7 @@ fn b64_decode_rs(input: &str) -> Vec<u8> {
     out
 }
 
-fn ensure_pcsx2_ini_rs(pcsx2_dir: &Path, bios_dir: &Path) {
+fn ensure_pcsx2_ini_rs(pcsx2_dir: &Path, bios_dir: &Path, embedded: bool) {
     let ini_dir = pcsx2_dir.join("inis");
     let ss_dir = pcsx2_dir.join("sstates");
     let _ = fs::create_dir_all(&ini_dir);
@@ -4047,7 +4047,7 @@ fn ensure_pcsx2_ini_rs(pcsx2_dir: &Path, bios_dir: &Path) {
     }
     let ini_path = ini_dir.join("PCSX2.ini");
     if ini_path.exists() {
-        patch_pcsx2_ini_rs(&ini_path, bios_dir);
+        patch_pcsx2_ini_rs(&ini_path, bios_dir, embedded);
         return;
     }
     let body = format!(
@@ -4056,7 +4056,7 @@ fn ensure_pcsx2_ini_rs(pcsx2_dir: &Path, bios_dir: &Path) {
         ss_dir.to_string_lossy()
     );
     let _ = fs::write(&ini_path, body);
-    patch_pcsx2_ini_rs(&ini_path, bios_dir);
+    patch_pcsx2_ini_rs(&ini_path, bios_dir, embedded);
 }
 
 /// Set `key = value` inside `[section]` (create section/key if missing) — keeps all other lines intact.
@@ -4096,18 +4096,40 @@ fn ini_set_key_rs(content: &str, section: &str, key: &str, value: &str) -> Strin
 }
 
 /// Force PCSX2 Qt to skip the first-run Setup Wizard and use our managed BIOS so games boot directly.
-fn patch_pcsx2_ini_rs(ini_path: &Path, bios_dir: &Path) {
+fn patch_pcsx2_ini_rs(ini_path: &Path, bios_dir: &Path, embedded: bool) {
     let Ok(mut cur) = fs::read_to_string(ini_path) else { return; };
     let bios_file = find_file_by_ext_rs(bios_dir, &[".bin", ".rom"], &[], 0);
     let bios_name = Path::new(&bios_file).file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+    cur = ini_set_key_rs(&cur, "UI", "SettingsVersion", "1");
     cur = ini_set_key_rs(&cur, "UI", "SetupWizardIncomplete", "false");
     cur = ini_set_key_rs(&cur, "UI", "ConfirmShutdown", "false");
+    cur = ini_set_key_rs(&cur, "UI", "StartPaused", "false");
+    cur = ini_set_key_rs(&cur, "UI", "PauseOnFocusLoss", "false");
+    cur = ini_set_key_rs(&cur, "UI", "StartFullscreen", if embedded { "false" } else { "true" });
+    cur = ini_set_key_rs(&cur, "UI", "RenderToSeparateWindow", "false");
+    cur = ini_set_key_rs(&cur, "UI", "HideMainWindowWhenRunning", "false");
     cur = ini_set_key_rs(&cur, "AutoUpdater", "CheckAtStartup", "false");
     cur = ini_set_key_rs(&cur, "EmuCore", "EnableFastBoot", "true");
     cur = ini_set_key_rs(&cur, "Folders", "Bios", &bios_dir.to_string_lossy());
     if !bios_name.is_empty() {
         cur = ini_set_key_rs(&cur, "Filenames", "BIOS", &bios_name);
     }
+    // Keep user's [Pad1] (e.g. DualSense SDL-0) untouched; ensure [Pad2] is DualShock2 for P2 netplay!
+    cur = ini_set_key_rs(&cur, "Pad2", "Type", "DualShock2");
+    cur = ini_set_key_rs(&cur, "Pad2", "Up", "Keyboard/I");
+    cur = ini_set_key_rs(&cur, "Pad2", "Down", "Keyboard/K");
+    cur = ini_set_key_rs(&cur, "Pad2", "Left", "Keyboard/J");
+    cur = ini_set_key_rs(&cur, "Pad2", "Right", "Keyboard/L");
+    cur = ini_set_key_rs(&cur, "Pad2", "Cross", "Keyboard/N");
+    cur = ini_set_key_rs(&cur, "Pad2", "Circle", "Keyboard/M");
+    cur = ini_set_key_rs(&cur, "Pad2", "Square", "Keyboard/H");
+    cur = ini_set_key_rs(&cur, "Pad2", "Triangle", "Keyboard/U");
+    cur = ini_set_key_rs(&cur, "Pad2", "L1", "Keyboard/Y");
+    cur = ini_set_key_rs(&cur, "Pad2", "R1", "Keyboard/O");
+    cur = ini_set_key_rs(&cur, "Pad2", "L2", "Keyboard/7");
+    cur = ini_set_key_rs(&cur, "Pad2", "R2", "Keyboard/8");
+    cur = ini_set_key_rs(&cur, "Pad2", "Select", "Keyboard/Backspace");
+    cur = ini_set_key_rs(&cur, "Pad2", "Start", "Keyboard/Space");
     let _ = fs::write(ini_path, cur);
 }
 
@@ -4193,7 +4215,7 @@ fn pc_cores_install(core: String) -> serde_json::Value {
                 &find_file_by_ext_rs(&bios_dir, &[".bin"], &["complex", "flash", "4627", "bios"], 0),
             );
         } else {
-            ensure_pcsx2_ini_rs(&target_dir, &target_dir.join("bios"));
+            ensure_pcsx2_ini_rs(&target_dir, &target_dir.join("bios"), true);
         }
         let exe = find_file_by_ext_rs(&target_dir, exe_names, &[], 0);
         if !exe.is_empty() {
@@ -4233,11 +4255,171 @@ fn pc_cores_import_bios(core: String, path: String) -> serde_json::Value {
     }
 }
 
+#[cfg(windows)]
+#[repr(C)]
+struct WinEmbedRect {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+}
+
+#[cfg(windows)]
+#[link(name = "user32")]
+extern "system" {
+    fn EnumWindows(cb: extern "system" fn(*mut std::ffi::c_void, isize) -> i32, lparam: isize) -> i32;
+    fn GetWindowThreadProcessId(hwnd: *mut std::ffi::c_void, lpdw_process_id: *mut u32) -> u32;
+    fn IsWindowVisible(hwnd: *mut std::ffi::c_void) -> i32;
+    fn IsWindow(hwnd: *mut std::ffi::c_void) -> i32;
+    fn GetWindowRect(hwnd: *mut std::ffi::c_void, rect: *mut WinEmbedRect) -> i32;
+    fn SetParent(child: *mut std::ffi::c_void, new_parent: *mut std::ffi::c_void) -> *mut std::ffi::c_void;
+    fn GetWindowLongPtrW(hwnd: *mut std::ffi::c_void, n_index: i32) -> isize;
+    fn SetWindowLongPtrW(hwnd: *mut std::ffi::c_void, n_index: i32, dw_new_long: isize) -> isize;
+    fn SetWindowPos(
+        hwnd: *mut std::ffi::c_void,
+        hwnd_insert_after: *mut std::ffi::c_void,
+        x: i32,
+        y: i32,
+        cx: i32,
+        cy: i32,
+        u_flags: u32,
+    ) -> i32;
+    fn ShowWindow(hwnd: *mut std::ffi::c_void, n_cmd_show: i32) -> i32;
+}
+
+#[derive(Default, Clone)]
+struct EmbeddedCoreState {
+    pid: u32,
+    child_hwnd: isize,
+    parent_hwnd: isize,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    visible: bool,
+}
+
+static EMBEDDED_CORE: std::sync::OnceLock<Mutex<EmbeddedCoreState>> = std::sync::OnceLock::new();
+
+fn embedded_core_lock() -> &'static Mutex<EmbeddedCoreState> {
+    EMBEDDED_CORE.get_or_init(|| Mutex::new(EmbeddedCoreState::default()))
+}
+
+#[cfg(windows)]
+struct FindPidWindowCtx {
+    target_pid: u32,
+    found_hwnd: isize,
+    best_area: i64,
+}
+
+#[cfg(windows)]
+extern "system" fn enum_find_pid_window(hwnd: *mut std::ffi::c_void, lparam: isize) -> i32 {
+    unsafe {
+        let ctx = &mut *(lparam as *mut FindPidWindowCtx);
+        let mut pid: u32 = 0;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        if pid == ctx.target_pid && IsWindowVisible(hwnd) != 0 {
+            let mut r = WinEmbedRect { left: 0, top: 0, right: 0, bottom: 0 };
+            if GetWindowRect(hwnd, &mut r) != 0 {
+                let w = (r.right - r.left) as i64;
+                let h = (r.bottom - r.top) as i64;
+                let area = w * h;
+                if w >= 180 && h >= 120 && area > ctx.best_area {
+                    ctx.best_area = area;
+                    ctx.found_hwnd = hwnd as isize;
+                }
+            }
+        }
+    }
+    1
+}
+
+#[cfg(windows)]
+fn apply_embedded_window_pos(st: &EmbeddedCoreState) {
+    if st.child_hwnd == 0 { return; }
+    unsafe {
+        let ch = st.child_hwnd as *mut std::ffi::c_void;
+        if IsWindow(ch) == 0 { return; }
+        if !st.visible || st.w < 32 || st.h < 32 {
+            ShowWindow(ch, 0); // SW_HIDE
+            return;
+        }
+        ShowWindow(ch, 5); // SW_SHOW
+        // SWP_NOACTIVATE (0x0010) | SWP_FRAMECHANGED (0x0020) | SWP_SHOWWINDOW (0x0040)
+        SetWindowPos(ch, std::ptr::null_mut(), st.x, st.y, st.w, st.h, 0x0070);
+    }
+}
+
+fn kill_embedded_core_proc() {
+    let old_pid = {
+        if let Ok(mut st) = embedded_core_lock().lock() {
+            let p = st.pid;
+            st.pid = 0;
+            st.child_hwnd = 0;
+            p
+        } else {
+            0
+        }
+    };
+    if old_pid > 0 {
+        let _ = Command::new("taskkill")
+            .args(["/PID", &old_pid.to_string(), "/T", "/F"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+    }
+}
+
 #[tauri::command]
-fn pc_cores_launch(core: String, rom_path: String, netplay_role: Option<String>) -> serde_json::Value {
+fn pc_core_embed_bounds(window: tauri::Window, x: f64, y: f64, w: f64, h: f64, visible: bool) -> serde_json::Value {
+    let scale = window.scale_factor().unwrap_or(1.0);
+    let px = (x * scale).round() as i32;
+    let py = (y * scale).round() as i32;
+    let pw = (w * scale).round() as i32;
+    let ph = (h * scale).round() as i32;
+    if let Ok(mut st) = embedded_core_lock().lock() {
+        st.x = px;
+        st.y = py;
+        st.w = pw;
+        st.h = ph;
+        st.visible = visible;
+        #[cfg(windows)]
+        apply_embedded_window_pos(&st);
+        return serde_json::json!({ "ok": true, "docked": st.child_hwnd != 0 });
+    }
+    serde_json::json!({ "ok": false })
+}
+
+#[tauri::command]
+fn pc_core_embed_stop() -> serde_json::Value {
+    kill_embedded_core_proc();
+    serde_json::json!({ "ok": true })
+}
+
+#[tauri::command]
+fn pc_core_embed_status() -> serde_json::Value {
+    if let Ok(st) = embedded_core_lock().lock() {
+        #[cfg(windows)]
+        let alive = st.child_hwnd != 0 && unsafe { IsWindow(st.child_hwnd as *mut std::ffi::c_void) != 0 };
+        #[cfg(not(windows))]
+        let alive = false;
+        return serde_json::json!({ "active": st.pid > 0, "docked": alive, "pid": st.pid });
+    }
+    serde_json::json!({ "active": false, "docked": false, "pid": 0 })
+}
+
+#[tauri::command]
+fn pc_cores_launch(
+    window: tauri::Window,
+    core: String,
+    rom_path: String,
+    netplay_role: Option<String>,
+    embed: Option<bool>,
+) -> serde_json::Value {
     let _ = netplay_role;
+    let do_embed = embed.unwrap_or(true);
     let c = core.to_lowercase();
     let root = pc_cores_root_rs();
+    kill_embedded_core_proc();
     if c == "xemu" {
         let dir = root.join("xemu");
         let bios_dir = dir.join("bios");
@@ -4251,11 +4433,52 @@ fn pc_cores_launch(core: String, rom_path: String, netplay_role: Option<String>)
             &find_file_by_ext_rs(&bios_dir, &[".bin"], &["complex", "flash", "4627", "bios"], 0),
         );
         let mut cmd = Command::new(&exe);
-        cmd.arg("-full-screen").arg("-config_path").arg(dir.join("xemu.toml"));
+        if !do_embed { cmd.arg("-full-screen"); }
+        cmd.arg("-config_path").arg(dir.join("xemu.toml"));
         if !rom_path.is_empty() { cmd.arg("-dvd_path").arg(&rom_path); }
         if let Some(par) = Path::new(&exe).parent() { cmd.current_dir(par); }
         match cmd.spawn() {
-            Ok(_) => serde_json::json!({ "ok": true }),
+            Ok(child) => {
+                let pid = child.id();
+                #[cfg(windows)]
+                if do_embed {
+                    let parent_hwnd = window.hwnd().map(|h| h.0 as isize).unwrap_or(0);
+                    if let Ok(mut st) = embedded_core_lock().lock() {
+                        st.pid = pid;
+                        st.child_hwnd = 0;
+                        st.parent_hwnd = parent_hwnd;
+                    }
+                    if parent_hwnd != 0 {
+                        std::thread::spawn(move || {
+                            for _ in 0..100 {
+                                std::thread::sleep(std::time::Duration::from_millis(150));
+                                let still_mine = embedded_core_lock().lock().map(|s| s.pid == pid).unwrap_or(false);
+                                if !still_mine { return; }
+                                let mut ctx = FindPidWindowCtx { target_pid: pid, found_hwnd: 0, best_area: 0 };
+                                unsafe { EnumWindows(enum_find_pid_window, &mut ctx as *mut _ as isize); }
+                                if ctx.found_hwnd != 0 {
+                                    unsafe {
+                                        let ch = ctx.found_hwnd as *mut std::ffi::c_void;
+                                        let par = parent_hwnd as *mut std::ffi::c_void;
+                                        let style = GetWindowLongPtrW(ch, -16); // GWL_STYLE
+                                        let clean = (style & !(0x00CF0000_u32 as isize) & !(0x80000000_u32 as isize)) | (0x40000000_u32 as isize) | (0x10000000_u32 as isize);
+                                        SetWindowLongPtrW(ch, -16, clean);
+                                        SetParent(ch, par);
+                                    }
+                                    if let Ok(mut st) = embedded_core_lock().lock() {
+                                        if st.pid == pid {
+                                            st.child_hwnd = ctx.found_hwnd;
+                                            apply_embedded_window_pos(&st);
+                                        }
+                                    }
+                                    return;
+                                }
+                            }
+                        });
+                    }
+                }
+                serde_json::json!({ "ok": true, "pid": pid, "embedded": do_embed })
+            }
             Err(e) => serde_json::json!({ "ok": false, "error": e.to_string() }),
         }
     } else {
@@ -4266,17 +4489,61 @@ fn pc_cores_launch(core: String, rom_path: String, netplay_role: Option<String>)
             return serde_json::json!({ "ok": false, "error": "PCSX2 is not installed yet." });
         }
         let exe_parent = Path::new(&exe).parent().unwrap_or(&dir);
-        ensure_pcsx2_ini_rs(exe_parent, &bios_dir);
+        ensure_pcsx2_ini_rs(exe_parent, &bios_dir, do_embed);
         let final_rom = resolve_ps2_rom_path_rs(&rom_path);
         if !final_rom.is_empty() && !Path::new(&final_rom).is_file() {
             return serde_json::json!({ "ok": false, "error": format!("PS2 game file not found on disk: {final_rom}") });
         }
         let mut cmd = Command::new(&exe);
-        cmd.args(["-batch", "-fastboot", "-fullscreen"]);
+        if do_embed {
+            cmd.args(["-nogui", "-batch", "-fastboot"]);
+        } else {
+            cmd.args(["-batch", "-fastboot", "-fullscreen"]);
+        }
         if !final_rom.is_empty() { cmd.arg("--").arg(&final_rom); }
         cmd.current_dir(exe_parent);
         match cmd.spawn() {
-            Ok(_) => serde_json::json!({ "ok": true }),
+            Ok(child) => {
+                let pid = child.id();
+                #[cfg(windows)]
+                if do_embed {
+                    let parent_hwnd = window.hwnd().map(|h| h.0 as isize).unwrap_or(0);
+                    if let Ok(mut st) = embedded_core_lock().lock() {
+                        st.pid = pid;
+                        st.child_hwnd = 0;
+                        st.parent_hwnd = parent_hwnd;
+                    }
+                    if parent_hwnd != 0 {
+                        std::thread::spawn(move || {
+                            for _ in 0..120 {
+                                std::thread::sleep(std::time::Duration::from_millis(150));
+                                let still_mine = embedded_core_lock().lock().map(|s| s.pid == pid).unwrap_or(false);
+                                if !still_mine { return; }
+                                let mut ctx = FindPidWindowCtx { target_pid: pid, found_hwnd: 0, best_area: 0 };
+                                unsafe { EnumWindows(enum_find_pid_window, &mut ctx as *mut _ as isize); }
+                                if ctx.found_hwnd != 0 {
+                                    unsafe {
+                                        let ch = ctx.found_hwnd as *mut std::ffi::c_void;
+                                        let par = parent_hwnd as *mut std::ffi::c_void;
+                                        let style = GetWindowLongPtrW(ch, -16); // GWL_STYLE
+                                        let clean = (style & !(0x00CF0000_u32 as isize) & !(0x80000000_u32 as isize)) | (0x40000000_u32 as isize) | (0x10000000_u32 as isize);
+                                        SetWindowLongPtrW(ch, -16, clean);
+                                        SetParent(ch, par);
+                                    }
+                                    if let Ok(mut st) = embedded_core_lock().lock() {
+                                        if st.pid == pid {
+                                            st.child_hwnd = ctx.found_hwnd;
+                                            apply_embedded_window_pos(&st);
+                                        }
+                                    }
+                                    return;
+                                }
+                            }
+                        });
+                    }
+                }
+                serde_json::json!({ "ok": true, "pid": pid, "embedded": do_embed, "resolvedRom": final_rom })
+            }
             Err(e) => serde_json::json!({ "ok": false, "error": e.to_string() }),
         }
     }
@@ -4691,6 +4958,9 @@ fn main() {
             pc_cores_install,
             pc_cores_import_bios,
             pc_cores_launch,
+            pc_core_embed_bounds,
+            pc_core_embed_stop,
+            pc_core_embed_status,
             pc_cores_savestate
         ])
         .run(tauri::generate_context!())

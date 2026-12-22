@@ -3053,6 +3053,7 @@ namespace MrtcadeHost
         // =========================================================================
         private static readonly object _stationLock = new object();
         private static Process _activeExtProc = null;
+        private static Process _activeEmbedProc = null;
         private static string _activeExtGameId = "";
         private static string _activeExtTitle = "";
         private static string _activeExtSystem = "";
@@ -3320,7 +3321,7 @@ namespace MrtcadeHost
             return string.Join("\r\n", lines.ToArray()) + "\r\n";
         }
 
-        private static void PatchPcsx2Ini(string iniPath, string biosDir)
+        private static void PatchPcsx2Ini(string iniPath, string biosDir, bool embedded)
         {
             try
             {
@@ -3332,18 +3333,39 @@ namespace MrtcadeHost
                     if (bins.Length == 0) bins = Directory.GetFiles(biosDir, "*.rom");
                     if (bins.Length > 0) biosName = Path.GetFileName(bins[0]);
                 }
+                cur = IniSetKey(cur, "UI", "SettingsVersion", "1");
                 cur = IniSetKey(cur, "UI", "SetupWizardIncomplete", "false");
                 cur = IniSetKey(cur, "UI", "ConfirmShutdown", "false");
+                cur = IniSetKey(cur, "UI", "StartPaused", "false");
+                cur = IniSetKey(cur, "UI", "PauseOnFocusLoss", "false");
+                cur = IniSetKey(cur, "UI", "StartFullscreen", embedded ? "false" : "true");
+                cur = IniSetKey(cur, "UI", "RenderToSeparateWindow", "false");
+                cur = IniSetKey(cur, "UI", "HideMainWindowWhenRunning", "false");
                 cur = IniSetKey(cur, "AutoUpdater", "CheckAtStartup", "false");
                 cur = IniSetKey(cur, "EmuCore", "EnableFastBoot", "true");
                 cur = IniSetKey(cur, "Folders", "Bios", biosDir);
                 if (biosName.Length > 0) cur = IniSetKey(cur, "Filenames", "BIOS", biosName);
+                cur = IniSetKey(cur, "Pad2", "Type", "DualShock2");
+                cur = IniSetKey(cur, "Pad2", "Up", "Keyboard/I");
+                cur = IniSetKey(cur, "Pad2", "Down", "Keyboard/K");
+                cur = IniSetKey(cur, "Pad2", "Left", "Keyboard/J");
+                cur = IniSetKey(cur, "Pad2", "Right", "Keyboard/L");
+                cur = IniSetKey(cur, "Pad2", "Cross", "Keyboard/N");
+                cur = IniSetKey(cur, "Pad2", "Circle", "Keyboard/M");
+                cur = IniSetKey(cur, "Pad2", "Square", "Keyboard/H");
+                cur = IniSetKey(cur, "Pad2", "Triangle", "Keyboard/U");
+                cur = IniSetKey(cur, "Pad2", "L1", "Keyboard/Y");
+                cur = IniSetKey(cur, "Pad2", "R1", "Keyboard/O");
+                cur = IniSetKey(cur, "Pad2", "L2", "Keyboard/7");
+                cur = IniSetKey(cur, "Pad2", "R2", "Keyboard/8");
+                cur = IniSetKey(cur, "Pad2", "Select", "Keyboard/Backspace");
+                cur = IniSetKey(cur, "Pad2", "Start", "Keyboard/Space");
                 File.WriteAllText(iniPath, cur);
             }
             catch { }
         }
 
-        private static void EnsurePcsx2DeterministicIni(string pcsx2Dir, string biosDir)
+        private static void EnsurePcsx2DeterministicIni(string pcsx2Dir, string biosDir, bool embedded = false)
         {
             try
             {
@@ -3358,7 +3380,7 @@ namespace MrtcadeHost
                 string iniPath = Path.Combine(iniDir, "PCSX2.ini");
                 if (File.Exists(iniPath))
                 {
-                    PatchPcsx2Ini(iniPath, biosDir);
+                    PatchPcsx2Ini(iniPath, biosDir, embedded);
                 }
                 else
                 {
@@ -3408,7 +3430,7 @@ namespace MrtcadeHost
                     sb.AppendLine("Select = Keyboard/Backspace");
                     sb.AppendLine("Start = Keyboard/Space");
                     File.WriteAllText(iniPath, sb.ToString(), Encoding.UTF8);
-                    PatchPcsx2Ini(iniPath, biosDir);
+                    PatchPcsx2Ini(iniPath, biosDir, embedded);
                 }
             }
             catch { }
@@ -3571,36 +3593,56 @@ namespace MrtcadeHost
                     return;
                 }
 
+                if (path == "/api/pc-cores/embed-stop" && method == "POST")
+                {
+                    try
+                    {
+                        if (_activeEmbedProc != null && !_activeEmbedProc.HasExited) _activeEmbedProc.Kill();
+                    }
+                    catch { }
+                    _activeEmbedProc = null;
+                    WriteResponse(stream, "200 OK", "application/json; charset=utf-8", Encoding.UTF8.GetBytes("{\"ok\":true}"));
+                    return;
+                }
+
+                if (path == "/api/pc-cores/embed-bounds" && method == "POST")
+                {
+                    WriteResponse(stream, "200 OK", "application/json; charset=utf-8", Encoding.UTF8.GetBytes("{\"ok\":true,\"docked\":false}"));
+                    return;
+                }
+
                 if (path == "/api/pc-cores/launch" && method == "POST")
                 {
                     string core = GetJsonStringField(body, "core").ToLowerInvariant();
                     string romPath = GetJsonStringField(body, "romPath");
+                    bool embed = body.IndexOf("\"embed\":false", StringComparison.OrdinalIgnoreCase) < 0;
                     string exe = core == "xemu" ? xemuExe : pcsx2Exe;
                     if (string.IsNullOrEmpty(exe) || !File.Exists(exe))
                     {
                         WriteResponse(stream, "404 Not Found", "application/json", Encoding.UTF8.GetBytes("{\"ok\":false,\"error\":\"Core not installed yet. Click Install in Settings.\"}"));
                         return;
                     }
+                    try { if (_activeEmbedProc != null && !_activeEmbedProc.HasExited) _activeEmbedProc.Kill(); } catch { }
                     if (core == "xemu")
                     {
                         EnsureXemuConfig(xemuDir, xemuBios, xemuMcpx, xemuFlash);
-                        string args = "-full-screen -config_path \"" + Path.Combine(xemuDir, "xemu.toml") + "\"" + (string.IsNullOrEmpty(romPath) ? "" : " -dvd_path \"" + romPath + "\"");
-                        Process.Start(new ProcessStartInfo(exe, args) { WorkingDirectory = Path.GetDirectoryName(exe), UseShellExecute = false });
+                        string args = (embed ? "" : "-full-screen ") + "-config_path \"" + Path.Combine(xemuDir, "xemu.toml") + "\"" + (string.IsNullOrEmpty(romPath) ? "" : " -dvd_path \"" + romPath + "\"");
+                        _activeEmbedProc = Process.Start(new ProcessStartInfo(exe, args) { WorkingDirectory = Path.GetDirectoryName(exe), UseShellExecute = false });
                     }
                     else
                     {
                         string exeParent = Path.GetDirectoryName(exe);
-                        EnsurePcsx2DeterministicIni(!string.IsNullOrEmpty(exeParent) ? exeParent : pcsx2Dir, pcsx2Bios);
+                        EnsurePcsx2DeterministicIni(!string.IsNullOrEmpty(exeParent) ? exeParent : pcsx2Dir, pcsx2Bios, embed);
                         romPath = ResolvePs2RomPath(romPath);
                         if (!string.IsNullOrEmpty(romPath) && !File.Exists(romPath))
                         {
                             WriteResponse(stream, "404 Not Found", "application/json", Encoding.UTF8.GetBytes("{\"ok\":false,\"error\":\"PS2 game file not found on disk: " + JsonEsc(romPath) + "\"}"));
                             return;
                         }
-                        string args = "-batch -fastboot -fullscreen" + (string.IsNullOrEmpty(romPath) ? "" : " -- \"" + romPath + "\"");
-                        Process.Start(new ProcessStartInfo(exe, args) { WorkingDirectory = !string.IsNullOrEmpty(exeParent) ? exeParent : pcsx2Dir, UseShellExecute = false });
+                        string args = (embed ? "-nogui -batch -fastboot" : "-batch -fastboot -fullscreen") + (string.IsNullOrEmpty(romPath) ? "" : " -- \"" + romPath + "\"");
+                        _activeEmbedProc = Process.Start(new ProcessStartInfo(exe, args) { WorkingDirectory = !string.IsNullOrEmpty(exeParent) ? exeParent : pcsx2Dir, UseShellExecute = false });
                     }
-                    WriteResponse(stream, "200 OK", "application/json; charset=utf-8", Encoding.UTF8.GetBytes("{\"ok\":true}"));
+                    WriteResponse(stream, "200 OK", "application/json; charset=utf-8", Encoding.UTF8.GetBytes("{\"ok\":true,\"resolvedRom\":\"" + JsonEsc(romPath) + "\"}"));
                     return;
                 }
 

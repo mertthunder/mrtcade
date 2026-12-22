@@ -1259,27 +1259,65 @@ export class StationManager {
   public async launchPcCoreNetplay(
     core: 'pcsx2' | 'xemu',
     romPath: string,
-    role: 'host' | 'guest' | 'solo' = 'solo'
-  ): Promise<{ ok: boolean; error?: string }> {
+    role: 'host' | 'guest' | 'solo' = 'solo',
+    embed = true
+  ): Promise<{ ok: boolean; error?: string; resolvedRom?: string; embedded?: boolean; pid?: number }> {
     const tauri = getTauriInvoke();
+    let res: { ok: boolean; error?: string; resolvedRom?: string; embedded?: boolean; pid?: number } = { ok: false };
     if (tauri) {
       try {
-        return await tauri('pc_cores_launch', { core, romPath, netplayRole: role });
+        res = await tauri('pc_cores_launch', { core, romPath, netplayRole: role, embed });
+      } catch (e: any) {
+        return { ok: false, error: String(e?.message || e) };
+      }
+    } else if (!this.isExeHost()) {
+      return { ok: false, error: 'PC desktop build required.' };
+    } else {
+      try {
+        const r = await fetch('/api/pc-cores/launch', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ core, romPath, netplayRole: role, embed }),
+        });
+        res = await r.json();
       } catch (e: any) {
         return { ok: false, error: String(e?.message || e) };
       }
     }
-    if (!this.isExeHost()) return { ok: false, error: 'PC desktop build required.' };
+    if (res?.ok && res.resolvedRom && res.resolvedRom !== romPath) {
+      const hit = this.state.games.find((g) => g.path.toLowerCase() === romPath.toLowerCase());
+      if (hit) {
+        hit.path = res.resolvedRom;
+        void this.save();
+      }
+    }
+    return res;
+  }
+
+  public async setPcCoreEmbedBounds(x: number, y: number, w: number, h: number, visible: boolean): Promise<void> {
+    const tauri = getTauriInvoke();
+    if (tauri) {
+      try { await tauri('pc_core_embed_bounds', { x, y, w, h, visible }); } catch {}
+      return;
+    }
+    if (!this.isExeHost()) return;
     try {
-      const r = await fetch('/api/pc-cores/launch', {
+      await fetch('/api/pc-cores/embed-bounds', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ core, romPath, netplayRole: role }),
+        body: JSON.stringify({ x, y, w, h, visible }),
       });
-      return await r.json();
-    } catch (e: any) {
-      return { ok: false, error: String(e?.message || e) };
+    } catch {}
+  }
+
+  public async stopPcCoreEmbed(): Promise<void> {
+    const tauri = getTauriInvoke();
+    if (tauri) {
+      try { await tauri('pc_core_embed_stop'); } catch {}
+      return;
     }
+    if (!this.isExeHost()) return;
+    try { await fetch('/api/pc-cores/embed-stop', { method: 'POST' }); } catch {}
   }
 
   public async pcCoreSaveState(

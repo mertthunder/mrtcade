@@ -519,8 +519,11 @@
             <div class="nanoid-box">
               <input id="txt-host-password" class="text-input pw-input" type="password" maxlength="32" autocomplete="off" data-i18n-ph="roomPwOptPh" placeholder="Oda şifresi (isteğe bağlı)" />
             </div>
-            <div class="row">
+            <div class="row" style="gap:6px;flex-wrap:wrap;">
               <button id="btn-create-offer" class="btn btn-accent" type="button" data-i18n="createOfferBtn">Davet kodu oluştur</button>
+              <button id="btn-toggle-room-public" class="btn btn-sm btn-ghost" type="button" title="Show or hide this lobby in Live Rooms">Public Lobby: ON</button>
+              <button id="btn-share-pc-screen" class="btn btn-sm btn-ghost hidden" type="button" title="Share PS2/Xbox screen to Spectators & Tablet">Share Screen</button>
+              <button id="btn-stop-pc-embed" class="btn btn-sm btn-ghost hidden" type="button" style="color:var(--bad);" title="Close embedded PCSX2/Xemu">Stop Core</button>
             </div>
           </div>
 
@@ -2526,16 +2529,23 @@
           <div style="font-weight:700;font-size:12px;margin-bottom:8px;">CREATE TOURNAMENT LOBBY</div>
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px;">
             <input id="tourn-name" type="text" placeholder="Tournament Name (e.g. Friday Contra Cup)" />
-            <input id="tourn-game" type="text" placeholder="Game Title (e.g. Contra)" />
+            <input id="tourn-game" type="text" list="tourn-game-list" placeholder="Game Title (e.g. Contra)" />
+            <datalist id="tourn-game-list"></datalist>
           </div>
-          <div style="display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) minmax(0,1fr) auto;gap:8px;align-items:center;">
+          <div style="display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) minmax(0,1fr) minmax(0,1fr) auto;gap:8px;align-items:center;">
             <select id="tourn-console">
               <option value="nes">NES</option>
               <option value="snes">SNES</option>
               <option value="gba">GBA</option>
-              <option value="md">Mega Drive</option>
+              <option value="sega">Mega Drive</option>
               <option value="ps1">PS1</option>
+              <option value="ps2">PS2 (PC)</option>
+              <option value="xbox">Xbox (PC)</option>
               <option value="flash">Flash</option>
+            </select>
+            <select id="tourn-format">
+              <option value="single-elim" selected>Bracket</option>
+              <option value="round-robin">Round Robin</option>
             </select>
             <select id="tourn-max-teams">
               <option value="4">4 Teams</option>

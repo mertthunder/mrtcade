@@ -134,6 +134,33 @@ export class TournamentClient {
     return d.tournament;
   }
 
+  public async clearMatchRoom(id: string, matchId: string): Promise<TournamentItem> {
+    const r = await fetch(
+      `${this.baseUrl}/api/tournaments/${encodeURIComponent(id)}/match/${encodeURIComponent(matchId)}/clear`,
+      {
+        method: 'POST',
+        headers: this.headers(),
+      }
+    );
+    const d = await r.json();
+    if (!r.ok || !d.ok) throw new Error(d?.error || 'Could not reset match room');
+    return d.tournament;
+  }
+
+  public async reportResult(id: string, matchId: string, winnerTeamId: string): Promise<TournamentItem> {
+    const r = await fetch(
+      `${this.baseUrl}/api/tournaments/${encodeURIComponent(id)}/match/${encodeURIComponent(matchId)}/result`,
+      {
+        method: 'POST',
+        headers: this.headers(),
+        body: JSON.stringify({ winnerTeamId }),
+      }
+    );
+    const d = await r.json();
+    if (!r.ok || !d.ok) throw new Error(d?.error || 'Could not report match winner');
+    return d.tournament;
+  }
+
   public getLiveMatches(t: TournamentItem): TournamentMatch[] {
     return (t.matches || []).filter((m) => Boolean(m.roomCode) && m.status !== 'done');
   }
