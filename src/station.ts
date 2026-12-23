@@ -1310,6 +1310,45 @@ export class StationManager {
     } catch {}
   }
 
+  public async togglePcCoreEmbedDock(): Promise<{ ok: boolean; docked: boolean }> {
+    const tauri = getTauriInvoke();
+    if (tauri) {
+      try {
+        return await tauri('pc_core_embed_toggle_dock');
+      } catch {
+        return { ok: false, docked: false };
+      }
+    }
+    if (!this.isExeHost()) return { ok: false, docked: false };
+    try {
+      const r = await fetch('/api/pc-cores/embed-toggle-dock', { method: 'POST' });
+      return await r.json();
+    } catch {
+      return { ok: false, docked: false };
+    }
+  }
+
+  public async capturePcCoreFrame(maxWidth = 960, quality = 72): Promise<string> {
+    const tauri = getTauriInvoke();
+    if (tauri) {
+      try {
+        const r = await tauri('pc_core_capture_frame', { maxWidth, quality });
+        return String(r?.jpegBase64 || '');
+      } catch {
+        return '';
+      }
+    }
+    if (!this.isExeHost()) return '';
+    try {
+      const r = await fetch(`/api/pc-cores/capture-frame?w=${maxWidth}&q=${quality}`, { cache: 'no-store' });
+      if (!r.ok) return '';
+      const d = await r.json();
+      return String(d?.jpegBase64 || '');
+    } catch {
+      return '';
+    }
+  }
+
   public async stopPcCoreEmbed(): Promise<void> {
     const tauri = getTauriInvoke();
     if (tauri) {
@@ -1318,6 +1357,28 @@ export class StationManager {
     }
     if (!this.isExeHost()) return;
     try { await fetch('/api/pc-cores/embed-stop', { method: 'POST' }); } catch {}
+  }
+
+  public async deleteLocalRomFile(filePath: string): Promise<{ ok: boolean; error?: string }> {
+    const tauri = getTauriInvoke();
+    if (tauri) {
+      try {
+        return await tauri('station_delete_rom_file', { path: filePath });
+      } catch (e: any) {
+        return { ok: false, error: String(e?.message || e) };
+      }
+    }
+    if (!this.isExeHost()) return { ok: false, error: 'Desktop host required.' };
+    try {
+      const r = await fetch('/api/station/delete-rom-file', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: filePath }),
+      });
+      return await r.json();
+    } catch (e: any) {
+      return { ok: false, error: String(e?.message || e) };
+    }
   }
 
   public async pcCoreSaveState(

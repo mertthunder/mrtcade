@@ -429,8 +429,8 @@ namespace MrtcadeHost
                 updThread.Start();
             }
 
-            Process appProc = LaunchDesktopAppWindow();
-            if (appProc == null)
+            _appProc = LaunchDesktopAppWindow();
+            if (_appProc == null)
             {
                 OpenLocalhostInBrowser();
             }
@@ -453,7 +453,8 @@ namespace MrtcadeHost
                     break;
                 }
 
-                if ((DateTime.UtcNow - bootTime).TotalSeconds > 15 &&
+                if (!_inSystemTray &&
+                    (DateTime.UtcNow - bootTime).TotalSeconds > 15 &&
                     (DateTime.UtcNow - _lastActivity).TotalSeconds > 45)
                 {
                     break;
@@ -767,6 +768,21 @@ namespace MrtcadeHost
                                             query.IndexOf("enabled=true", StringComparison.OrdinalIgnoreCase) >= 0;
                             bool toggled = SetAppWindowFullscreen(wantFull);
                             WriteResponse(stream, "200 OK", "application/json", Encoding.UTF8.GetBytes(toggled ? "{\"ok\":true}" : "{\"ok\":false}"));
+                        }
+                        else if (path == "/api/window/minimize")
+                        {
+                            _closeRequested = false;
+                            try { MinimizeToSystemTray(); } catch { }
+                            WriteResponse(stream, "200 OK", "application/json", Encoding.UTF8.GetBytes("{\"ok\":true,\"tray\":true}"));
+                        }
+                        else if (path == "/api/window/close")
+                        {
+                            WriteResponse(stream, "200 OK", "application/json", Encoding.UTF8.GetBytes("{\"ok\":true}"));
+                            System.Threading.ThreadPool.QueueUserWorkItem(delegate
+                            {
+                                try { System.Threading.Thread.Sleep(60); } catch { }
+                                QuitAppCompletely();
+                            });
                         }
                         else if (path == "/api/media-cache")
                         {
@@ -1417,6 +1433,24 @@ namespace MrtcadeHost
 
         [DllImport("user32.dll")]
         private static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        private static extern bool IsWindow(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern bool GetWindowRect(IntPtr hWnd, out WinRect lpRect);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetWindowLongPtr(IntPtr hWnd, int nIndex);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr SetWindowLongPtr(IntPtr hWnd, int nIndex, IntPtr dwNewLong);
+
+        [DllImport("user32.dll")]
+        private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+
+        [DllImport("user32.dll")]
+        private static extern bool PrintWindow(IntPtr hWnd, IntPtr hdcBlt, uint nFlags);
 
         [DllImport("user32.dll")]
         private static extern bool IsWindowVisible(IntPtr hWnd);
@@ -3054,6 +3088,344 @@ namespace MrtcadeHost
         private static readonly object _stationLock = new object();
         private static Process _activeExtProc = null;
         private static Process _activeEmbedProc = null;
+        private static IntPtr _embedChildHwnd = IntPtr.Zero;
+        private static IntPtr _embedParentHwnd = IntPtr.Zero;
+        private static int _embedX = 0, _embedY = 0, _embedW = 0, _embedH = 0;
+        private static bool _embedVisible = false;
+        private static bool _embedDocked = false;
+        private static int _embedSessionId = 0;
+        private static Process _appProc = null;
+        private static IntPtr _hiddenWindowHwnd = IntPtr.Zero;
+        private static volatile bool _inSystemTray = false;
+        private static NotifyIcon _trayIcon = null;
+        private static Thread _trayThread = null;
+        private static readonly object _trayLock = new object();
+
+        private static Icon LoadEmbeddedTrayIcon()
+        {
+            try
+            {
+                Stream s = Assembly.GetExecutingAssembly().GetManifestResourceStream("mrtcade.ico");
+                if (s != null) return new Icon(s);
+            }
+            catch { }
+            return SystemIcons.Application;
+        }
+
+        private static void MinimizeToSystemTray()
+        {
+            IntPtr hw = FindMrtcadeHostWindow();
+            if (hw == IntPtr.Zero) hw = GetForegroundWindow();
+            if (hw != IntPtr.Zero && IsWindow(hw))
+            {
+                _hiddenWindowHwnd = hw;
+                ShowWindow(hw, 0); // SW_HIDE -> completely hidden from taskbar & screen
+            }
+            _inSystemTray = true;
+            _lastActivity = DateTime.UtcNow;
+            lock (_trayLock)
+            {
+                if (_trayThread != null && _trayThread.IsAlive) return;
+                _trayThread = new Thread(() =>
+                {
+                    try
+                    {
+                        NotifyIcon ni = new NotifyIcon();
+                        ni.Icon = LoadEmbeddedTrayIcon();
+                        ni.Text = "mrtcade (System Tray)";
+                        ContextMenu cm = new ContextMenu();
+                        MenuItem openItem = new MenuItem("Open mrtcade");
+                        openItem.Click += delegate { RestoreFromSystemTray(); };
+                        MenuItem quitItem = new MenuItem("Quit mrtcade");
+                        quitItem.Click += delegate { QuitAppCompletely(); };
+                        cm.MenuItems.Add(openItem);
+                        cm.MenuItems.Add("-");
+                        cm.MenuItems.Add(quitItem);
+                        ni.ContextMenu = cm;
+                        ni.MouseClick += delegate(object sender, MouseEventArgs e)
+                        {
+                            if (e.Button == MouseButtons.Left) RestoreFromSystemTray();
+                        };
+                        ni.DoubleClick += delegate { RestoreFromSystemTray(); };
+                        ni.Visible = true;
+                        lock (_trayLock) { _trayIcon = ni; }
+                        Application.Run();
+                    }
+                    catch { }
+                });
+                _trayThread.SetApartmentState(ApartmentState.STA);
+                _trayThread.IsBackground = true;
+                _trayThread.Start();
+            }
+        }
+
+        private static void HideTrayIconOnly()
+        {
+            lock (_trayLock)
+            {
+                if (_trayIcon != null)
+                {
+                    try { _trayIcon.Visible = false; _trayIcon.Dispose(); } catch { }
+                    _trayIcon = null;
+                }
+            }
+            try { Application.ExitThread(); } catch { }
+        }
+
+        private static void RestoreFromSystemTray()
+        {
+            _inSystemTray = false;
+            _lastActivity = DateTime.UtcNow;
+            IntPtr hw = _hiddenWindowHwnd;
+            _hiddenWindowHwnd = IntPtr.Zero;
+            if (hw != IntPtr.Zero && IsWindow(hw))
+            {
+                try
+                {
+                    ShowWindow(hw, 5); // SW_SHOW
+                    ShowWindow(hw, 9); // SW_RESTORE
+                    SetForegroundWindow(hw);
+                }
+                catch { }
+            }
+            HideTrayIconOnly();
+        }
+
+        private static void QuitAppCompletely()
+        {
+            _inSystemTray = false;
+            _running = false;
+            HideTrayIconOnly();
+            try
+            {
+                IntPtr hw = (_hiddenWindowHwnd != IntPtr.Zero && IsWindow(_hiddenWindowHwnd))
+                    ? _hiddenWindowHwnd
+                    : FindMrtcadeHostWindow();
+                if (hw != IntPtr.Zero && IsWindow(hw))
+                {
+                    PostMessage(hw, 0x0010u, IntPtr.Zero, IntPtr.Zero); // WM_CLOSE
+                }
+                Thread.Sleep(140);
+                if (_appProc != null && !_appProc.HasExited)
+                {
+                    try { _appProc.CloseMainWindow(); } catch { }
+                    try { if (!_appProc.WaitForExit(400)) _appProc.Kill(); } catch { }
+                }
+            }
+            catch { }
+            try { DiscordDisconnect(); } catch { }
+            try { Environment.Exit(0); } catch { }
+        }
+
+        private static IntPtr FindMrtcadeHostWindow()
+        {
+            if (_hiddenWindowHwnd != IntPtr.Zero && IsWindow(_hiddenWindowHwnd))
+                return _hiddenWindowHwnd;
+            IntPtr found = IntPtr.Zero;
+            int bestArea = 0;
+            uint appPid = 0;
+            try { if (_appProc != null && !_appProc.HasExited) appPid = (uint)_appProc.Id; } catch { }
+            EnumWindows((h, l) =>
+            {
+                if (!IsWindowVisible(h)) return true;
+                StringBuilder sb = new StringBuilder(256);
+                string title = GetWindowText(h, sb, sb.Capacity) > 0 ? sb.ToString() : "";
+                uint wpid = 0;
+                GetWindowThreadProcessId(h, out wpid);
+                bool titleMatch = title.IndexOf("mrtcade", StringComparison.OrdinalIgnoreCase) >= 0;
+                bool pidMatch = appPid != 0 && wpid == appPid;
+                if (!titleMatch && !pidMatch) return true;
+                WinRect r;
+                if (!GetClientRect(h, out r)) return true;
+                int w = r.Right - r.Left;
+                int hh = r.Bottom - r.Top;
+                if (w >= 400 && hh >= 250 && (w * hh) > bestArea)
+                {
+                    bestArea = w * hh;
+                    found = h;
+                }
+                return true;
+            }, IntPtr.Zero);
+            return found;
+        }
+
+        private static IntPtr FindPcCoreGameWindow(uint targetPid)
+        {
+            IntPtr found = IntPtr.Zero;
+            int bestArea = 0;
+            EnumWindows((h, l) =>
+            {
+                if (!IsWindowVisible(h)) return true;
+                uint pid = 0;
+                GetWindowThreadProcessId(h, out pid);
+                bool match = (targetPid != 0 && pid == targetPid);
+                if (!match)
+                {
+                    try
+                    {
+                        Process p = Process.GetProcessById((int)pid);
+                        string pn = (p.ProcessName ?? "").ToLowerInvariant();
+                        if (pn == "pcsx2-qt" || pn == "pcsx2" || pn == "xemu") match = true;
+                    }
+                    catch { }
+                }
+                if (!match) return true;
+                WinRect r;
+                if (!GetWindowRect(h, out r)) return true;
+                int w = r.Right - r.Left;
+                int hh = r.Bottom - r.Top;
+                if (w >= 200 && hh >= 150 && (w * hh) > bestArea)
+                {
+                    bestArea = w * hh;
+                    found = h;
+                }
+                return true;
+            }, IntPtr.Zero);
+            return found;
+        }
+
+        private static void ApplyEmbedWindowPos()
+        {
+            IntPtr ch = _embedChildHwnd;
+            IntPtr par = _embedParentHwnd;
+            if (ch == IntPtr.Zero || !_embedDocked) return;
+            if (!IsWindow(ch)) return;
+            if (par == IntPtr.Zero || !IsWindow(par))
+            {
+                par = FindMrtcadeHostWindow();
+                _embedParentHwnd = par;
+            }
+            if (par == IntPtr.Zero || !IsWindow(par)) return;
+            if (!_embedVisible || _embedW < 32 || _embedH < 32 || IsIconic(par))
+            {
+                ShowWindow(ch, 0);
+                return;
+            }
+            long style = GetWindowLongPtr(ch, -16).ToInt64();
+            if ((style & 0x00CF0000L) != 0 || (style & 0x40000000L) != 0)
+            {
+                long clean = (style & ~0x00CF0000L & ~0x40000000L) | 0x90000000L;
+                SetWindowLongPtr(ch, -16, new IntPtr(clean));
+                long ex = GetWindowLongPtr(ch, -20).ToInt64();
+                SetWindowLongPtr(ch, -20, new IntPtr(ex & ~0x00000301L));
+                SetWindowLongPtr(ch, -8, par);
+            }
+            WinPoint pt = new WinPoint { X = _embedX, Y = _embedY };
+            ClientToScreen(par, ref pt);
+            SetWindowPos(ch, IntPtr.Zero, pt.X, pt.Y, _embedW, _embedH, 0x0070);
+            ShowWindow(ch, 8);
+        }
+
+        private static void StartEmbedDockLoop(uint pid)
+        {
+            int sid = ++_embedSessionId;
+            _embedChildHwnd = IntPtr.Zero;
+            _embedDocked = true;
+            _embedParentHwnd = FindMrtcadeHostWindow();
+            Thread t = new Thread(() =>
+            {
+                IntPtr docked = IntPtr.Zero;
+                for (int i = 0; i < 140; i++)
+                {
+                    if (_embedSessionId != sid) return;
+                    Thread.Sleep(120);
+                    docked = FindPcCoreGameWindow(pid);
+                    if (docked != IntPtr.Zero)
+                    {
+                        _embedChildHwnd = docked;
+                        if (_embedParentHwnd == IntPtr.Zero || !IsWindow(_embedParentHwnd))
+                            _embedParentHwnd = FindMrtcadeHostWindow();
+                        ApplyEmbedWindowPos();
+                        break;
+                    }
+                }
+                if (docked == IntPtr.Zero) return;
+                int ticks = 0;
+                while (_embedSessionId == sid)
+                {
+                    Thread.Sleep(33);
+                    ticks++;
+                    if (!IsWindow(_embedChildHwnd) || ticks % 10 == 0)
+                    {
+                        IntPtr next = FindPcCoreGameWindow(pid);
+                        if (next != IntPtr.Zero && next != _embedChildHwnd)
+                        {
+                            _embedChildHwnd = next;
+                        }
+                        else if (!IsWindow(_embedChildHwnd))
+                        {
+                            break;
+                        }
+                    }
+                    if (!_embedDocked) continue;
+                    ApplyEmbedWindowPos();
+                }
+            });
+            t.IsBackground = true;
+            t.Start();
+        }
+
+        private static byte[] CaptureGameWindowJpeg(int maxW, int quality)
+        {
+            IntPtr ch = _embedChildHwnd;
+            if (ch == IntPtr.Zero || !IsWindow(ch) || !IsWindowVisible(ch))
+            {
+                uint pid = 0;
+                try { if (_activeEmbedProc != null && !_activeEmbedProc.HasExited) pid = (uint)_activeEmbedProc.Id; } catch { }
+                ch = FindPcCoreGameWindow(pid);
+            }
+            if (ch == IntPtr.Zero || !IsWindow(ch) || !IsWindowVisible(ch)) return new byte[0];
+            WinRect cr;
+            if (!GetClientRect(ch, out cr)) return new byte[0];
+            int cw = cr.Right - cr.Left;
+            int chh = cr.Bottom - cr.Top;
+            if (cw < 64 || chh < 64) return new byte[0];
+            WinPoint pt = new WinPoint { X = 0, Y = 0 };
+            ClientToScreen(ch, ref pt);
+            int tw = Math.Min(cw, Math.Max(320, maxW));
+            int th = Math.Max(64, (int)Math.Round((double)chh * tw / cw));
+            using (Bitmap raw = new Bitmap(cw, chh, System.Drawing.Imaging.PixelFormat.Format24bppRgb))
+            {
+                bool ok = false;
+                using (Graphics g = Graphics.FromImage(raw))
+                {
+                    IntPtr hdc = g.GetHdc();
+                    try { ok = PrintWindow(ch, hdc, 2); }
+                    finally { g.ReleaseHdc(hdc); }
+                }
+                if (!ok)
+                {
+                    using (Graphics g = Graphics.FromImage(raw))
+                    {
+                        g.CopyFromScreen(pt.X, pt.Y, 0, 0, new Size(cw, chh), CopyPixelOperation.SourceCopy);
+                        ok = true;
+                    }
+                }
+                using (Bitmap scaled = new Bitmap(tw, th, System.Drawing.Imaging.PixelFormat.Format24bppRgb))
+                using (Graphics sg = Graphics.FromImage(scaled))
+                using (MemoryStream ms = new MemoryStream())
+                {
+                    sg.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.Bilinear;
+                    sg.DrawImage(raw, 0, 0, tw, th);
+                    ImageCodecInfo jpgEnc = null;
+                    foreach (ImageCodecInfo c in ImageCodecInfo.GetImageEncoders())
+                    {
+                        if (c.FormatID == ImageFormat.Jpeg.Guid) { jpgEnc = c; break; }
+                    }
+                    if (jpgEnc != null)
+                    {
+                        EncoderParameters ep = new EncoderParameters(1);
+                        ep.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, (long)Math.Max(40, Math.Min(92, quality)));
+                        scaled.Save(ms, jpgEnc, ep);
+                    }
+                    else
+                    {
+                        scaled.Save(ms, ImageFormat.Jpeg);
+                    }
+                    return ms.ToArray();
+                }
+            }
+        }
         private static string _activeExtGameId = "";
         private static string _activeExtTitle = "";
         private static string _activeExtSystem = "";
@@ -3216,6 +3588,54 @@ namespace MrtcadeHost
                     return;
                 }
 
+                if (path == "/api/window/minimize" && method == "POST")
+                {
+                    try { MinimizeToSystemTray(); } catch { }
+                    WriteResponse(stream, "200 OK", "application/json; charset=utf-8", Encoding.UTF8.GetBytes("{\"ok\":true,\"tray\":true}"));
+                    return;
+                }
+
+                if (path == "/api/window/close" && method == "POST")
+                {
+                    WriteResponse(stream, "200 OK", "application/json; charset=utf-8", Encoding.UTF8.GetBytes("{\"ok\":true}"));
+                    System.Threading.ThreadPool.QueueUserWorkItem(delegate
+                    {
+                        try { System.Threading.Thread.Sleep(60); } catch { }
+                        QuitAppCompletely();
+                    });
+                    return;
+                }
+
+                if (path == "/api/station/delete-rom-file" && method == "POST")
+                {
+                    try
+                    {
+                        string filePath = GetJsonStringField(body, "path");
+                        if (string.IsNullOrEmpty(filePath) || !File.Exists(filePath))
+                        {
+                            WriteResponse(stream, "200 OK", "application/json; charset=utf-8", Encoding.UTF8.GetBytes("{\"ok\":true,\"deleted\":false}"));
+                            return;
+                        }
+                        string fullTarget = Path.GetFullPath(filePath);
+                        string romsRoot = Path.GetFullPath(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "mrtcade", "roms"));
+                        string coresRoot = Path.GetFullPath(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "mrtcade", "cores"));
+                        bool inRoms = fullTarget.StartsWith(romsRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+                        bool inCores = fullTarget.StartsWith(coresRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+                        if (!inRoms && !inCores)
+                        {
+                            WriteResponse(stream, "403 Forbidden", "application/json; charset=utf-8", Encoding.UTF8.GetBytes("{\"ok\":false,\"error\":\"Refusing to delete file outside mrtcade cache directory.\"}"));
+                            return;
+                        }
+                        File.Delete(fullTarget);
+                        WriteResponse(stream, "200 OK", "application/json; charset=utf-8", Encoding.UTF8.GetBytes("{\"ok\":true,\"deleted\":true}"));
+                    }
+                    catch (Exception dex)
+                    {
+                        WriteResponse(stream, "200 OK", "application/json; charset=utf-8", Encoding.UTF8.GetBytes("{\"ok\":false,\"error\":\"" + JsonEsc(dex.Message ?? "delete failed") + "\"}"));
+                    }
+                    return;
+                }
+
                 if (path == "/api/station/active")
                 {
                     string json = BuildActiveExternalStatusJson();
@@ -3282,6 +3702,15 @@ namespace MrtcadeHost
             return m.Groups[1].Value.Replace("\\\\", "\\").Replace("\\\"", "\"").Replace("\\/", "/");
         }
 
+        private static double GetJsonDoubleField(string body, string key)
+        {
+            Match m = Regex.Match(body ?? "", "\"" + Regex.Escape(key) + "\"\\s*:\\s*(-?[0-9]+(?:\\.[0-9]+)?)");
+            if (!m.Success) return 0;
+            double v = 0;
+            double.TryParse(m.Groups[1].Value, System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out v);
+            return v;
+        }
+
         private static string IniSetKey(string content, string section, string key, string value)
         {
             string header = "[" + section + "]";
@@ -3343,6 +3772,14 @@ namespace MrtcadeHost
                 cur = IniSetKey(cur, "UI", "HideMainWindowWhenRunning", "false");
                 cur = IniSetKey(cur, "AutoUpdater", "CheckAtStartup", "false");
                 cur = IniSetKey(cur, "EmuCore", "EnableFastBoot", "true");
+                // Crisp 2x Native hardware rendering + automatic deinterlacing (fixes pixelated/combed PS2 video)
+                cur = IniSetKey(cur, "EmuCore/GS", "Renderer", "-1");
+                cur = IniSetKey(cur, "EmuCore/GS", "upscale_multiplier", "2");
+                cur = IniSetKey(cur, "EmuCore/GS", "Filter", "2");
+                cur = IniSetKey(cur, "EmuCore/GS", "deinterlace_mode", "7");
+                cur = IniSetKey(cur, "EmuCore/GS", "AspectRatio", "Auto 4:3/3:2");
+                cur = IniSetKey(cur, "EmuCore/GS", "IntegerScaling", "false");
+                cur = IniSetKey(cur, "EmuCore/GS", "OsdShowMessages", "false");
                 cur = IniSetKey(cur, "Folders", "Bios", biosDir);
                 if (biosName.Length > 0) cur = IniSetKey(cur, "Filenames", "BIOS", biosName);
                 cur = IniSetKey(cur, "Pad2", "Type", "DualShock2");
@@ -3595,6 +4032,9 @@ namespace MrtcadeHost
 
                 if (path == "/api/pc-cores/embed-stop" && method == "POST")
                 {
+                    _embedSessionId++;
+                    _embedChildHwnd = IntPtr.Zero;
+                    _embedDocked = false;
                     try
                     {
                         if (_activeEmbedProc != null && !_activeEmbedProc.HasExited) _activeEmbedProc.Kill();
@@ -3607,7 +4047,57 @@ namespace MrtcadeHost
 
                 if (path == "/api/pc-cores/embed-bounds" && method == "POST")
                 {
-                    WriteResponse(stream, "200 OK", "application/json; charset=utf-8", Encoding.UTF8.GetBytes("{\"ok\":true,\"docked\":false}"));
+                    double bx = GetJsonDoubleField(body, "x");
+                    double by = GetJsonDoubleField(body, "y");
+                    double bw = GetJsonDoubleField(body, "w");
+                    double bh = GetJsonDoubleField(body, "h");
+                    _embedX = (int)Math.Round(bx);
+                    _embedY = (int)Math.Round(by);
+                    _embedW = (int)Math.Round(bw);
+                    _embedH = (int)Math.Round(bh);
+                    _embedVisible = body.IndexOf("\"visible\":false", StringComparison.OrdinalIgnoreCase) < 0;
+                    if (_embedDocked) ApplyEmbedWindowPos();
+                    bool isDocked = _embedDocked && _embedChildHwnd != IntPtr.Zero && IsWindow(_embedChildHwnd);
+                    WriteResponse(stream, "200 OK", "application/json; charset=utf-8", Encoding.UTF8.GetBytes("{\"ok\":true,\"docked\":" + (isDocked ? "true" : "false") + "}"));
+                    return;
+                }
+
+                if (path == "/api/pc-cores/embed-toggle-dock" && method == "POST")
+                {
+                    if (_embedChildHwnd == IntPtr.Zero || !IsWindow(_embedChildHwnd))
+                    {
+                        WriteResponse(stream, "200 OK", "application/json; charset=utf-8", Encoding.UTF8.GetBytes("{\"ok\":false,\"docked\":false}"));
+                        return;
+                    }
+                    if (_embedDocked)
+                    {
+                        SetWindowLongPtr(_embedChildHwnd, -8, IntPtr.Zero);
+                        SetWindowLongPtr(_embedChildHwnd, -16, new IntPtr(0x10CF0000L));
+                        SetWindowPos(_embedChildHwnd, IntPtr.Zero, 120, 80, 1280, 720, 0x0060);
+                        ShowWindow(_embedChildHwnd, 5);
+                        _embedDocked = false;
+                    }
+                    else
+                    {
+                        _embedDocked = true;
+                        ApplyEmbedWindowPos();
+                    }
+                    WriteResponse(stream, "200 OK", "application/json; charset=utf-8", Encoding.UTF8.GetBytes("{\"ok\":true,\"docked\":" + (_embedDocked ? "true" : "false") + "}"));
+                    return;
+                }
+
+                if (path == "/api/pc-cores/capture-frame" && method == "GET")
+                {
+                    try
+                    {
+                        byte[] jpg = CaptureGameWindowJpeg(960, 72);
+                        string b64 = jpg != null && jpg.Length > 0 ? Convert.ToBase64String(jpg) : "";
+                        WriteResponse(stream, "200 OK", "application/json; charset=utf-8", Encoding.UTF8.GetBytes("{\"ok\":" + (b64.Length > 0 ? "true" : "false") + ",\"jpegBase64\":\"" + b64 + "\"}"));
+                    }
+                    catch
+                    {
+                        WriteResponse(stream, "200 OK", "application/json; charset=utf-8", Encoding.UTF8.GetBytes("{\"ok\":false,\"jpegBase64\":\"\"}"));
+                    }
                     return;
                 }
 
@@ -3623,11 +4113,30 @@ namespace MrtcadeHost
                         return;
                     }
                     try { if (_activeEmbedProc != null && !_activeEmbedProc.HasExited) _activeEmbedProc.Kill(); } catch { }
+                    if (core != "xemu")
+                    {
+                        bool killedAny = false;
+                        string[] procNames = new string[] { "pcsx2-qt", "pcsx2" };
+                        foreach (string pn in procNames)
+                        {
+                            try
+                            {
+                                Process[] procs = Process.GetProcessesByName(pn);
+                                foreach (Process p in procs)
+                                {
+                                    try { p.Kill(); killedAny = true; } catch { }
+                                }
+                            }
+                            catch { }
+                        }
+                        if (killedAny) Thread.Sleep(250);
+                    }
                     if (core == "xemu")
                     {
                         EnsureXemuConfig(xemuDir, xemuBios, xemuMcpx, xemuFlash);
                         string args = (embed ? "" : "-full-screen ") + "-config_path \"" + Path.Combine(xemuDir, "xemu.toml") + "\"" + (string.IsNullOrEmpty(romPath) ? "" : " -dvd_path \"" + romPath + "\"");
                         _activeEmbedProc = Process.Start(new ProcessStartInfo(exe, args) { WorkingDirectory = Path.GetDirectoryName(exe), UseShellExecute = false });
+                        if (embed && _activeEmbedProc != null) StartEmbedDockLoop((uint)_activeEmbedProc.Id);
                     }
                     else
                     {
@@ -3641,6 +4150,7 @@ namespace MrtcadeHost
                         }
                         string args = (embed ? "-nogui -batch -fastboot" : "-batch -fastboot -fullscreen") + (string.IsNullOrEmpty(romPath) ? "" : " -- \"" + romPath + "\"");
                         _activeEmbedProc = Process.Start(new ProcessStartInfo(exe, args) { WorkingDirectory = !string.IsNullOrEmpty(exeParent) ? exeParent : pcsx2Dir, UseShellExecute = false });
+                        if (embed && _activeEmbedProc != null) StartEmbedDockLoop((uint)_activeEmbedProc.Id);
                     }
                     WriteResponse(stream, "200 OK", "application/json; charset=utf-8", Encoding.UTF8.GetBytes("{\"ok\":true,\"resolvedRom\":\"" + JsonEsc(romPath) + "\"}"));
                     return;
@@ -5115,6 +5625,24 @@ namespace MrtcadeHost
                 if (!string.IsNullOrEmpty(steamAppId) || rom.StartsWith("steam://", StringComparison.OrdinalIgnoreCase))
                 {
                     string uri = rom.StartsWith("steam://", StringComparison.OrdinalIgnoreCase) ? rom : "steam://rungameid/" + steamAppId;
+                    string steamRoot = FindSteamInstallPath();
+                    if (uri.StartsWith("steam://install/", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(steamAppId) && !string.IsNullOrEmpty(steamRoot))
+                    {
+                        try
+                        {
+                            string acf = Path.Combine(steamRoot, "steamapps", "appmanifest_" + steamAppId + ".acf");
+                            if (File.Exists(acf))
+                            {
+                                string rawAcf = File.ReadAllText(acf);
+                                if (rawAcf.IndexOf("\"StateFlags\"\t\t\"4\"", StringComparison.Ordinal) >= 0 ||
+                                    rawAcf.IndexOf("\"StateFlags\" \"4\"", StringComparison.Ordinal) >= 0)
+                                {
+                                    uri = "steam://rungameid/" + steamAppId;
+                                }
+                            }
+                        }
+                        catch { }
+                    }
                     lock (_stationLock)
                     {
                         _activeExtGameId = gameId;
@@ -5124,11 +5652,13 @@ namespace MrtcadeHost
                         _activeExtSteamAppId = steamAppId;
                         _activeExtStartUtc = DateTime.UtcNow;
                     }
-                    string steamRoot = FindSteamInstallPath();
                     string steamExe = string.IsNullOrEmpty(steamRoot) ? "" : Path.Combine(steamRoot, "steam.exe");
                     if (!string.IsNullOrEmpty(steamExe) && File.Exists(steamExe))
                     {
-                        Process.Start(new ProcessStartInfo(steamExe, uri) { UseShellExecute = false, CreateNoWindow = true });
+                        string sArgs = uri.StartsWith("steam://install/", StringComparison.OrdinalIgnoreCase)
+                            ? ("-silent " + uri)
+                            : uri;
+                        Process.Start(new ProcessStartInfo(steamExe, sArgs) { UseShellExecute = false, CreateNoWindow = true });
                     }
                     else
                     {

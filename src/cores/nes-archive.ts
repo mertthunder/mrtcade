@@ -264,11 +264,12 @@ export async function fetchCustomServerGames(
 
 export async function downloadCustomGameRom(
   downloadUrl: string,
-  onProgress?: (pct: number) => void
+  onProgress?: (pct: number) => void,
+  opts?: { signal?: AbortSignal; onChunk?: (bytes: number) => Promise<void> }
 ): Promise<Uint8Array> {
-  const res = await fetch(downloadUrl);
+  const res = await fetch(downloadUrl, { signal: opts?.signal });
   if (!res.ok) throw new Error(`ROM indirilemedi (HTTP ${res.status})`);
-  const bytes = await readStreamWithProgress(res, onProgress);
+  const bytes = await readStreamWithProgress(res, onProgress, opts?.onChunk);
   if (bytes.byteLength < 16) throw new Error('İndirilen ROM dosyası boş veya geçersiz.');
   return bytes;
 }
@@ -282,7 +283,11 @@ export function isAllowedNesArchiveUrl(url: string): boolean {
   }
 }
 
-async function readStreamWithProgress(res: Response, onProgress?: (pct: number) => void): Promise<Uint8Array> {
+async function readStreamWithProgress(
+  res: Response,
+  onProgress?: (pct: number) => void,
+  onChunk?: (bytes: number) => Promise<void>
+): Promise<Uint8Array> {
   const total = Number(res.headers.get('content-length') || 0);
   if (!res.body || typeof res.body.getReader !== 'function') {
     const buf = new Uint8Array(await res.arrayBuffer());
@@ -300,6 +305,7 @@ async function readStreamWithProgress(res: Response, onProgress?: (pct: number) 
     if (value) {
       chunks.push(value);
       received += value.byteLength;
+      if (onChunk) await onChunk(value.byteLength);
       if (total > 0) {
         onProgress?.(Math.min(99, Math.floor((received / total) * 100)));
       }

@@ -8,6 +8,8 @@
  *   DTLS-encrypted RTCDataChannel and live strictly in ephemeral client RAM.
  */
 
+import { detectPlatform, getClientId } from './presence';
+
 export interface IncomingRoomInvite {
   fromUserId: string;
   fromUsername: string;
@@ -85,6 +87,22 @@ export class P2PFriendChatManager {
   private listeners = new Set<() => void>();
   private onIncomingCb?: (peerId: string, peerName: string, text: string) => void;
   private onRoomInviteCb?: (invite: IncomingRoomInvite) => void;
+  private onDeviceSyncCb?: (fromClientId: string, signal: any) => void;
+
+  public setOnDeviceSyncSignal(cb: (fromClientId: string, signal: any) => void): void {
+    this.onDeviceSyncCb = cb;
+  }
+
+  public sendDeviceSyncSignal(targetClientId: string, signal: any): void {
+    if (!targetClientId || !signal) return;
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+      this.openWs();
+      return;
+    }
+    try {
+      this.ws.send(JSON.stringify({ type: 'DEVICE_SYNC_SIGNAL', targetClientId, signal }));
+    } catch {}
+  }
 
   public subscribe(fn: () => void): () => void {
     this.listeners.add(fn);
@@ -227,7 +245,13 @@ export class P2PFriendChatManager {
       this.ws = ws;
       ws.onopen = () => {
         try {
-          ws.send(JSON.stringify({ type: 'HELLO_CLIENT', authToken: this.authToken, nick: this.myUsername }));
+          ws.send(JSON.stringify({
+            type: 'HELLO_CLIENT',
+            authToken: this.authToken,
+            nick: this.myUsername,
+            clientId: getClientId(),
+            platform: detectPlatform(),
+          }));
         } catch {}
         if (this.pingTimer !== null) clearInterval(this.pingTimer);
         this.pingTimer = window.setInterval(() => {
@@ -258,6 +282,8 @@ export class P2PFriendChatManager {
               consoleType: String(msg.consoleType || 'nes'),
               ts: Number(msg.ts || Date.now()),
             });
+          } else if (msg.type === 'DEVICE_SYNC_SIGNAL' && msg.fromClientId && msg.signal) {
+            this.onDeviceSyncCb?.(String(msg.fromClientId), msg.signal);
           } else if (msg.type === 'P2P_CHAT_OFFLINE' && msg.toUserId) {
             const s = this.sessions.get(String(msg.toUserId));
             if (s) {

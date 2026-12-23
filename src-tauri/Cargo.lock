@@ -1835,7 +1835,7 @@ dependencies = [
 
 [[package]]
 name = "mrtcade-desktop"
-version = "3.1.0"
+version = "3.3.0"
 dependencies = [
  "serde",
  "serde_json",

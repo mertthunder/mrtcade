@@ -5,6 +5,17 @@
  */
 
 import type { StationManager, SteamDownloadStatus } from '../station';
+import { SHARED_LANG_KEY, tr, type AppLang } from '../i18n';
+
+function currentLang(): AppLang {
+  try {
+    const raw = localStorage.getItem(SHARED_LANG_KEY) || '';
+    if (['tr', 'en', 'de', 'es', 'fr', 'ru', 'zh', 'ko', 'ja'].includes(raw)) return raw as AppLang;
+  } catch {
+    // ignore
+  }
+  return 'en';
+}
 
 export type DownloadKind = 'steam' | 'rom';
 export type DownloadState =
@@ -34,6 +45,7 @@ export interface UnifiedDownloadItem {
   etaSec: number;
   appId?: string;
   romHash?: string;
+  stationGameId?: string;
   startedAt: number;
   updatedAt: number;
   completedAt?: number;
@@ -78,6 +90,98 @@ export class DownloadManager {
   private pollTimer: number | null = null;
   private fastMode = false;
   private onSteamCompleted?: (appId: string) => void;
+  private controllers = new Map<string, AbortController>();
+  private pausedIds = new Set<string>();
+  private pauseWaiters = new Map<string, Array<() => void>>();
+  private speedLimitBps = 0;
+  private bucketTokens = 0;
+  private bucketLastMs = 0;
+
+  constructor() {
+    try {
+      const saved = Number(localStorage.getItem('mrtcade.dlSpeedLimit.v1') || '0');
+      if (Number.isFinite(saved) && saved >= 0) this.speedLimitBps = saved;
+    } catch {}
+  }
+
+  public getSpeedLimitBps(): number {
+    return this.speedLimitBps;
+  }
+
+  public setSpeedLimitBps(bps: number): void {
+    this.speedLimitBps = Math.max(0, Math.round(bps || 0));
+    try { localStorage.setItem('mrtcade.dlSpeedLimit.v1', String(this.speedLimitBps)); } catch {}
+    this.emit();
+  }
+
+  public registerController(rawId: string, ac: AbortController): void {
+    const key = rawId.startsWith('rom:') || rawId.startsWith('steam:') ? rawId : `rom:${rawId}`;
+    this.controllers.set(key, ac);
+  }
+
+  public pauseDownload(id: string): void {
+    const cur = this.items.get(id);
+    if (!cur || !isActiveState(cur.state)) return;
+    this.pausedIds.add(id);
+    cur.state = 'paused';
+    cur.speedBps = 0;
+    cur.statusText = 'Paused';
+    cur.updatedAt = Date.now();
+    this.emit();
+  }
+
+  public resumeDownload(id: string): void {
+    this.pausedIds.delete(id);
+    const cur = this.items.get(id);
+    if (cur && cur.state === 'paused') {
+      cur.state = 'downloading';
+      cur.statusText = 'Resuming…';
+      cur.updatedAt = Date.now();
+    }
+    const waiters = this.pauseWaiters.get(id) || [];
+    this.pauseWaiters.delete(id);
+    for (const fn of waiters) fn();
+    this.emit();
+  }
+
+  public cancelDownload(id: string): void {
+    this.pausedIds.delete(id);
+    const waiters = this.pauseWaiters.get(id) || [];
+    this.pauseWaiters.delete(id);
+    for (const fn of waiters) fn();
+    const ac = this.controllers.get(id);
+    if (ac) {
+      try { ac.abort(); } catch {}
+      this.controllers.delete(id);
+    }
+    this.dismiss(id);
+  }
+
+  public async waitIfPausedOrThrottle(rawId: string, chunkBytes: number): Promise<void> {
+    const key = rawId.startsWith('rom:') || rawId.startsWith('steam:') ? rawId : `rom:${rawId}`;
+    while (this.pausedIds.has(key)) {
+      await new Promise<void>((resolve) => {
+        const list = this.pauseWaiters.get(key) || [];
+        list.push(resolve);
+        this.pauseWaiters.set(key, list);
+      });
+    }
+    if (this.speedLimitBps > 0 && chunkBytes > 0) {
+      const now = performance.now();
+      if (this.bucketLastMs === 0) {
+        this.bucketLastMs = now;
+        this.bucketTokens = this.speedLimitBps;
+      }
+      const elapsedSec = (now - this.bucketLastMs) / 1000;
+      this.bucketLastMs = now;
+      this.bucketTokens = Math.min(this.speedLimitBps, this.bucketTokens + elapsedSec * this.speedLimitBps);
+      this.bucketTokens -= chunkBytes;
+      if (this.bucketTokens < 0) {
+        const sleepMs = Math.min(1000, Math.ceil((-this.bucketTokens / this.speedLimitBps) * 1000));
+        if (sleepMs > 0) await new Promise((r) => setTimeout(r, sleepMs));
+      }
+    }
+  }
 
   public bindStation(station: StationManager, onSteamCompleted?: (appId: string) => void): void {
     this.station = station;
@@ -197,12 +301,34 @@ export class DownloadManager {
     if (bytesTotal > 0) {
       cur.bytesTotal = bytesTotal;
       cur.bytesDone = bytesDone || Math.round((cur.progressPct / 100) * bytesTotal);
+    } else if (bytesDone > 0) {
+      cur.bytesDone = bytesDone;
+    }
+    const sample = this.speedSamples.get(key);
+    if (sample && now > sample.ts) {
+      const dtSec = (now - sample.ts) / 1000;
+      const dBytes = Math.max(0, cur.bytesDone - sample.bytes);
+      if (dtSec >= 0.45 && dBytes > 0) {
+        const instBps = dBytes / dtSec;
+        const smoothBps = sample.smoothBps > 0 ? sample.smoothBps * 0.6 + instBps * 0.4 : instBps;
+        this.speedSamples.set(key, { bytes: cur.bytesDone, ts: now, smoothBps });
+        cur.speedBps = smoothBps;
+      } else if (sample.smoothBps > 0) {
+        cur.speedBps = sample.smoothBps;
+      }
+    } else {
+      this.speedSamples.set(key, { bytes: cur.bytesDone, ts: now, smoothBps: 0 });
+    }
+    if (cur.speedBps > 4096 && cur.bytesTotal > cur.bytesDone) {
+      cur.etaSec = (cur.bytesTotal - cur.bytesDone) / cur.speedBps;
+    } else {
+      cur.etaSec = 0;
     }
     cur.updatedAt = now;
     this.emit();
   }
 
-  public finishRomDownload(id: string, romHash?: string): void {
+  public finishRomDownload(id: string, romHash?: string, stationGameId?: string): void {
     const key = `rom:${id}`;
     const cur = this.items.get(key);
     if (!cur) return;
@@ -211,10 +337,12 @@ export class DownloadManager {
     cur.progressPct = 100;
     cur.speedBps = 0;
     cur.etaSec = 0;
-    cur.statusText = 'Cached & Ready to Play';
+    cur.statusText = stationGameId ? 'Downloaded & Ready to Play' : 'Cached & Ready to Play';
     cur.romHash = romHash;
+    cur.stationGameId = stationGameId;
     cur.completedAt = now;
     cur.updatedAt = now;
+    this.speedSamples.delete(key);
     this.emit();
   }
 
@@ -400,12 +528,14 @@ export function renderDownloadListInto(
     showHeader?: boolean;
     onPlaySteam: (appId: string, title: string) => void;
     onPlayRom: (hash: string) => void;
+    onPlayStationGame?: (gameId: string) => void;
     onOpenSteamDownloads: () => void;
   }
 ): void {
   const active = downloadManager.getActive();
   const completed = downloadManager.getCompleted();
   const summary = downloadManager.getSummary();
+  const lang = currentLang();
   host.innerHTML = '';
 
   if (opts.showHeader) {
@@ -413,7 +543,7 @@ export function renderDownloadListInto(
     head.className = 'dl-bp-head';
     const left = document.createElement('div');
     const h2 = document.createElement('h2');
-    h2.textContent = 'Downloads';
+    h2.textContent = tr(lang, 'dlHeading');
     const sub = document.createElement('span');
     sub.className = 'hint';
     sub.style.margin = '0';
@@ -426,10 +556,30 @@ export function renderDownloadListInto(
 
     const acts = document.createElement('div');
     acts.className = 'dl-modal-actions';
+    const limSel = document.createElement('select');
+    limSel.className = 'btn btn-sm';
+    limSel.title = 'Download Speed Limit';
+    const limOpts: Array<[number, string]> = [
+      [0, tr(lang, 'dlSpeedUnlimited')],
+      [1048576, 'Limit: 1 MB/s'],
+      [2097152, 'Limit: 2 MB/s'],
+      [5242880, 'Limit: 5 MB/s'],
+      [10485760, 'Limit: 10 MB/s'],
+      [26214400, 'Limit: 25 MB/s'],
+    ];
+    const curLim = downloadManager.getSpeedLimitBps();
+    for (const [val, txt] of limOpts) {
+      const o = new Option(txt, String(val), val === curLim, val === curLim);
+      limSel.add(o);
+    }
+    limSel.addEventListener('change', () => {
+      downloadManager.setSpeedLimitBps(Number(limSel.value || 0));
+    });
+    acts.appendChild(limSel);
     const steamBtn = document.createElement('button');
     steamBtn.type = 'button';
     steamBtn.className = 'btn btn-sm';
-    steamBtn.textContent = 'Open Steam Downloads';
+    steamBtn.textContent = tr(lang, 'dlOpenSteam');
     steamBtn.addEventListener('click', () => opts.onOpenSteamDownloads());
     acts.appendChild(steamBtn);
     if (completed.length > 0) {
@@ -447,8 +597,7 @@ export function renderDownloadListInto(
   if (active.length === 0 && completed.length === 0) {
     const emp = document.createElement('div');
     emp.className = 'dl-empty';
-    emp.textContent =
-      'No active downloads. Pick any Steam or retro game in Archives to install and track its live progress here.';
+    emp.textContent = tr(lang, 'dlEmpty');
     host.appendChild(emp);
     return;
   }
@@ -524,6 +673,13 @@ export function renderDownloadListInto(
         playBtn.textContent = 'Play';
         playBtn.addEventListener('click', () => opts.onPlaySteam(item.appId!, item.title));
         acts.appendChild(playBtn);
+      } else if (item.kind === 'rom' && item.stationGameId && opts.onPlayStationGame) {
+        const playBtn = document.createElement('button');
+        playBtn.type = 'button';
+        playBtn.className = 'btn btn-sm btn-accent';
+        playBtn.textContent = 'Play';
+        playBtn.addEventListener('click', () => opts.onPlayStationGame!(item.stationGameId!));
+        acts.appendChild(playBtn);
       } else if (item.kind === 'rom' && item.romHash) {
         const playBtn = document.createElement('button');
         playBtn.type = 'button';
@@ -532,6 +688,24 @@ export function renderDownloadListInto(
         playBtn.addEventListener('click', () => opts.onPlayRom(item.romHash!));
         acts.appendChild(playBtn);
       }
+    } else if (item.kind === 'rom') {
+      const pBtn = document.createElement('button');
+      pBtn.type = 'button';
+      pBtn.className = 'btn btn-sm';
+      pBtn.textContent = item.state === 'paused' ? tr(lang, 'dlResume') : tr(lang, 'dlPause');
+      pBtn.addEventListener('click', () => {
+        if (item.state === 'paused') downloadManager.resumeDownload(item.id);
+        else downloadManager.pauseDownload(item.id);
+      });
+      acts.appendChild(pBtn);
+
+      const cBtn = document.createElement('button');
+      cBtn.type = 'button';
+      cBtn.className = 'btn btn-sm btn-ghost';
+      cBtn.style.color = 'var(--bad)';
+      cBtn.textContent = tr(lang, 'dlCancel');
+      cBtn.addEventListener('click', () => downloadManager.cancelDownload(item.id));
+      acts.appendChild(cBtn);
     } else if (item.kind === 'steam') {
       const stBtn = document.createElement('button');
       stBtn.type = 'button';

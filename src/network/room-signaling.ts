@@ -28,6 +28,8 @@ export interface RoomListingMeta {
   password?: string;
   connectionMode?: 'direct-p2p' | 'relay';
   authToken?: string;
+  maxPlayers?: number;
+  allowSpectators?: boolean;
 }
 
 export interface LobbyRoomItem {
@@ -39,7 +41,9 @@ export interface LobbyRoomItem {
   consoleType: string;
   state: 'waiting' | 'playing';
   players: number;
+  maxPlayers?: number;
   spectators?: number;
+  allowSpectators?: boolean;
   hasPassword?: boolean;
   isDemo?: boolean;
 }
@@ -232,6 +236,8 @@ export class NanoidRoomSignaler {
                   password: this.activeHostPassword,
                   connectionMode: meta?.connectionMode || 'direct-p2p',
                   authToken: meta?.authToken || undefined,
+                  maxPlayers: meta?.maxPlayers || 2,
+                  allowSpectators: meta?.allowSpectators !== false,
                 })
               );
               if (this.serverPingTimer !== null) clearInterval(this.serverPingTimer);
@@ -564,6 +570,16 @@ export class NanoidRoomSignaler {
     if (!this.serverWs || this.serverWs.readyState !== WebSocket.OPEN) return false;
     try {
       this.serverWs.send(JSON.stringify({ type: 'ROOM_SET_PUBLIC', roomCode, isPublic }));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  public setRoomAllowSpectators(roomCode: string, allowSpectators: boolean): boolean {
+    if (!this.serverWs || this.serverWs.readyState !== WebSocket.OPEN) return false;
+    try {
+      this.serverWs.send(JSON.stringify({ type: 'ROOM_SET_SPECTATE', roomCode, allowSpectators }));
       return true;
     } catch {
       return false;

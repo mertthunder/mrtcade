@@ -15,6 +15,12 @@ export interface TournamentMatch {
   roomCode: string;
   winnerTeamId: string | null;
   status: 'pending' | 'ready' | 'live' | 'done' | 'bye';
+  scoreA?: number;
+  scoreB?: number;
+  startedAt?: number;
+  endsAt?: number;
+  finishedA?: boolean;
+  finishedB?: boolean;
 }
 
 export interface TournamentItem {
@@ -25,6 +31,8 @@ export interface TournamentItem {
   format: 'single-elim' | 'round-robin';
   maxTeams: number;
   playersPerTeam: 1 | 2;
+  matchMode?: 'normal-1v1' | 'score-race-1v1' | 'coop-2v2';
+  raceDurationSec?: number;
   status: 'open' | 'active' | 'finished';
   hostNick: string;
   hostUserId: string;
@@ -68,6 +76,8 @@ export class TournamentClient {
     format?: 'single-elim' | 'round-robin';
     maxTeams?: number;
     playersPerTeam?: 1 | 2;
+    matchMode?: 'normal-1v1' | 'score-race-1v1' | 'coop-2v2';
+    raceDurationSec?: number;
   }): Promise<TournamentItem> {
     const r = await fetch(`${this.baseUrl}/api/tournaments`, {
       method: 'POST',
@@ -144,6 +154,25 @@ export class TournamentClient {
     );
     const d = await r.json();
     if (!r.ok || !d.ok) throw new Error(d?.error || 'Could not reset match room');
+    return d.tournament;
+  }
+
+  public async reportMatchScore(
+    id: string,
+    matchId: string,
+    score: number,
+    finished = false
+  ): Promise<TournamentItem> {
+    const r = await fetch(
+      `${this.baseUrl}/api/tournaments/${encodeURIComponent(id)}/match/${encodeURIComponent(matchId)}/score`,
+      {
+        method: 'POST',
+        headers: this.headers(),
+        body: JSON.stringify({ score, finished }),
+      }
+    );
+    const d = await r.json();
+    if (!r.ok || !d.ok) throw new Error(d?.error || 'Could not report match score');
     return d.tournament;
   }
 

@@ -48,7 +48,7 @@
             <path d="M8 17.5h1.5M11.25 17.5h1.5M14.5 17.5H16" />
           </svg>
           <span>mrt<b>cade</b></span>
-          <span class="ver-chip">v3.1</span>
+          <span class="ver-chip">v3.3</span>
           <span id="runtime-badge" class="runtime-badge">WEB</span>
         </div>
 
@@ -65,13 +65,12 @@
           <span id="runtime-switch-text" data-i18n="btnOpenAppWin">Desktop Mode</span>
         </button>
 
-        <div class="indicator">
+        <div id="pad-indicator" class="indicator icon-only" title="Keyboard + Mouse" aria-label="Input Device">
           <i id="pad-led" class="led"></i>
-          <span id="pad-text" data-i18n="padDefault">klavye + fare</span>
-        </div>
-        <div class="indicator">
-          <i id="conn-led" class="led"></i>
-          <span id="conn-text" data-i18n="connOffline">çevrimdışı</span>
+          <span id="pad-icon" class="pad-ico" aria-hidden="true">
+            <svg class="i" viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M8 14h8"/></svg>
+          </span>
+          <span id="pad-text" class="sr-only" data-i18n="padDefault">klavye + fare</span>
         </div>
 
         <button id="btn-update-pill" class="update-pill hidden" type="button" data-i18n="updTopPill">
@@ -119,6 +118,66 @@
         </button>
       </header>
 
+      <!-- Desktop Normal Mode v3.3 Unified Left Sidebar (hidden in Big Picture & mobile) -->
+      <nav id="nm-rail" class="nm-rail" aria-label="Workspace Navigation">
+        <div class="nm-brand">
+          <svg class="logo-mark" viewBox="0 0 24 24" aria-hidden="true">
+            <rect x="4" y="2.5" width="16" height="19" rx="2" />
+            <rect x="7.5" y="6" width="9" height="6" class="fill" />
+            <path d="M8 17.5h1.5M11.25 17.5h1.5M14.5 17.5H16" />
+          </svg>
+          <span class="nm-brand-word">mrt<b>cade</b></span>
+          <span class="nm-brand-ver">3.3</span>
+        </div>
+
+        <div class="nm-nav-group">
+          <div class="nm-nav-lbl" data-i18n="nmWorkspaceLbl">WORKSPACE</div>
+          <button id="nm-nav-hub" class="nm-rail-btn active" type="button" data-i18n-title="nmLibrary" title="Library">
+            <svg class="i" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.6"/><rect x="14" y="3" width="7" height="7" rx="1.6"/><rect x="3" y="14" width="7" height="7" rx="1.6"/><rect x="14" y="14" width="7" height="7" rx="1.6"/></svg>
+            <span data-i18n="nmLibrary">Library</span>
+          </button>
+          <button id="nm-nav-play" class="nm-rail-btn" type="button" data-i18n-title="nmPlayStage" title="Play Stage">
+            <svg class="i" viewBox="0 0 24 24"><rect x="2.5" y="4.5" width="19" height="13" rx="2"/><path d="M9.5 8.5l5.5 2.5-5.5 2.5z" fill="currentColor" stroke="none"/><path d="M8 20.5h8"/></svg>
+            <span data-i18n="nmPlayStage">Play Stage</span>
+          </button>
+          <button id="nm-nav-tournaments" class="nm-rail-btn" type="button" data-i18n-title="nmTournaments" title="Tournaments">
+            <svg class="i" viewBox="0 0 24 24"><path d="M8 21h8M12 17v4M6 4h12v5a6 6 0 0 1-12 0V4z"/><path d="M6 6H3v2a3 3 0 0 0 3 3M18 6h3v2a3 3 0 0 1-3 3"/></svg>
+            <span data-i18n="nmTournaments">Tournaments</span>
+          </button>
+          <button id="nm-nav-archives" class="nm-rail-btn" type="button" data-i18n-title="nmArchives" title="Archives">
+            <svg class="i" viewBox="0 0 24 24"><path d="M12 3L2 8l10 5 10-5-10-5z"/><path d="M2 13l10 5 10-5M2 18l10 5 10-5"/></svg>
+            <span data-i18n="nmArchives">Archives</span>
+          </button>
+          <button id="nm-nav-remote" class="nm-rail-btn" type="button" data-i18n-title="nmRemotePlay" title="Remote Play">
+            <svg class="i" viewBox="0 0 24 24"><rect x="2" y="4" width="14" height="10" rx="1.8"/><path d="M6 17h6M9 14v3"/><rect x="15" y="10" width="7" height="10" rx="1.5" fill="var(--bg)"/><path d="M18.5 17.5h.01"/></svg>
+            <span data-i18n="nmRemotePlay">Remote Play</span>
+          </button>
+          <button id="nm-nav-devices" class="nm-rail-btn" type="button" data-i18n-title="nmMyDevices" title="My Devices">
+            <svg class="i" viewBox="0 0 24 24"><rect x="2" y="4" width="13" height="9" rx="1.5"/><path d="M5 16h7"/><rect x="16" y="7" width="6" height="13" rx="1.5"/><path d="M19 17.5h.01"/></svg>
+            <span data-i18n="nmMyDevices">My Devices</span>
+          </button>
+          <button id="nm-nav-downloads" class="nm-rail-btn" type="button" data-i18n-title="nmDownloads" title="Downloads">
+            <svg class="i" viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M4 19h16"/></svg>
+            <span data-i18n="nmDownloads">Downloads</span>
+            <span id="nm-dl-badge" class="nm-kbd hidden">0</span>
+          </button>
+        </div>
+
+        <div class="nm-rail-spacer"></div>
+
+        <div class="nm-rail-foot">
+          <button id="nm-nav-bp" class="nm-rail-btn accent" type="button" data-i18n-title="nmBigPicture" title="Big Picture">
+            <svg class="i" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></svg>
+            <span data-i18n="nmBigPicture">Big Picture</span>
+            <kbd class="nm-kbd">F10</kbd>
+          </button>
+          <button id="nm-nav-settings" class="nm-rail-btn" type="button" data-i18n-title="nmSettings" title="Settings">
+            <svg class="i" viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>
+            <span data-i18n="nmSettings">Settings</span>
+          </button>
+        </div>
+      </nav>
+
       <!-- Konsept B: Console Shelf & Game Hub -->
       <section id="view-hub" class="hub-view">
         <div class="hub-main">
@@ -130,6 +189,8 @@
               <button type="button" class="hub-pill" data-hub-con="gba">GBA</button>
               <button type="button" class="hub-pill" data-hub-con="sega">SEGA</button>
               <button type="button" class="hub-pill" data-hub-con="ps1">PS1</button>
+              <button type="button" class="hub-pill" data-hub-con="ps2">PS2</button>
+              <button type="button" class="hub-pill" data-hub-con="xbox">Xbox</button>
               <button type="button" class="hub-pill" data-hub-con="flash">Flash</button>
               <button type="button" class="hub-pill" data-hub-con="station">Station</button>
             </div>
@@ -147,7 +208,7 @@
                 <span id="hub-hero-console" class="hub-badge">NES · SNES · GBA · SEGA · PS1 · FLASH</span>
                 <span id="hub-hero-time" class="hub-hero-time" data-i18n="hubHeroReady">Hazır</span>
               </div>
-              <h1 id="hub-hero-title" class="hub-hero-title">mrtcade v3.1</h1>
+              <h1 id="hub-hero-title" class="hub-hero-title">mrtcade v3.3</h1>
               <p id="hub-hero-sub" class="hub-hero-sub" data-i18n="hubHeroDefaultSub">Kütüphanenden bir oyun seç, pencereye ROM sürükle-bırak veya aşağıdaki açık arşivlerden tek tıkla başlat.</p>
               <div class="hub-hero-actions">
                 <button id="btn-hero-play" class="btn" type="button" data-i18n="heroPlaySolo">▶ Tek Kişilik Oyna</button>
@@ -159,6 +220,39 @@
               <div class="hub-hero-disc"><span>MRTCADE</span></div>
             </div>
           </div>
+
+          <!-- Expandable Game Preview Drawer (hover or Info button on any library card) -->
+          <section id="hub-preview-drawer" class="hub-preview-drawer collapsed" aria-hidden="true">
+            <div class="hpd-media">
+              <img id="hpd-poster" class="hpd-poster" alt="" />
+              <video id="hpd-video" class="hpd-video hidden" playsinline loop></video>
+              <div id="hpd-yt-mount" class="hpd-yt-mount"></div>
+              <div id="hpd-ost-mount" class="hpd-ost-hidden"></div>
+              <div class="hpd-media-btns">
+                <button id="btn-hpd-mute" type="button" class="btn btn-sm btn-ghost hpd-ctrl-btn" title="Mute / Unmute Preview">Sound</button>
+                <button id="btn-hpd-close" type="button" class="btn btn-sm btn-ghost hpd-ctrl-btn" title="Close Preview">Close</button>
+              </div>
+            </div>
+            <div class="hpd-info">
+              <div class="hpd-top-row">
+                <span id="hpd-badge" class="hub-badge">NES</span>
+                <span id="hpd-media-state" class="hint" style="margin:0;"></span>
+              </div>
+              <h3 id="hpd-title" class="hpd-title">—</h3>
+              <p id="hpd-desc" class="hpd-desc"></p>
+              <div class="hpd-specs">
+                <div class="hpd-spec"><small>System</small><strong id="hpd-spec-sys">—</strong></div>
+                <div class="hpd-spec"><small>Size</small><strong id="hpd-spec-size">—</strong></div>
+                <div class="hpd-spec"><small>Playtime</small><strong id="hpd-spec-time">—</strong></div>
+                <div class="hpd-spec"><small>Best Score</small><strong id="hpd-spec-score">—</strong></div>
+              </div>
+              <div class="hpd-actions">
+                <button id="btn-hpd-play" type="button" class="btn btn-accent btn-sm">Play</button>
+                <button id="btn-hpd-download" type="button" class="btn btn-sm hidden">Download</button>
+                <button id="btn-hpd-host" type="button" class="btn btn-sm hidden">Host Netplay</button>
+              </div>
+            </div>
+          </section>
 
           <!-- Open & Custom Archives Quick Access Strip -->
           <div class="hub-sec-head">
@@ -224,9 +318,53 @@
           <div id="hub-lobby-list" class="hub-lobby-list"></div>
           <div class="hub-lobby-foot" style="display:flex;flex-direction:column;gap:6px;">
             <button id="btn-hub-go-join" class="btn btn-sm" style="width:100%;" type="button" data-i18n="hubJoinByCode">Davet Koduyla Katıl →</button>
+            <button id="btn-hub-devices" class="btn btn-sm" style="width:100%;" type="button">My Devices (Games &amp; Saves)</button>
             <button id="btn-hub-tournaments" class="btn btn-sm btn-accent" style="width:100%;" type="button">Tournaments (Up to 32 Players)</button>
           </div>
         </aside>
+      </section>
+
+      <!-- Full-Page Workspace: My Devices (Cross-Device Games & Save States · PC & Android) -->
+      <section id="view-devices" class="workspace-page hidden" aria-label="My Devices">
+        <div class="ws-page-head">
+          <div>
+            <h1 data-i18n="devTitle">My Devices</h1>
+            <span class="hint" data-i18n="devSubtitle">Browse cached games and pull or push save states directly peer-to-peer between your signed-in PCs and Android devices.</span>
+          </div>
+          <button id="btn-dev-refresh" class="btn btn-sm" type="button" data-i18n="devRefresh">Refresh Devices</button>
+        </div>
+        <div id="dev-pills" class="ws-device-pills">
+          <div class="hint" data-i18n="devEmptyHint">Sign in on 2+ devices (PC / Android) with the same mrtcade account to browse each other's games and save states.</div>
+        </div>
+        <div id="dev-status" class="hint" style="min-height:16px;"></div>
+        <div class="ws-device-sendbar">
+          <strong style="font-size:12.5px;" data-i18n="devSendLbl">Send from This Device:</strong>
+          <select id="dev-send-game"><option value="" data-i18n="devSendLoading">Loading local games…</option></select>
+          <select id="dev-send-slot" style="flex:0 0 150px;min-width:130px;">
+            <option value="rom" data-i18n="devSendRom">Game ROM</option>
+            <option value="1" data-i18n="devSlot1">Save Slot 1</option>
+            <option value="2" data-i18n="devSlot2">Save Slot 2</option>
+            <option value="3" data-i18n="devSlot3">Save Slot 3</option>
+            <option value="4" data-i18n="devSlot4">Save Slot 4</option>
+            <option value="5" data-i18n="devSlot5">Save Slot 5</option>
+          </select>
+          <button id="btn-dev-send" class="btn btn-sm btn-accent" type="button" data-i18n="devSendBtn">Send to Selected Device</button>
+        </div>
+        <div id="dev-remote-grid" class="hub-grid"></div>
+      </section>
+
+      <!-- Full-Page Workspace: Archives (mounts #flash-library .flib full-width) -->
+      <section id="view-archives" class="workspace-page hidden" aria-label="Archives"></section>
+
+      <!-- Full-Page Workspace: Tournaments & Champions (mounts #tournaments-modal card full-width) -->
+      <section id="view-tournaments" class="workspace-page hidden" aria-label="Tournaments"></section>
+
+      <!-- Full-Page Workspace: Remote Play (mounts #remote-play-card full-width) -->
+      <section id="view-remote" class="workspace-page hidden" aria-label="Remote Play"></section>
+
+      <!-- Full-Page Workspace: Downloads (mounts unified downloads view full-width) -->
+      <section id="view-downloads" class="workspace-page hidden" aria-label="Downloads">
+        <div id="dl-full-card" class="dl-full-card"></div>
       </section>
 
       <!-- Konsept A: Cinema Arcade Deck (Play View) -->
@@ -252,8 +390,18 @@
         </div>
 
         <div id="tv-frame" class="tv" data-bezel="none">
+          <div id="score-race-bar" class="score-race-bar hidden">
+            <span id="srace-p1" class="srace-side">YOU: 0 pts</span>
+            <strong id="srace-timer" class="srace-timer mono">05:00</strong>
+            <span id="srace-p2" class="srace-side">OPP: 0 pts</span>
+            <button id="btn-srace-finish" type="button" class="btn btn-sm btn-accent">Finish Run</button>
+          </div>
           <div id="screen" class="screen">
             <canvas id="emu-canvas" width="256" height="240"></canvas>
+            <div id="ps2-pad-banner" class="ps2-pad-banner hidden" role="status" aria-live="polite">
+              <svg class="i" viewBox="0 0 24 24"><path d="M6 11h4M8 9v4M15 12h.01M18 10h.01"/><path d="M17.32 5H6.68a4 4 0 0 0-3.978 3.59c-.006.052-.01.101-.017.152C2.604 9.416 2 14.456 2 16a3 3 0 0 0 3 3c1 0 1.5-.5 2-1l1.414-1.414A2 2 0 0 1 9.828 16h4.344a2 2 0 0 1 1.414.586L17 18c.5.5 1 1 2 1a3 3 0 0 0 3-3c0-1.545-.604-6.584-.685-7.258-.007-.05-.011-.1-.017-.151A4 4 0 0 0 17.32 5z"/></svg>
+              <span><strong data-i18n="ps2PadTitle">Controller Required for PS2</strong> — <span data-i18n="ps2PadSub">Game paused. Connect an Xbox, PlayStation, or USB/Bluetooth gamepad to resume.</span></span>
+            </div>
             <video id="remote-video" class="remote-video hidden" autoplay playsinline></video>
             <div class="scanlines"></div>
             <!-- Bağlantı / ROM Transfer Durum Katmanı (Mobilde siyah ekran yerine canlı bilgi gösterir) -->
@@ -292,6 +440,11 @@
           <div class="tv-foot cinema-dock">
             <span class="plate">mrtcade · <span id="console-plate">NES</span></span>
             <span class="now-playing"><strong id="rom-name-label">—</strong></span>
+            <div id="stage-conn-pill" class="indicator stage-conn-pill">
+              <i id="conn-led" class="led"></i>
+              <span id="conn-text" data-i18n="connOffline">çevrimdışı</span>
+            </div>
+            <span id="stage-score-pill" class="stage-score-pill hidden">SCORE <strong id="stage-score-val" class="mono">0</strong></span>
             <div class="tv-actions">
               <button id="btn-stop-spectate" class="btn mouse-auth-btn hidden" type="button" data-i18n="btnStopSpectate">
                 İzlemeyi Durdur
@@ -406,13 +559,18 @@
         </div>
       </main>
 
-      <aside class="side">
+      <aside class="side" data-active-tab="lobby">
         <div class="bp-drawer-bar">
           <span id="bp-drawer-title">Oda / Netplay</span>
           <button id="bp-drawer-close" class="bp-ov-x" type="button" title="Close (Esc)"><svg class="i" viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></svg></button>
         </div>
+        <div id="side-tabs" class="side-tabs" role="tablist" aria-label="Play Stage Controls">
+          <button type="button" class="side-tab active" data-side-tab="lobby" role="tab" aria-selected="true">Lobby</button>
+          <button type="button" class="side-tab" data-side-tab="game" role="tab" aria-selected="false">Game</button>
+          <button type="button" class="side-tab" data-side-tab="controls" role="tab" aria-selected="false">Controls</button>
+        </div>
         <!-- 01 Oyun -->
-        <section class="sec">
+        <section class="sec" data-side-pane="game">
           <div class="sec-head">
             <span class="sec-no">01</span>
             <h2 data-i18n="secGame">Oyun</h2>
@@ -491,7 +649,7 @@
         </section>
 
         <!-- 02 Bağlantı (nanoid + Canlı Lobi) -->
-        <section class="sec">
+        <section class="sec" data-side-pane="lobby">
           <div class="sec-head">
             <span class="sec-no">02</span>
             <h2 data-i18n="secPlay">Arkadaşınla oyna</h2>
@@ -519,10 +677,22 @@
             <div class="nanoid-box">
               <input id="txt-host-password" class="text-input pw-input" type="password" maxlength="32" autocomplete="off" data-i18n-ph="roomPwOptPh" placeholder="Oda şifresi (isteğe bağlı)" />
             </div>
+            <div class="nanoid-box host-slots-row">
+              <label for="sel-host-max-players" class="host-slots-lbl">Max Players</label>
+              <select id="sel-host-max-players" class="text-input host-slots-sel">
+                <option value="2" selected>2 Players</option>
+                <option value="3">3 Players</option>
+                <option value="4">4 Players</option>
+                <option value="8">8 Players</option>
+                <option value="16">16 Players</option>
+                <option value="32">32 Players</option>
+              </select>
+            </div>
             <div class="row" style="gap:6px;flex-wrap:wrap;">
               <button id="btn-create-offer" class="btn btn-accent" type="button" data-i18n="createOfferBtn">Davet kodu oluştur</button>
               <button id="btn-toggle-room-public" class="btn btn-sm btn-ghost" type="button" title="Show or hide this lobby in Live Rooms">Public Lobby: ON</button>
-              <button id="btn-share-pc-screen" class="btn btn-sm btn-ghost hidden" type="button" title="Share PS2/Xbox screen to Spectators & Tablet">Share Screen</button>
+              <button id="btn-toggle-room-spectate" class="btn btn-sm btn-ghost" type="button" title="Allow or block spectators from watching this room">Spectators: ON</button>
+              <button id="btn-dock-pc-embed" class="btn btn-sm btn-ghost hidden" type="button" title="Pop PCSX2/Xemu out into its own window or dock back into Play Stage">Pop Out</button>
               <button id="btn-stop-pc-embed" class="btn btn-sm btn-ghost hidden" type="button" style="color:var(--bad);" title="Close embedded PCSX2/Xemu">Stop Core</button>
             </div>
           </div>
@@ -554,7 +724,7 @@
         </section>
 
         <!-- 03 Kontroller -->
-        <section class="sec">
+        <section class="sec" data-side-pane="controls">
           <div class="sec-head">
             <span class="sec-no">03</span>
             <h2 data-i18n="secControls">Kontroller</h2>
@@ -724,9 +894,14 @@
               <span id="theme-status" class="hint" data-i18n="hintThemeSafe">Temalar yalnızca CSS değişkenleri içerir; JS veya uzak URL engellenir.</span>
             </div>
             <div class="field">
-              <label for="s-speedrun-timer">Speedrun Timer &amp; Auto-Splits (F8)</label>
+              <label for="s-speedrun-timer">Speedrun Timer &amp; Auto-Splits</label>
               <input id="s-speedrun-timer" class="switch" type="checkbox" data-setting="speedrunTimer" />
-              <span class="hint">Show live IGT/RTA timer and automatic stage splits (Contra, Super Mario Bros., etc.) during gameplay.</span>
+              <span class="hint">Show live IGT/RTA timer and automatic stage splits during gameplay. Rebind keys in Keyboard &amp; Mouse.</span>
+            </div>
+            <div class="field">
+              <label for="s-normal-hover-preview">Hover Game Preview Drawer</label>
+              <input id="s-normal-hover-preview" class="switch" type="checkbox" data-setting="normalHoverPreview" />
+              <span class="hint">Slide out a trailer &amp; specs preview card beside hovered games in Normal Mode.</span>
             </div>
             <div class="field">
               <label for="s-scanlines" data-i18n="lblScanlines">Tarama çizgileri</label>
@@ -822,6 +997,16 @@
                 </select>
                 <button id="btn-preview-intro" class="btn btn-sm" type="button" data-i18n="btnPreviewIntro">Önizle</button>
               </div>
+            </div>
+            <div class="field">
+              <label for="s-bp-layout" data-i18n="lblBpLayout">Big Picture Layout</label>
+              <select id="s-bp-layout" data-setting="bpLayout">
+                <option value="ps5" data-i18n="optBpHorizon">Horizon (Default)</option>
+                <option value="ps3-xmb" data-i18n="optBpWave">Wave (Vertical Ribbon)</option>
+                <option value="ps4-orbis" data-i18n="optBpRibbon">Ribbon (Tile Strip)</option>
+                <option value="xbox-dash" data-i18n="optBpBlade">Blade (Dock &amp; Guide)</option>
+              </select>
+              <span class="hint" data-i18n="hintBpLayout">Changes the structural layout and navigation style of Big Picture Mode while keeping your color theme.</span>
             </div>
             <div class="field stack">
               <span class="lbl" data-i18n="lblCustomIntro">Topluluk Açılış Efektleri (Açık Kaynak)</span>
@@ -1191,7 +1376,8 @@
               <select id="stor-filter">
                 <option value="all" data-i18n="storAllConsoles">Tüm konsollar</option>
                 <option value="nes">NES</option><option value="snes">SNES</option><option value="gba">GBA</option>
-                <option value="sega">SEGA</option><option value="ps1">PS1</option><option value="flash">Flash</option>
+                <option value="sega">SEGA</option><option value="ps1">PS1</option><option value="ps2">PS2</option>
+                <option value="xbox">Xbox</option><option value="flash">Flash</option>
               </select>
               <select id="stor-sort">
                 <option value="size" data-i18n="storSortSize">En büyük</option>
@@ -1496,7 +1682,7 @@
 
     <!-- Oyun Arşivi (Flash Internet Archive & NES Homebrew Hub) -->
     <dialog id="flash-library" class="flash-lib">
-      <div class="flib">
+      <div id="archives-card" class="flib">
         <div class="flib-head">
           <div class="flib-title">
             <svg id="flib-icon" class="i flib-bolt" viewBox="0 0 24 24"><path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z" /></svg>
@@ -1612,6 +1798,7 @@
         <div id="bp-yt-mount" class="bp-yt-mount"></div>
       </div>
       <div id="bp-yt-theme-mount" class="bp-yt-theme-mount" aria-hidden="true"></div>
+      <div class="bp-xmb-waves" aria-hidden="true"><span></span><span></span><span></span></div>
       <div class="bp-vignette"></div>
 
       <!-- Sinematik Geniş Ekran Açılış Animasyonları (Canvas + CSS + Community JSON) -->
@@ -1662,29 +1849,31 @@
           </nav>
 
           <div class="bp-status">
-            <button id="bp-online-pill" class="bp-chip bp-online-pill" type="button" title="Canlı Odalar">
+            <button id="bp-online-pill" class="bp-chip bp-online-pill" type="button" title="Live Rooms">
               <span class="bp-online-dot"></span>
-              <span id="bp-online-txt">0 çevrimiçi</span>
+              <span id="bp-online-txt">0</span>
             </button>
-            <button id="bp-remote-play-btn" class="bp-chip bp-rp-chip" type="button" title="Remote Play (PC to Tablet)">
+            <button id="bp-remote-play-btn" class="bp-chip bp-icon-chip bp-rp-chip" type="button" title="Remote Play (PC to Mobile/Tablet)" aria-label="Remote Play">
               <svg class="i" viewBox="0 0 24 24"><rect x="2" y="4" width="14" height="10" rx="1.8"/><path d="M6 17h6M9 14v3"/><rect x="15" y="10" width="7" height="10" rx="1.5"/><path d="M18.5 17.5h.01"/></svg>
-              <span>Remote Play</span>
             </button>
-            <button id="bp-friends-btn" class="bp-chip bp-friends-chip" type="button" data-i18n-title="tabFriends" title="Friends">
+            <button id="bp-friends-btn" class="bp-chip bp-icon-chip bp-friends-chip" type="button" data-i18n-title="tabFriends" title="Friends" aria-label="Friends">
               <svg class="i" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
-              <span data-i18n="tabFriends">Friends</span>
               <em id="bp-friends-badge" class="fr-top-count hidden">0</em>
             </button>
-            <button id="bp-vid-mute" class="bp-chip bp-vid-mute hidden" type="button" title="Background video sound"><svg class="i" viewBox="0 0 24 24"><path d="M11 5L6 9H3v6h3l5 4V5z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M18.5 5.5a9 9 0 0 1 0 13"/></svg></button>
+            <button id="bp-vid-mute" class="bp-chip bp-icon-chip bp-vid-mute hidden" type="button" title="Background video sound"><svg class="i" viewBox="0 0 24 24"><path d="M11 5L6 9H3v6h3l5 4V5z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M18.5 5.5a9 9 0 0 1 0 13"/></svg></button>
             <span id="bp-pad-bat" class="bp-chip bp-bat-pill hidden" title="Gamepad battery"></span>
             <span id="bp-sys-bat" class="bp-chip bp-bat-pill hidden" title="Device battery"></span>
-            <span id="bp-pad-label" class="bp-chip">Klavye + Fare</span>
+            <span id="bp-pad-label" class="bp-chip bp-icon-chip" title="Keyboard + Mouse" aria-label="Input Device">
+              <svg class="i" viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M8 14h8"/></svg>
+            </span>
             <span id="bp-clock" class="bp-clock">16:45</span>
             <button id="bp-prof-btn" class="bp-prof" type="button" data-i18n-title="profViewOwn" title="View Profile">
               <span id="bp-avatar" class="avatar-badge"></span>
               <span id="bp-nick">Oyuncu</span>
             </button>
-            <button id="bp-btn-exit" class="bp-exit-btn" type="button" title="Exit to Desktop (Esc)"><svg class="i" viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></svg><span id="bp-exit-txt">Masaüstü</span></button>
+            <button id="bp-power-btn" class="bp-exit-btn bp-power-btn" type="button" title="Quick Actions / Power Menu (Esc)" aria-label="Power Menu">
+              <svg class="i" viewBox="0 0 24 24"><path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.77.04"/></svg>
+            </button>
           </div>
         </header>
 
@@ -1701,6 +1890,7 @@
               <button id="bp-hero-host" class="bp-cta" type="button">Online Oda Kur</button>
               <button id="bp-hero-fav" class="bp-cta bp-cta-ico hidden" type="button" title="Favorite"><svg class="i" viewBox="0 0 24 24"><path d="M12 3.2l2.6 5.3 5.8.8-4.2 4.1 1 5.8L12 16.4 6.8 19.2l1-5.8-4.2-4.1 5.8-.8L12 3.2z"/></svg></button>
             </div>
+            <div id="bp-activity-cards" class="bp-activity-cards hidden" aria-label="Game Activity"></div>
           </div>
         </section>
 
@@ -1744,6 +1934,39 @@
       <span class="bp-trigger-lbl">TV Menü</span>
       <kbd>Shift+Tab</kbd>
     </button>
+
+    <div id="bp-power-menu" class="bp-power-menu hidden" role="dialog" aria-modal="true" aria-label="Quick Actions">
+      <div id="bp-pm-backdrop" class="bp-pm-backdrop"></div>
+      <div class="bp-pm-card">
+        <div class="bp-pm-head">
+          <div class="bp-pm-kicker" data-i18n="bpPmKicker">MRTCADE TV · QUICK ACTIONS</div>
+          <h2 class="bp-pm-title" data-i18n="bpPmTitle">Power &amp; Session</h2>
+        </div>
+        <div class="bp-pm-list">
+          <button type="button" class="bp-pm-item focused" data-bp-power="normal">
+            <svg class="i" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>
+            <span class="bp-pm-copy"><strong data-i18n="bpPmNormal">Switch to Normal Mode</strong><small data-i18n="bpPmNormalSub">Return to the desktop library &amp; tools UI</small></span>
+          </button>
+          <button type="button" class="bp-pm-item" data-bp-power="minimize">
+            <svg class="i" viewBox="0 0 24 24"><path d="M5 12h14"/></svg>
+            <span class="bp-pm-copy"><strong data-i18n="bpPmMinimize">Minimize to Tray</strong><small data-i18n="bpPmMinimizeSub">Hide to the Windows system tray (click tray icon to restore)</small></span>
+          </button>
+          <button type="button" class="bp-pm-item" data-bp-power="account">
+            <svg class="i" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="8.5" cy="7" r="4"/><path d="M17 11l2 2 4-4"/></svg>
+            <span class="bp-pm-copy"><strong data-i18n="bpPmAccount">Switch Account / Sign Out</strong><small data-i18n="bpPmAccountSub">Change your active mrtcade profile or sign out</small></span>
+          </button>
+          <button type="button" class="bp-pm-item danger" data-bp-power="exit">
+            <svg class="i" viewBox="0 0 24 24"><path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.77.04"/></svg>
+            <span class="bp-pm-copy"><strong data-i18n="bpPmExit">Exit mrtcade</strong><small data-i18n="bpPmExitSub">Close the application cleanly</small></span>
+          </button>
+        </div>
+        <div class="bp-pm-foot">
+          <span><kbd>↑ ↓</kbd> <span data-i18n="bpPmNav">Navigate</span></span>
+          <span><kbd>Enter</kbd> / <kbd>A</kbd> <span data-i18n="bpPmSelect">Select</span></span>
+          <span><kbd>Esc</kbd> / <kbd>B</kbd> <span data-i18n="bpPmClose">Close</span></span>
+        </div>
+      </div>
+    </div>
 
     <div id="bp-ingame-overlay" class="bp-ingame-overlay hidden" role="dialog" aria-label="Oyun İçi Hızlı Menü">
       <div id="bp-ov-backdrop" class="bp-ov-backdrop"></div>
@@ -2288,6 +2511,7 @@
 
     <!-- Remote Play Modal (Persistent PC <-> Tablet Pairing + Remote PC Game Launcher) -->
     <dialog id="remote-play-modal" class="rp-modal">
+      <div id="remote-play-card" class="rp-card">
       <div class="rp-modal-head">
         <div class="rp-modal-title">
           <svg class="i" viewBox="0 0 24 24"><rect x="2" y="4" width="14" height="10" rx="1.8"/><path d="M6 17h6M9 14v3"/><rect x="15" y="10" width="7" height="10" rx="1.5"/><path d="M18.5 17.5h.01"/></svg>
@@ -2302,6 +2526,7 @@
       <div class="rp-tabs">
         <button id="rp-tab-client" class="rp-tab on" type="button">Paired PCs</button>
         <button id="rp-tab-host" class="rp-tab" type="button">This PC (Host)</button>
+        <button id="rp-tab-transfer" class="rp-tab" type="button">Send Games (PC ↔ PC)</button>
       </div>
 
       <!-- Tab 1: Paired PCs & Remote PC Game Library (Tablet / Client) -->
@@ -2389,6 +2614,34 @@
         <div id="rp-paired-clients-list" class="rp-hosts-list">
           <div class="rp-empty">No paired tablets yet. Click "Generate 1-Time Pair Code" above.</div>
         </div>
+      </div>
+
+      <!-- Tab 3: PC-to-PC Direct P2P Game Transfer (same logged-in account) -->
+      <div id="rp-pane-transfer" class="rp-pane hidden">
+        <p class="hint" style="margin:0 0 10px;">Logged in on another computer with the same mrtcade account? Send any cached game directly peer-to-peer over WebRTC (zero server upload limits).</p>
+        <div class="rp-subhead">
+          <span>Your Other Online Computers</span>
+          <button id="btn-rp-transfer-refresh" class="btn btn-ghost btn-sm" type="button">Refresh</button>
+        </div>
+        <div class="rp-host-opts" style="margin-bottom:10px;">
+          <label class="rp-opt-row">
+            <span>Target Computer</span>
+            <select id="rp-transfer-device">
+              <option value="">Sign in on 2+ devices to see them here…</option>
+            </select>
+          </label>
+          <label class="rp-opt-row">
+            <span>Cached Game to Send</span>
+            <select id="rp-transfer-game">
+              <option value="">No cached games found</option>
+            </select>
+          </label>
+        </div>
+        <div class="rp-host-actions">
+          <button id="btn-rp-transfer-send" class="btn btn-accent" type="button">Send Game Directly (P2P)</button>
+        </div>
+        <div id="rp-transfer-status" class="hint" style="margin:10px 0 0;"></div>
+      </div>
       </div>
     </dialog>
 
@@ -2516,57 +2769,88 @@
   <!-- Bigger Lobbies / Tournaments Modal (Up to 16 Teams = 32 Players) -->
   <div id="tournaments-modal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Tournaments">
     <div class="modal-backdrop" id="tourn-backdrop"></div>
-    <div class="modal-card" style="max-width:720px;width:94vw;max-height:86vh;display:flex;flex-direction:column;">
-      <div class="modal-head" style="display:flex;align-items:center;justify-content:space-between;padding:14px 18px;border-bottom:1px solid var(--line);">
+    <div id="tournaments-card" class="modal-card tourn-modal-card">
+      <div class="modal-head tourn-modal-head">
         <div>
-          <strong style="font-size:15px;">Tournaments &amp; Bigger Lobbies</strong>
-          <span class="hint" style="margin-left:8px;">Up to 16 Teams · 32 Players · Multi-Match Spectate</span>
+          <strong style="font-size:16px;">Tournaments &amp; Score Races</strong>
+          <span class="hint" style="margin-left:8px;">Score Race 1v1 · Normal 1v1 · 2v2 Co-op (up to 32 players)</span>
         </div>
         <button id="btn-tourn-close" class="btn btn-ghost btn-sm" type="button" title="Close"><svg class="i" viewBox="0 0 24 24" width="16" height="16"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
       </div>
-      <div style="padding:14px 18px;overflow-y:auto;display:flex;flex-direction:column;gap:14px;">
-        <div class="ps-section-card" style="padding:12px;">
-          <div style="font-weight:700;font-size:12px;margin-bottom:8px;">CREATE TOURNAMENT LOBBY</div>
-          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px;">
-            <input id="tourn-name" type="text" placeholder="Tournament Name (e.g. Friday Contra Cup)" />
-            <input id="tourn-game" type="text" list="tourn-game-list" placeholder="Game Title (e.g. Contra)" />
-            <datalist id="tourn-game-list"></datalist>
+      <div class="tourn-tabs">
+        <button id="btn-tourn-tab-active" class="tourn-tab active" type="button">Active Tournaments</button>
+        <button id="btn-tourn-tab-create" class="tourn-tab" type="button">+ Create Tournament</button>
+        <button id="btn-tourn-refresh" class="btn btn-ghost btn-sm" type="button" style="margin-left:auto;">Refresh</button>
+      </div>
+      <div class="tourn-body">
+        <div id="tourn-msg" class="hint" style="min-height:14px;"></div>
+
+        <div id="tourn-pane-active">
+          <div id="tourn-list" style="display:flex;flex-direction:column;gap:12px;"></div>
+          <div id="tourn-history-section" style="margin-top:22px;">
+            <div class="tourn-section-lbl" style="margin-bottom:8px;" data-i18n="tournHistoryHeading">PAST TOURNAMENTS &amp; CHAMPIONS</div>
+            <div id="tourn-history-list" style="display:flex;flex-direction:column;gap:8px;"></div>
           </div>
-          <div style="display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) minmax(0,1fr) minmax(0,1fr) auto;gap:8px;align-items:center;">
-            <select id="tourn-console">
-              <option value="nes">NES</option>
-              <option value="snes">SNES</option>
-              <option value="gba">GBA</option>
-              <option value="sega">Mega Drive</option>
-              <option value="ps1">PS1</option>
-              <option value="ps2">PS2 (PC)</option>
-              <option value="xbox">Xbox (PC)</option>
-              <option value="flash">Flash</option>
-            </select>
-            <select id="tourn-format">
-              <option value="single-elim" selected>Bracket</option>
-              <option value="round-robin">Round Robin</option>
-            </select>
-            <select id="tourn-max-teams">
-              <option value="4">4 Teams</option>
-              <option value="8" selected>8 Teams</option>
-              <option value="16">16 Teams (Max 32 Players)</option>
-            </select>
-            <select id="tourn-team-size">
-              <option value="1">1v1 (Solo)</option>
-              <option value="2" selected>2v2 (Co-op Teams)</option>
-            </select>
-            <button id="btn-tourn-create" class="btn btn-sm btn-accent" type="button">Create</button>
-          </div>
-          <div id="tourn-msg" class="hint" style="margin-top:6px;min-height:14px;"></div>
         </div>
 
-        <div>
-          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
-            <strong style="font-size:12px;letter-spacing:.05em;text-transform:uppercase;">ACTIVE TOURNAMENTS</strong>
-            <button id="btn-tourn-refresh" class="btn btn-ghost btn-sm" type="button">Refresh</button>
+        <div id="tourn-pane-create" class="hidden">
+          <div class="ps-section-card tourn-create-card">
+            <input id="tourn-match-mode" type="hidden" value="score-race-1v1" />
+            <div class="tourn-section-lbl">1. SELECT MATCH MODE</div>
+            <div id="tourn-mode-cards" class="tourn-mode-grid">
+              <button type="button" class="tourn-mode-card active" data-tmode="score-race-1v1">
+                <strong>Score Race 1v1</strong>
+                <span>Contra, Tetris, Mario, Metal Slug · Live RAM score race &amp; timer</span>
+              </button>
+              <button type="button" class="tourn-mode-card" data-tmode="normal-1v1">
+                <strong>Normal 1v1</strong>
+                <span>Bomberman, Fighters, PS2/PS1 · Head-to-head P2P netplay room</span>
+              </button>
+              <button type="button" class="tourn-mode-card" data-tmode="coop-2v2">
+                <strong>2v2 Co-op Teams</strong>
+                <span>Up to 16 teams (32 players) · Partner up &amp; compete</span>
+              </button>
+            </div>
+
+            <div class="tourn-section-lbl" style="margin-top:14px;">2. TOURNAMENT DETAILS</div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px;">
+              <input id="tourn-name" type="text" placeholder="Tournament Name (e.g. Friday Tetris Race)" />
+              <input id="tourn-game" type="text" list="tourn-game-list" placeholder="Game Title (e.g. Tetris or Bomberman)" />
+              <datalist id="tourn-game-list"></datalist>
+            </div>
+            <div class="tourn-detail-row">
+              <select id="tourn-console">
+                <option value="nes">NES</option>
+                <option value="snes">SNES</option>
+                <option value="gba">GBA</option>
+                <option value="sega">Mega Drive</option>
+                <option value="ps1">PS1</option>
+                <option value="ps2">PS2 (PC)</option>
+                <option value="xbox">Xbox (PC)</option>
+                <option value="flash">Flash</option>
+              </select>
+              <select id="tourn-format">
+                <option value="single-elim" selected>Bracket (Elimination)</option>
+                <option value="round-robin">Round Robin</option>
+              </select>
+              <select id="tourn-max-teams">
+                <option value="4">4 Teams / Players</option>
+                <option value="8" selected>8 Teams / Players</option>
+                <option value="16">16 Teams (Max 32)</option>
+              </select>
+              <select id="tourn-team-size" style="display:none;">
+                <option value="1" selected>1v1 (Solo)</option>
+                <option value="2">2v2 (Co-op Teams)</option>
+              </select>
+              <select id="tourn-race-duration" title="Score Race Countdown">
+                <option value="180">3 Minutes</option>
+                <option value="300" selected>5 Minutes</option>
+                <option value="600">10 Minutes</option>
+                <option value="0">Until Game Over</option>
+              </select>
+              <button id="btn-tourn-create" class="btn btn-sm btn-accent" type="button">Create Tournament</button>
+            </div>
           </div>
-          <div id="tourn-list" style="display:flex;flex-direction:column;gap:10px;"></div>
         </div>
       </div>
     </div>
@@ -2597,10 +2881,13 @@
       <span id="sr-rta">RTA 00:00.00</span>
       <span id="sr-pb"></span>
     </div>
+    <div id="sr-wr-row" class="sr-wr-row hidden"></div>
+    <div id="sr-splits-list" class="sr-splits-list hidden"></div>
     <div class="sr-actions">
-      <button id="sr-btn-split" type="button">Split</button>
-      <button id="sr-btn-reset" type="button">Reset</button>
-      <button id="sr-btn-hide" type="button">Hide</button>
+      <button id="sr-btn-start-stop" type="button" data-i18n="srStop">Stop</button>
+      <button id="sr-btn-split" type="button" data-i18n="srSplit">Split</button>
+      <button id="sr-btn-reset" type="button" data-i18n="srReset">Reset</button>
+      <button id="sr-btn-hide" type="button" data-i18n="srHide">Hide</button>
     </div>
   </div>
 

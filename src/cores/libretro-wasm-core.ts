@@ -103,6 +103,15 @@ export class LibretroWasmCore implements EmulatorCore {
   private lastKnownStateChecksum = 0;
   private serializePtr = 0;
   private serializeSize = 0;
+  private cachedRam: Uint8Array | null = null;
+  private cachedRamOffset = -1;
+  private cachedRamLen = 0;
+  private ramRefreshInFlight = false;
+  private heapRamPtr = 0;
+  private heapCalibState: 'idle' | 'running' | 'ok' | 'failed' = 'idle';
+  private heapCalibMatchRatio = 0;
+  private heapVerifyProbes: Array<{ offset: number; bytes: Uint8Array }> = [];
+  private lastHeapVerifyAt = 0;
 
   private static activeInstance: LibretroWasmCore | null = null;
   private static virtualPadsInstalled = false;
@@ -585,21 +594,405 @@ export class LibretroWasmCore implements EmulatorCore {
     this.lastKnownStateChecksum = computeFnv1a(state, 0, state.byteLength, Math.max(1, Math.floor(state.byteLength / 4096)));
   }
 
-  public readRamByte(addr: number): number | null {
+  public hasLiveRam(): boolean {
     const m = this.emscriptenModule;
-    if (!m || !m.HEAPU8) return null;
-    try {
-      const getMem = m._retro_get_memory_data || m.retro_get_memory_data;
-      const getSize = m._retro_get_memory_size || m.retro_get_memory_size;
-      if (typeof getMem === 'function') {
-        const ptr = Number(getMem(2)) >>> 0; // RETRO_MEMORY_SYSTEM_RAM = 2
-        const sz = typeof getSize === 'function' ? Number(getSize(2)) >>> 0 : 0x20000;
-        if (ptr > 0 && addr >= 0 && addr < sz && ptr + addr < m.HEAPU8.length) {
-          return m.HEAPU8[ptr + addr] & 0xff;
+    if (m && m.HEAPU8) {
+      try {
+        const getMem = m._retro_get_memory_data || m.retro_get_memory_data;
+        if (typeof getMem === 'function') {
+          const ptr = Number(getMem(2)) >>> 0;
+          if (ptr > 0) return true;
+        }
+      } catch {}
+    }
+    if (this.heapRamPtr > 0 && this.emscriptenModule?.HEAPU8) {
+      this.verifyHeapRamIfNeeded();
+      return this.heapRamPtr > 0;
+    }
+    return false;
+  }
+
+  public getLiveRamView(): Uint8Array | null {
+    const m = this.emscriptenModule;
+    if (m && m.HEAPU8) {
+      try {
+        const getMem = m._retro_get_memory_data || m.retro_get_memory_data;
+        const getSize = m._retro_get_memory_size || m.retro_get_memory_size;
+        if (typeof getMem === 'function') {
+          const ptr = Number(getMem(2)) >>> 0;
+          const sz = typeof getSize === 'function' ? Number(getSize(2)) >>> 0 : (this.cachedRamLen || 0x20000);
+          if (ptr > 0 && sz > 0 && ptr + sz <= m.HEAPU8.length) {
+            return m.HEAPU8.subarray(ptr, ptr + sz);
+          }
+        }
+      } catch {}
+      if (this.heapRamPtr > 0 && this.cachedRamLen > 0) {
+        this.verifyHeapRamIfNeeded();
+        const heap: Uint8Array = this.emscriptenModule.HEAPU8;
+        if (this.heapRamPtr > 0 && this.heapRamPtr + this.cachedRamLen <= heap.length) {
+          return heap.subarray(this.heapRamPtr, this.heapRamPtr + this.cachedRamLen);
         }
       }
-    } catch {}
+    }
+    return this.cachedRam;
+  }
+
+  private verifyHeapRamIfNeeded(): void {
+    if (this.heapRamPtr <= 0 || this.heapVerifyProbes.length === 0) return;
+    const now = Date.now();
+    if (now - this.lastHeapVerifyAt < 15_000) return;
+    this.lastHeapVerifyAt = now;
+    const heap: Uint8Array | undefined = this.emscriptenModule?.HEAPU8;
+    if (!heap || this.heapRamPtr + this.cachedRamLen > heap.length) {
+      this.heapRamPtr = 0;
+      this.heapCalibState = 'idle';
+      this.heapVerifyProbes = [];
+      return;
+    }
+    let matched = 0;
+    let total = 0;
+    for (const p of this.heapVerifyProbes) {
+      for (let i = 0; i < p.bytes.length; i++) {
+        total++;
+        if (heap[this.heapRamPtr + p.offset + i] === p.bytes[i]) matched++;
+      }
+    }
+    if (total > 0 && matched / total < 0.7) {
+      this.heapRamPtr = 0;
+      this.heapCalibState = 'idle';
+      this.heapVerifyProbes = [];
+    }
+  }
+
+  private async locateRamInHeap(ram: Uint8Array): Promise<void> {
+    if (this.heapCalibState === 'running' || this.heapRamPtr > 0 || this.destroyed) return;
+    const m = this.emscriptenModule;
+    if (!m || !m.HEAPU8 || ram.length < 256) return;
+    this.heapCalibState = 'running';
+
+    try {
+      const PROBE_LEN = 32;
+      const isTrivial = (off: number): boolean => {
+        const first = ram[off];
+        if (first !== 0x00 && first !== 0xff) {
+          // Still reject if all 32 bytes are identical
+          let same = true;
+          for (let i = 1; i < PROBE_LEN; i++) {
+            if (ram[off + i] !== first) { same = false; break; }
+          }
+          return same;
+        }
+        for (let i = 1; i < PROBE_LEN; i++) {
+          if (ram[off + i] !== first) return false;
+        }
+        return true;
+      };
+
+      const probes: Array<{ offset: number; bytes: Uint8Array }> = [];
+      const addProbeNear = (targetOff: number) => {
+        const aligned = (targetOff & ~3);
+        const maxOff = ram.length - PROBE_LEN;
+        for (let delta = 0; delta <= Math.min(4096, maxOff); delta += 32) {
+          const cand = aligned + delta;
+          if (cand >= 0 && cand <= maxOff && !isTrivial(cand)) {
+            if (!probes.some((p) => Math.abs(p.offset - cand) < PROBE_LEN)) {
+              probes.push({ offset: cand, bytes: ram.slice(cand, cand + PROBE_LEN) });
+              return;
+            }
+          }
+        }
+      };
+
+      if (this.consoleType === 'ps1') {
+        // Prefer stable PS1 BIOS kernel vectors near 0xA0-0xC0, plus 3 game-data probes
+        addProbeNear(0x00a0);
+        addProbeNear(Math.floor(ram.length * 0.12));
+        addProbeNear(Math.floor(ram.length * 0.42));
+        addProbeNear(Math.floor(ram.length * 0.72));
+      } else {
+        addProbeNear(Math.floor(ram.length * 0.1));
+        addProbeNear(Math.floor(ram.length * 0.35));
+        addProbeNear(Math.floor(ram.length * 0.6));
+        addProbeNear(Math.floor(ram.length * 0.85));
+      }
+
+      if (probes.length < 2) {
+        this.heapCalibState = 'failed';
+        return;
+      }
+
+      const p0 = probes[0];
+      const w0 = (p0.bytes[0] | (p0.bytes[1] << 8) | (p0.bytes[2] << 16) | (p0.bytes[3] << 24)) >>> 0;
+      const minMatchedProbes = probes.length >= 3 ? 3 : probes.length;
+
+      let bestBase = -1;
+      let bestRatio = 0;
+
+      const CHUNK_WORDS = 4_000_000;
+      let wordIdx = 0;
+
+      while (!this.destroyed) {
+        const heapU8: Uint8Array | undefined = this.emscriptenModule?.HEAPU8;
+        if (!heapU8 || heapU8.length < ram.length) break;
+        const heapU32 = new Uint32Array(heapU8.buffer, heapU8.byteOffset, heapU8.byteLength >>> 2);
+        const totalWords = heapU32.length;
+        if (wordIdx >= totalWords) break;
+
+        const endWord = Math.min(totalWords, wordIdx + CHUNK_WORDS);
+        for (let wi = wordIdx; wi < endWord; wi++) {
+          if (heapU32[wi] !== w0) continue;
+          const matchByteOff = wi * 4;
+          const candBase = matchByteOff - p0.offset;
+          if (candBase <= 0 || candBase + ram.length > heapU8.length) continue;
+
+          // Verify remainder of probe 0
+          let p0Ok = true;
+          for (let j = 4; j < PROBE_LEN; j++) {
+            if (heapU8[matchByteOff + j] !== p0.bytes[j]) { p0Ok = false; break; }
+          }
+          if (!p0Ok) continue;
+
+          // Verify probes 1..N at implied base
+          let hits = 1;
+          for (let pi = 1; pi < probes.length; pi++) {
+            const pr = probes[pi];
+            let ok = true;
+            const bOff = candBase + pr.offset;
+            for (let j = 0; j < PROBE_LEN; j++) {
+              if (heapU8[bOff + j] !== pr.bytes[j]) { ok = false; break; }
+            }
+            if (ok) hits++;
+          }
+          if (hits < minMatchedProbes) continue;
+
+          // 512-byte spread tiebreaker (>= 0.9 match ratio tolerating volatile bytes)
+          const samples = Math.min(512, ram.length);
+          const step = Math.max(1, Math.floor(ram.length / samples));
+          let same = 0;
+          let count = 0;
+          for (let s = 0; s < ram.length && count < samples; s += step) {
+            if (heapU8[candBase + s] === ram[s]) same++;
+            count++;
+          }
+          const ratio = count > 0 ? same / count : 0;
+          if (ratio >= 0.9 && ratio > bestRatio) {
+            bestRatio = ratio;
+            bestBase = candBase;
+            if (ratio >= 0.995) break;
+          }
+        }
+
+        if (bestBase > 0 && bestRatio >= 0.995) break;
+        wordIdx = endWord;
+        if (wordIdx < totalWords) {
+          await new Promise<void>((r) => setTimeout(r, 0));
+        }
+      }
+
+      if (bestBase > 0 && !this.destroyed) {
+        this.heapRamPtr = bestBase;
+        this.cachedRamLen = ram.length;
+        this.heapCalibMatchRatio = Number(bestRatio.toFixed(4));
+        this.heapCalibState = 'ok';
+        this.lastHeapVerifyAt = Date.now();
+        this.heapVerifyProbes = probes.slice(0, 2);
+      } else {
+        this.heapCalibState = 'failed';
+      }
+    } catch {
+      this.heapCalibState = 'failed';
+    }
+  }
+
+  public readRamByte(addr: number): number | null {
+    const m = this.emscriptenModule;
+    if (m && m.HEAPU8) {
+      try {
+        const getMem = m._retro_get_memory_data || m.retro_get_memory_data;
+        const getSize = m._retro_get_memory_size || m.retro_get_memory_size;
+        if (typeof getMem === 'function') {
+          const ptr = Number(getMem(2)) >>> 0; // RETRO_MEMORY_SYSTEM_RAM = 2
+          const sz = typeof getSize === 'function' ? Number(getSize(2)) >>> 0 : 0x20000;
+          if (ptr > 0 && addr >= 0 && addr < sz && ptr + addr < m.HEAPU8.length) {
+            return m.HEAPU8[ptr + addr] & 0xff;
+          }
+        }
+      } catch {}
+      if (this.heapRamPtr > 0 && addr >= 0 && addr < this.cachedRamLen) {
+        const heap: Uint8Array = m.HEAPU8;
+        if (this.heapRamPtr + addr < heap.length) {
+          return heap[this.heapRamPtr + addr] & 0xff;
+        }
+      }
+    }
+    if (this.cachedRam && addr >= 0 && addr < this.cachedRam.length) {
+      return this.cachedRam[addr] & 0xff;
+    }
     return null;
+  }
+
+  public getDebugRamInfo(): {
+    len: number;
+    offset: number;
+    direct: boolean;
+    heapRamPtr: number;
+    heapCalibState: 'idle' | 'running' | 'ok' | 'failed';
+    heapCalibMatchRatio: number;
+  } {
+    const m = this.emscriptenModule;
+    const direct = Boolean(m && typeof (m._retro_get_memory_data || m.retro_get_memory_data) === 'function');
+    return {
+      len: this.cachedRamLen || this.cachedRam?.length || 0,
+      offset: this.cachedRamOffset,
+      direct,
+      heapRamPtr: this.heapRamPtr,
+      heapCalibState: this.heapCalibState,
+      heapCalibMatchRatio: this.heapCalibMatchRatio,
+    };
+  }
+
+  public async refreshRamSnapshot(): Promise<void> {
+    if (this.ramRefreshInFlight || this.destroyed || !this.nostalgist) return;
+    const m = this.emscriptenModule;
+    if (m && typeof (m._retro_get_memory_data || m.retro_get_memory_data) === 'function') {
+      try {
+        const ptr = Number((m._retro_get_memory_data || m.retro_get_memory_data)(2)) >>> 0;
+        if (ptr > 0) return;
+      } catch {}
+    }
+    this.ramRefreshInFlight = true;
+    try {
+      let bytes = this.supportsFastRollback ? this.saveStateSync() : new Uint8Array(0);
+      if (bytes.byteLength < 256) {
+        bytes = await this.saveStateAsync();
+      }
+      if (bytes.byteLength < 256) return;
+      let raw = bytes;
+      if (raw[0] === 0x1f && raw[1] === 0x8b && typeof DecompressionStream === 'function') {
+        const ds = new DecompressionStream('gzip');
+        const buf = await new Response(new Blob([raw as any]).stream().pipeThrough(ds)).arrayBuffer();
+        raw = new Uint8Array(buf);
+      } else if (raw[0] === 0x78 && typeof DecompressionStream === 'function') {
+        try {
+          const ds = new DecompressionStream('deflate');
+          const buf = await new Response(new Blob([raw as any]).stream().pipeThrough(ds)).arrayBuffer();
+          raw = new Uint8Array(buf);
+        } catch {}
+      }
+      if (this.consoleType === 'nes') {
+        // FCEUmm FCS chunk: "RAM\0" + LE32(2048) = [0x52,0x41,0x4D,0x00,0x00,0x08,0x00,0x00]
+        const sig = [0x52, 0x41, 0x4d, 0x00, 0x00, 0x08, 0x00, 0x00];
+        for (let i = 0; i <= raw.length - 8 - 2048; i++) {
+          if (
+            raw[i] === sig[0] &&
+            raw[i + 1] === sig[1] &&
+            raw[i + 2] === sig[2] &&
+            raw[i + 3] === sig[3] &&
+            raw[i + 4] === sig[4] &&
+            raw[i + 5] === sig[5] &&
+            raw[i + 6] === sig[6] &&
+            raw[i + 7] === sig[7]
+          ) {
+            this.cachedRam = raw.slice(i + 8, i + 8 + 2048);
+            this.cachedRamLen = 2048;
+            if (this.heapRamPtr === 0) void this.locateRamInHeap(this.cachedRam);
+            return;
+          }
+        }
+      } else if (this.consoleType === 'ps1') {
+        // Exact PS1 psxM (2MB RAM) locator: scan 0..0x20000 for PS1 BIOS kernel stubs at 0xA0/0xB0/0xC0!
+        const ramLen = 0x200000;
+        const readU32 = (off: number) =>
+          (raw[off] | (raw[off + 1] << 8) | (raw[off + 2] << 16) | (raw[off + 3] << 24)) >>> 0;
+        const maxScan = Math.min(0x20000, raw.length - ramLen);
+        let bestOff = -1;
+        let bestScore = 0;
+
+        // Pass 1: Fast scan for exact MIPS `jr $t0` (0x01000008) at +0xA8, +0xB8, +0xC8 (present on every PS1 BIOS)
+        for (let off = 0; off <= maxScan; off += 4) {
+          let score = 0;
+          if (readU32(off + 0x00a8) === 0x01000008) score += 5;
+          if (readU32(off + 0x00b8) === 0x01000008) score += 5;
+          if (readU32(off + 0x00c8) === 0x01000008) score += 5;
+          if (score >= 10) {
+            // Confirm LUI $t0 / J at 0xA0/0xB0/0xC0 and NOP delay slot at +0xAC/+0xBC/+0xCC
+            for (const vec of [0x00a0, 0x00b0, 0x00c0]) {
+              const w = readU32(off + vec);
+              const hi = (w >>> 16) & 0xffff;
+              if (hi === 0x3c08 || hi === 0x3c1a || (w >>> 26) === 0x02) score += 2;
+              if (readU32(off + vec + 12) === 0) score += 1;
+            }
+            if (score > bestScore) {
+              bestScore = score;
+              bestOff = off;
+            }
+          }
+        }
+
+        // Pass 2: Fallback byte-aligned scan near STv4 PCS header if HLE BIOS uses jmp stubs without jr $t0
+        if (bestOff < 0) {
+          for (let off = 0; off <= Math.min(0x10000, maxScan); off++) {
+            let score = 0;
+            for (const vec of [0x00a0, 0x00b0, 0x00c0]) {
+              const w = readU32(off + vec);
+              const hi = (w >>> 16) & 0xffff;
+              if (hi === 0x3c08 || (w >>> 26) === 0x02) score += 3;
+            }
+            if (score >= 9 && readU32(off + 0x00ac) === 0 && readU32(off + 0x00bc) === 0) {
+              bestOff = off;
+              break;
+            }
+          }
+        }
+
+        if (bestOff >= 0) {
+          this.cachedRamOffset = bestOff;
+          this.cachedRam = raw.slice(bestOff, bestOff + ramLen);
+          this.cachedRamLen = ramLen;
+          if (this.heapRamPtr === 0) void this.locateRamInHeap(this.cachedRam);
+          return;
+        }
+      } else if (this.consoleType === 'snes') {
+        // Snes9x snapshot text block: "RAM:131072:"
+        const target = [0x52, 0x41, 0x4d, 0x3a, 0x31, 0x33, 0x31, 0x30, 0x37, 0x32, 0x3a];
+        const ramLen = 131072;
+        for (let i = 0; i <= raw.length - target.length - ramLen; i++) {
+          let ok = true;
+          for (let j = 0; j < target.length; j++) {
+            if (raw[i + j] !== target[j]) { ok = false; break; }
+          }
+          if (ok) {
+            this.cachedRamOffset = i + target.length;
+            this.cachedRam = raw.slice(i + target.length, i + target.length + ramLen);
+            this.cachedRamLen = ramLen;
+            if (this.heapRamPtr === 0) void this.locateRamInHeap(this.cachedRam);
+            return;
+          }
+        }
+      } else if (this.consoleType === 'sega') {
+        // Genesis Plus GX starts state with 68K work RAM (64KB) after small header ("GPGX" or raw)
+        const ramLen = 0x10000;
+        const gpgx = raw[0] === 0x47 && raw[1] === 0x50 && raw[2] === 0x47 && raw[3] === 0x58;
+        const off = gpgx ? 0x10 : 0;
+        if (raw.length >= off + ramLen) {
+          this.cachedRamOffset = off;
+          this.cachedRam = raw.slice(off, off + ramLen);
+          this.cachedRamLen = ramLen;
+          if (this.heapRamPtr === 0) void this.locateRamInHeap(this.cachedRam);
+        }
+      } else if (this.consoleType === 'gba') {
+        if (raw.length >= 0x40000) {
+          this.cachedRamOffset = 0;
+          this.cachedRam = raw.slice(0, 0x40000);
+          this.cachedRamLen = 0x40000;
+          if (this.heapRamPtr === 0) void this.locateRamInHeap(this.cachedRam);
+        }
+      }
+    } catch {
+      // Non-fatal: score polling retries on the next tick
+    } finally {
+      this.ramRefreshInFlight = false;
+    }
   }
 
   public getStateChecksum(): number {

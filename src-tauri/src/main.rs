@@ -11,8 +11,29 @@ use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{Manager, Window};
 
+mod lrps2_host;
+
 const DISCORD_APP_ID: &str = "1581706896971145269";
+#[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
+#[cfg(windows)]
+const CURL_BIN: &str = "curl.exe";
+#[cfg(not(windows))]
+const CURL_BIN: &str = "curl";
+
+trait CmdNoWindow {
+    fn no_window(&mut self) -> &mut Self;
+}
+
+impl CmdNoWindow for Command {
+    fn no_window(&mut self) -> &mut Self {
+        #[cfg(windows)]
+        {
+            self.creation_flags(CREATE_NO_WINDOW);
+        }
+        self
+    }
+}
 
 struct DiscordRpcState {
     pipe: Mutex<Option<File>>,
@@ -1123,9 +1144,27 @@ extern "system" {
 }
 
 #[cfg(windows)]
-#[link(name = "xinput1_4")]
-extern "system" {
-    fn XInputGetState(dw_user_index: u32, p_state: *mut XInputStateRaw) -> u32;
+type XInputGetStateFn = unsafe extern "system" fn(u32, *mut XInputStateRaw) -> u32;
+
+#[cfg(windows)]
+fn resolve_xinput_get_state() -> Option<XInputGetStateFn> {
+    static FN: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+    let addr = *FN.get_or_init(|| unsafe {
+        let mut dll = LoadLibraryA(b"xinput1_4.dll\0".as_ptr());
+        if dll.is_null() {
+            dll = LoadLibraryA(b"xinput9_1_0.dll\0".as_ptr());
+        }
+        if dll.is_null() {
+            return None;
+        }
+        let proc = GetProcAddress(dll, b"XInputGetState\0".as_ptr() as *const std::os::raw::c_char);
+        if proc.is_null() {
+            None
+        } else {
+            Some(proc as usize)
+        }
+    });
+    addr.map(|p| unsafe { std::mem::transmute::<usize, XInputGetStateFn>(p) })
 }
 
 #[cfg(windows)]
@@ -1541,7 +1580,9 @@ fn poll_native_gamepads() -> serde_json::Value {
         }
 
         // 1. XInput (Xbox Bluetooth/USB & virtual XInput adapters)
+        let xinput_fn = resolve_xinput_get_state();
         for slot in 0u32..4 {
+            let Some(xinput_get_state) = xinput_fn else { break };
             let mut st = XInputStateRaw {
                 dw_packet_number: 0,
                 gamepad: XInputGamepadRaw {
@@ -1554,7 +1595,7 @@ fn poll_native_gamepads() -> serde_json::Value {
                     s_thumb_ry: 0,
                 },
             };
-            let rc = unsafe { XInputGetState(slot, &mut st) };
+            let rc = unsafe { xinput_get_state(slot, &mut st) };
             if rc == 0 {
                 xinput_count += 1;
                 let wb = st.gamepad.w_buttons;
@@ -1788,7 +1829,7 @@ fn station_pick_folder(title: Option<String>) -> String {
     );
     Command::new("powershell")
         .args(["-NoProfile", "-STA", "-Command", &ps])
-        .creation_flags(CREATE_NO_WINDOW)
+        .no_window()
         .output()
         .ok()
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
@@ -1811,7 +1852,7 @@ fn station_pick_file(title: Option<String>, kind: Option<String>) -> String {
     );
     Command::new("powershell")
         .args(["-NoProfile", "-STA", "-Command", &ps])
-        .creation_flags(CREATE_NO_WINDOW)
+        .no_window()
         .output()
         .ok()
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
@@ -2454,11 +2495,25 @@ fn station_launch(
     }
 
     if !steam_id.is_empty() || rom.starts_with("steam://") {
-        let uri = if rom.starts_with("steam://") {
+        let mut uri = if rom.starts_with("steam://") {
             rom.to_string()
         } else {
             format!("steam://rungameid/{steam_id}")
         };
+        let prog_x86 =
+            std::env::var("ProgramFiles(x86)").unwrap_or_else(|_| r"C:\Program Files (x86)".to_string());
+        let steam_root = PathBuf::from(format!(r"{prog_x86}\Steam"));
+        let steam_exe = steam_root.join("steam.exe");
+        let is_install_uri = uri.to_lowercase().starts_with("steam://install/");
+        if is_install_uri && !steam_id.is_empty() {
+            // If already fully installed (StateFlags == 4), jump straight to rungameid with zero install dialog
+            let acf = steam_root.join("steamapps").join(format!("appmanifest_{steam_id}.acf"));
+            if let Ok(raw) = fs::read_to_string(&acf) {
+                if raw.contains("\"StateFlags\"\t\t\"4\"") || raw.contains("\"StateFlags\" \"4\"") {
+                    uri = format!("steam://rungameid/{steam_id}");
+                }
+            }
+        }
         if let Ok(mut g) = st.active.lock() {
             g.game_id = game_id.clone();
             g.title = title.clone();
@@ -2467,19 +2522,17 @@ fn station_launch(
             g.steam_app_id = steam_id.to_string();
             g.start_epoch = unix_now_secs();
         }
-        // Fast direct handoff to steam.exe (avoids slow cmd.exe shell lookup)
-        let prog_x86 =
-            std::env::var("ProgramFiles(x86)").unwrap_or_else(|_| r"C:\Program Files (x86)".to_string());
-        let steam_exe = PathBuf::from(format!(r"{prog_x86}\Steam\steam.exe"));
+        // Fast direct handoff to steam.exe; use -silent for installs so Steam doesn't hijack focus
         if steam_exe.is_file() {
-            let _ = Command::new(&steam_exe)
-                .arg(&uri)
-                .creation_flags(CREATE_NO_WINDOW)
-                .spawn();
+            let mut cmd = Command::new(&steam_exe);
+            if uri.to_lowercase().starts_with("steam://install/") {
+                cmd.arg("-silent");
+            }
+            let _ = cmd.arg(&uri).no_window().spawn();
         } else {
             let _ = Command::new("cmd")
                 .args(["/C", "start", "", &uri])
-                .creation_flags(CREATE_NO_WINDOW)
+                .no_window()
                 .spawn();
         }
         if !title.is_empty() {
@@ -2612,7 +2665,7 @@ fn station_kill(st: tauri::State<'_, StationRuntimeState>) -> bool {
         {
             let _ = Command::new("taskkill")
                 .args(["/T", "/F", "/PID", &pid.to_string()])
-                .creation_flags(CREATE_NO_WINDOW)
+                .no_window()
                 .output();
         }
         if c.kill().is_ok() {
@@ -2666,7 +2719,7 @@ fn station_kill(st: tauri::State<'_, StationRuntimeState>) -> bool {
             );
             if let Ok(out) = Command::new("powershell")
                 .args(["-NoProfile", "-Command", &ps])
-                .creation_flags(CREATE_NO_WINDOW)
+                .no_window()
                 .output()
             {
                 if !String::from_utf8_lossy(&out.stdout).trim().is_empty() {
@@ -2695,7 +2748,7 @@ if ($pidOut -gt 0) {
 "#;
             if let Ok(out) = Command::new("powershell")
                 .args(["-NoProfile", "-Command", ps])
-                .creation_flags(CREATE_NO_WINDOW)
+                .no_window()
                 .output()
             {
                 if String::from_utf8_lossy(&out.stdout).contains("KILLED") {
@@ -2832,7 +2885,7 @@ extern "system" {
     fn GlobalUnlock(hmem: *mut std::ffi::c_void) -> i32;
     fn GlobalSize(hmem: *mut std::ffi::c_void) -> usize;
     fn LoadLibraryA(lp_lib_file_name: *const u8) -> *mut std::ffi::c_void;
-    fn GetProcAddress(h_module: *mut std::ffi::c_void, lp_proc_name: *const u8) -> *mut std::ffi::c_void;
+    fn GetProcAddress(h_module: *mut std::ffi::c_void, lp_proc_name: *const std::os::raw::c_char) -> *mut std::ffi::c_void;
     fn DeviceIoControl(
         h_device: *mut std::ffi::c_void,
         dw_io_control_code: u32,
@@ -3385,7 +3438,7 @@ impl DxgiCapturerRs {
     unsafe fn init() -> Option<Self> {
         let dll = LoadLibraryA(b"d3d11.dll\0".as_ptr());
         if dll.is_null() { return None; }
-        let proc = GetProcAddress(dll, b"D3D11CreateDevice\0".as_ptr());
+        let proc = GetProcAddress(dll, b"D3D11CreateDevice\0".as_ptr() as *const std::os::raw::c_char);
         if proc.is_null() { return None; }
         type D3d11CreateDeviceFn = extern "system" fn(
             *mut std::ffi::c_void, u32, *mut std::ffi::c_void, u32,
@@ -3986,7 +4039,7 @@ fn find_file_by_ext_rs(dir: &Path, exts: &[&str], name_contains: &[&str], depth:
     String::new()
 }
 
-fn b64_encode_rs(input: &[u8]) -> String {
+pub(crate) fn b64_encode_rs(input: &[u8]) -> String {
     const LUT: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity((input.len() + 2) / 3 * 4);
     for chunk in input.chunks(3) {
@@ -4110,6 +4163,14 @@ fn patch_pcsx2_ini_rs(ini_path: &Path, bios_dir: &Path, embedded: bool) {
     cur = ini_set_key_rs(&cur, "UI", "HideMainWindowWhenRunning", "false");
     cur = ini_set_key_rs(&cur, "AutoUpdater", "CheckAtStartup", "false");
     cur = ini_set_key_rs(&cur, "EmuCore", "EnableFastBoot", "true");
+    // Crisp 2x Native hardware rendering + automatic deinterlacing (fixes pixelated/combed PS2 video)
+    cur = ini_set_key_rs(&cur, "EmuCore/GS", "Renderer", "-1");
+    cur = ini_set_key_rs(&cur, "EmuCore/GS", "upscale_multiplier", "2");
+    cur = ini_set_key_rs(&cur, "EmuCore/GS", "Filter", "2");
+    cur = ini_set_key_rs(&cur, "EmuCore/GS", "deinterlace_mode", "7");
+    cur = ini_set_key_rs(&cur, "EmuCore/GS", "AspectRatio", "Auto 4:3/3:2");
+    cur = ini_set_key_rs(&cur, "EmuCore/GS", "IntegerScaling", "false");
+    cur = ini_set_key_rs(&cur, "EmuCore/GS", "OsdShowMessages", "false");
     cur = ini_set_key_rs(&cur, "Folders", "Bios", &bios_dir.to_string_lossy());
     if !bios_name.is_empty() {
         cur = ini_set_key_rs(&cur, "Filenames", "BIOS", &bios_name);
@@ -4265,14 +4326,24 @@ struct WinEmbedRect {
 }
 
 #[cfg(windows)]
+#[repr(C)]
+struct WinPoint {
+    x: i32,
+    y: i32,
+}
+
+#[cfg(windows)]
 #[link(name = "user32")]
 extern "system" {
     fn EnumWindows(cb: extern "system" fn(*mut std::ffi::c_void, isize) -> i32, lparam: isize) -> i32;
     fn GetWindowThreadProcessId(hwnd: *mut std::ffi::c_void, lpdw_process_id: *mut u32) -> u32;
     fn IsWindowVisible(hwnd: *mut std::ffi::c_void) -> i32;
     fn IsWindow(hwnd: *mut std::ffi::c_void) -> i32;
+    fn IsIconic(hwnd: *mut std::ffi::c_void) -> i32;
     fn GetWindowRect(hwnd: *mut std::ffi::c_void, rect: *mut WinEmbedRect) -> i32;
-    fn SetParent(child: *mut std::ffi::c_void, new_parent: *mut std::ffi::c_void) -> *mut std::ffi::c_void;
+    fn GetClientRect(hwnd: *mut std::ffi::c_void, rect: *mut WinEmbedRect) -> i32;
+    fn ClientToScreen(hwnd: *mut std::ffi::c_void, lp_point: *mut WinPoint) -> i32;
+    fn PrintWindow(hwnd: *mut std::ffi::c_void, hdc_blt: *mut std::ffi::c_void, n_flags: u32) -> i32;
     fn GetWindowLongPtrW(hwnd: *mut std::ffi::c_void, n_index: i32) -> isize;
     fn SetWindowLongPtrW(hwnd: *mut std::ffi::c_void, n_index: i32, dw_new_long: isize) -> isize;
     fn SetWindowPos(
@@ -4297,12 +4368,71 @@ struct EmbeddedCoreState {
     w: i32,
     h: i32,
     visible: bool,
+    docked: bool,
 }
 
 static EMBEDDED_CORE: std::sync::OnceLock<Mutex<EmbeddedCoreState>> = std::sync::OnceLock::new();
 
 fn embedded_core_lock() -> &'static Mutex<EmbeddedCoreState> {
     EMBEDDED_CORE.get_or_init(|| Mutex::new(EmbeddedCoreState::default()))
+}
+
+#[cfg(windows)]
+#[link(name = "kernel32")]
+extern "system" {
+    fn OpenProcess(dw_desired_access: u32, b_inherit_handle: i32, dw_process_id: u32) -> *mut std::ffi::c_void;
+    fn QueryFullProcessImageNameW(
+        h_process: *mut std::ffi::c_void,
+        dw_flags: u32,
+        lp_exe_name: *mut u16,
+        lpdw_size: *mut u32,
+    ) -> i32;
+}
+
+#[cfg(windows)]
+fn is_pc_core_proc_name_rs(pid: u32) -> bool {
+    if pid == 0 { return false; }
+    unsafe {
+        // PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        let hp = OpenProcess(0x1000, 0, pid);
+        if hp.is_null() { return false; }
+        let mut buf = [0u16; 512];
+        let mut sz = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(hp, 0, buf.as_mut_ptr(), &mut sz) != 0;
+        CloseHandle(hp);
+        if !ok || sz == 0 { return false; }
+        let path = String::from_utf16_lossy(&buf[..sz as usize]).to_lowercase();
+        path.ends_with("pcsx2-qt.exe") || path.ends_with("pcsx2.exe") || path.ends_with("xemu.exe")
+    }
+}
+
+#[cfg(windows)]
+struct FindAnyCoreWindowCtx {
+    found_hwnd: isize,
+    best_area: i64,
+}
+
+#[cfg(windows)]
+extern "system" fn enum_find_any_core_window(hwnd: *mut std::ffi::c_void, lparam: isize) -> i32 {
+    unsafe {
+        if IsWindowVisible(hwnd) == 0 { return 1; }
+        let mut pid: u32 = 0;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        if is_pc_core_proc_name_rs(pid) {
+            let mut r = WinEmbedRect { left: 0, top: 0, right: 0, bottom: 0 };
+            if GetWindowRect(hwnd, &mut r) != 0 {
+                let w = (r.right - r.left) as i64;
+                let h = (r.bottom - r.top) as i64;
+                let area = w * h;
+                let ctx = &mut *(lparam as *mut FindAnyCoreWindowCtx);
+                if w >= 200 && h >= 150 && area > ctx.best_area {
+                    ctx.best_area = area;
+                    ctx.found_hwnd = hwnd as isize;
+                }
+            }
+        }
+    }
+    1
 }
 
 #[cfg(windows)]
@@ -4324,7 +4454,7 @@ extern "system" fn enum_find_pid_window(hwnd: *mut std::ffi::c_void, lparam: isi
                 let w = (r.right - r.left) as i64;
                 let h = (r.bottom - r.top) as i64;
                 let area = w * h;
-                if w >= 180 && h >= 120 && area > ctx.best_area {
+                if w >= 200 && h >= 150 && area > ctx.best_area {
                     ctx.best_area = area;
                     ctx.found_hwnd = hwnd as isize;
                 }
@@ -4336,18 +4466,174 @@ extern "system" fn enum_find_pid_window(hwnd: *mut std::ffi::c_void, lparam: isi
 
 #[cfg(windows)]
 fn apply_embedded_window_pos(st: &EmbeddedCoreState) {
-    if st.child_hwnd == 0 { return; }
+    if st.child_hwnd == 0 || !st.docked { return; }
     unsafe {
         let ch = st.child_hwnd as *mut std::ffi::c_void;
-        if IsWindow(ch) == 0 { return; }
-        if !st.visible || st.w < 32 || st.h < 32 {
+        let par = st.parent_hwnd as *mut std::ffi::c_void;
+        if IsWindow(ch) == 0 || IsWindow(par) == 0 { return; }
+        if !st.visible || st.w < 32 || st.h < 32 || IsIconic(par) != 0 {
             ShowWindow(ch, 0); // SW_HIDE
             return;
         }
-        ShowWindow(ch, 5); // SW_SHOW
-        // SWP_NOACTIVATE (0x0010) | SWP_FRAMECHANGED (0x0020) | SWP_SHOWWINDOW (0x0040)
-        SetWindowPos(ch, std::ptr::null_mut(), st.x, st.y, st.w, st.h, 0x0070);
+        // Re-strip caption/border/sizing/child if Qt6 re-applied them when switching video surface
+        let cur_style = GetWindowLongPtrW(ch, -16); // GWL_STYLE
+        let style_bad = (cur_style & (0x00CF0000_u32 as isize)) != 0
+            || (cur_style & (0x40000000_u32 as isize)) != 0;
+        if style_bad {
+            let clean = (cur_style & !(0x00CF0000_u32 as isize) & !(0x40000000_u32 as isize))
+                | (0x90000000_u32 as isize); // WS_POPUP | WS_VISIBLE
+            SetWindowLongPtrW(ch, -16, clean);
+            let ex_style = GetWindowLongPtrW(ch, -20); // GWL_EXSTYLE
+            let clean_ex = ex_style & !(0x00000301_u32 as isize); // strip WS_EX_DLGMODALFRAME|WS_EX_WINDOWEDGE|WS_EX_CLIENTEDGE
+            SetWindowLongPtrW(ch, -20, clean_ex);
+            SetWindowLongPtrW(ch, -8, st.parent_hwnd); // GWLP_HWNDPARENT
+        }
+        let mut pt = WinPoint { x: st.x, y: st.y };
+        ClientToScreen(par, &mut pt);
+        // HWND_TOP (null) | SWP_NOACTIVATE (0x0010) | SWP_FRAMECHANGED (0x0020) | SWP_SHOWWINDOW (0x0040)
+        SetWindowPos(ch, std::ptr::null_mut(), pt.x, pt.y, st.w, st.h, 0x0070);
+        ShowWindow(ch, 8); // SW_SHOWNA (never steal focus from mrtcade UI controls)
     }
+}
+
+#[cfg(windows)]
+fn dock_owned_overlay_rs(pid: u32, parent_hwnd: isize) {
+    if parent_hwnd == 0 { return; }
+    std::thread::spawn(move || {
+        let mut docked_hwnd: isize = 0;
+        let mut docked_area: i64 = 0;
+        for attempt in 0..140 {
+            std::thread::sleep(std::time::Duration::from_millis(120));
+            let still_mine = embedded_core_lock().lock().map(|s| s.pid == pid).unwrap_or(false);
+            if !still_mine { return; }
+            let mut ctx = FindPidWindowCtx { target_pid: pid, found_hwnd: 0, best_area: 0 };
+            unsafe { EnumWindows(enum_find_pid_window, &mut ctx as *mut _ as isize); }
+            let mut candidate = ctx.found_hwnd;
+            let mut cand_area = ctx.best_area;
+            // Fallback: if a launcher/wrapper spawned a child PID, locate PCSX2/Xemu by executable name
+            if candidate == 0 && attempt >= 8 {
+                let mut any_ctx = FindAnyCoreWindowCtx { found_hwnd: 0, best_area: 0 };
+                unsafe { EnumWindows(enum_find_any_core_window, &mut any_ctx as *mut _ as isize); }
+                if any_ctx.found_hwnd != 0 {
+                    candidate = any_ctx.found_hwnd;
+                    cand_area = any_ctx.best_area;
+                }
+            }
+            if candidate != 0 {
+                docked_hwnd = candidate;
+                docked_area = cand_area;
+                unsafe {
+                    let ch = docked_hwnd as *mut std::ffi::c_void;
+                    let style = GetWindowLongPtrW(ch, -16); // GWL_STYLE
+                    // Strip caption/border/sizing/child, make clean borderless WS_POPUP | WS_VISIBLE
+                    let clean = (style & !(0x00CF0000_u32 as isize) & !(0x40000000_u32 as isize))
+                        | (0x90000000_u32 as isize);
+                    SetWindowLongPtrW(ch, -16, clean);
+                    let ex_style = GetWindowLongPtrW(ch, -20); // GWL_EXSTYLE
+                    SetWindowLongPtrW(ch, -20, ex_style & !(0x00000301_u32 as isize));
+                    // GWLP_HWNDPARENT = -8 (owned overlay window — works flawlessly with Qt6 D3D12 + WebView2!)
+                    SetWindowLongPtrW(ch, -8, parent_hwnd);
+                }
+                if let Ok(mut st) = embedded_core_lock().lock() {
+                    if st.pid == pid {
+                        st.child_hwnd = docked_hwnd;
+                        st.docked = true;
+                        apply_embedded_window_pos(&st);
+                    }
+                }
+                break;
+            }
+        }
+        if docked_hwnd == 0 { return; }
+        // Lockstep position/visibility/style follow loop (33ms) while docked
+        let mut last_key = (i32::MIN, i32::MIN, 0, 0, false, false);
+        let mut ticks: u32 = 0;
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(33));
+            ticks = ticks.wrapping_add(1);
+            let snap = embedded_core_lock().lock().ok().map(|s| s.clone());
+            let Some(mut st) = snap else { break; };
+            if st.pid != pid { break; }
+            unsafe {
+                let mut ch = docked_hwnd as *mut std::ffi::c_void;
+                let par = st.parent_hwnd as *mut std::ffi::c_void;
+                let alive = IsWindow(ch) != 0;
+                // Periodically re-scan in case PCSX2/Qt6 replaced a splash/dialog HWND with the game viewport
+                if !alive || ticks % 10 == 0 {
+                    let mut ctx = FindPidWindowCtx { target_pid: pid, found_hwnd: 0, best_area: 0 };
+                    EnumWindows(enum_find_pid_window, &mut ctx as *mut _ as isize);
+                    if ctx.found_hwnd == 0 {
+                        let mut any_ctx = FindAnyCoreWindowCtx { found_hwnd: 0, best_area: 0 };
+                        EnumWindows(enum_find_any_core_window, &mut any_ctx as *mut _ as isize);
+                        ctx.found_hwnd = any_ctx.found_hwnd;
+                        ctx.best_area = any_ctx.best_area;
+                    }
+                    if ctx.found_hwnd != 0 && (!alive || (ctx.found_hwnd != docked_hwnd && ctx.best_area > docked_area)) {
+                        docked_hwnd = ctx.found_hwnd;
+                        docked_area = ctx.best_area;
+                        ch = docked_hwnd as *mut std::ffi::c_void;
+                        if let Ok(mut guard) = embedded_core_lock().lock() {
+                            if guard.pid == pid {
+                                guard.child_hwnd = docked_hwnd;
+                                st.child_hwnd = docked_hwnd;
+                            }
+                        }
+                        last_key = (i32::MIN, i32::MIN, 0, 0, false, false);
+                    } else if !alive {
+                        break;
+                    }
+                }
+                if !st.docked {
+                    last_key = (i32::MIN, i32::MIN, 0, 0, false, false);
+                    continue;
+                }
+                let iconic = IsWindow(par) != 0 && IsIconic(par) != 0;
+                let mut pt = WinPoint { x: st.x, y: st.y };
+                if IsWindow(par) != 0 { ClientToScreen(par, &mut pt); }
+                let cur_style = GetWindowLongPtrW(ch, -16);
+                let style_bad = (cur_style & (0x00CF0000_u32 as isize)) != 0
+                    || (cur_style & (0x40000000_u32 as isize)) != 0;
+                let mut rect_drifted = false;
+                if st.visible && !iconic && st.w >= 32 && st.h >= 32 {
+                    let mut r = WinEmbedRect { left: 0, top: 0, right: 0, bottom: 0 };
+                    if GetWindowRect(ch, &mut r) != 0 {
+                        let rw = r.right - r.left;
+                        let rh = r.bottom - r.top;
+                        rect_drifted = (r.left - pt.x).abs() > 2
+                            || (r.top - pt.y).abs() > 2
+                            || (rw - st.w).abs() > 2
+                            || (rh - st.h).abs() > 2;
+                    }
+                }
+                let key = (pt.x, pt.y, st.w, st.h, st.visible, iconic);
+                if key != last_key || style_bad || rect_drifted {
+                    last_key = key;
+                    apply_embedded_window_pos(&st);
+                }
+            }
+        }
+    });
+}
+
+fn kill_core_processes_by_name(core: &str) -> bool {
+    let names: &[&str] = match core {
+        "pcsx2" => &["pcsx2-qt.exe", "pcsx2.exe"],
+        "xemu" => &["xemu.exe"],
+        _ => &["pcsx2-qt.exe", "pcsx2.exe", "xemu.exe"],
+    };
+    let mut killed_any = false;
+    for name in names {
+        if let Ok(out) = Command::new("taskkill")
+            .args(["/IM", name, "/F"])
+            .no_window()
+            .output()
+        {
+            if out.status.success() {
+                killed_any = true;
+            }
+        }
+    }
+    killed_any
 }
 
 fn kill_embedded_core_proc() {
@@ -4364,8 +4650,12 @@ fn kill_embedded_core_proc() {
     if old_pid > 0 {
         let _ = Command::new("taskkill")
             .args(["/PID", &old_pid.to_string(), "/T", "/F"])
-            .creation_flags(CREATE_NO_WINDOW)
+            .no_window()
             .output();
+    }
+    // Also clean up any orphaned PCSX2 processes that might hold locks on Mcd001/Mcd002.ps2
+    if kill_core_processes_by_name("pcsx2") {
+        std::thread::sleep(std::time::Duration::from_millis(250));
     }
 }
 
@@ -4383,10 +4673,166 @@ fn pc_core_embed_bounds(window: tauri::Window, x: f64, y: f64, w: f64, h: f64, v
         st.h = ph;
         st.visible = visible;
         #[cfg(windows)]
-        apply_embedded_window_pos(&st);
-        return serde_json::json!({ "ok": true, "docked": st.child_hwnd != 0 });
+        if st.docked {
+            apply_embedded_window_pos(&st);
+        }
+        return serde_json::json!({ "ok": true, "docked": st.child_hwnd != 0 && st.docked });
     }
     serde_json::json!({ "ok": false })
+}
+
+#[tauri::command]
+fn pc_core_embed_toggle_dock() -> serde_json::Value {
+    #[cfg(windows)]
+    {
+        if let Ok(mut st) = embedded_core_lock().lock() {
+            if st.child_hwnd == 0 {
+                return serde_json::json!({ "ok": false, "docked": false });
+            }
+            let ch = st.child_hwnd as *mut std::ffi::c_void;
+            unsafe {
+                if IsWindow(ch) == 0 {
+                    return serde_json::json!({ "ok": false, "docked": false });
+                }
+                if st.docked {
+                    // Pop out to independent resizable window
+                    SetWindowLongPtrW(ch, -8, 0); // clear GWLP_HWNDPARENT
+                    let style = 0x10CF0000_u32 as isize; // WS_OVERLAPPEDWINDOW | WS_VISIBLE
+                    SetWindowLongPtrW(ch, -16, style);
+                    SetWindowPos(ch, std::ptr::null_mut(), 120, 80, 1280, 720, 0x0020 | 0x0040);
+                    ShowWindow(ch, 5);
+                    st.docked = false;
+                } else {
+                    // Re-dock as owned borderless overlay over Play Stage
+                    let style = GetWindowLongPtrW(ch, -16);
+                    let clean = (style & !(0x00CF0000_u32 as isize) & !(0x40000000_u32 as isize))
+                        | (0x90000000_u32 as isize);
+                    SetWindowLongPtrW(ch, -16, clean);
+                    SetWindowLongPtrW(ch, -8, st.parent_hwnd);
+                    st.docked = true;
+                    apply_embedded_window_pos(&st);
+                }
+            }
+            return serde_json::json!({ "ok": true, "docked": st.docked });
+        }
+    }
+    serde_json::json!({ "ok": false, "docked": false })
+}
+
+#[cfg(windows)]
+fn encode_hbitmap_to_jpeg_rs(hbm: *mut std::ffi::c_void, quality: u32) -> Vec<u8> {
+    ensure_gdiplus();
+    unsafe {
+        let mut gp_bmp: *mut std::ffi::c_void = std::ptr::null_mut();
+        let mut out_bytes = Vec::new();
+        if GdipCreateBitmapFromHBITMAP(hbm, std::ptr::null_mut(), &mut gp_bmp) == 0 && !gp_bmp.is_null() {
+            let mut stm: *mut std::ffi::c_void = std::ptr::null_mut();
+            if CreateStreamOnHGlobal(std::ptr::null_mut(), 1, &mut stm) == 0 && !stm.is_null() {
+                let clsid_jpeg = ComGuid { d1: 0x557CF401, d2: 0x1A04, d3: 0x11D3, d4: [0x9A, 0x73, 0x00, 0x00, 0xF8, 0x1E, 0xF3, 0x2E] };
+                let guid_qual = ComGuid { d1: 0x1D5BE4B5, d2: 0xFA4A, d3: 0x452D, d4: [0x9C, 0xDD, 0x5D, 0xB3, 0x51, 0x05, 0xE7, 0xEB] };
+                let q_val: u32 = quality.clamp(40, 92);
+                let params = GdipEncoderParameters {
+                    count: 1,
+                    parameter: [GdipEncoderParameter {
+                        guid: guid_qual,
+                        number_of_values: 1,
+                        value_type: 4,
+                        value: &q_val,
+                    }],
+                };
+                if GdipSaveImageToStream(gp_bmp, stm, &clsid_jpeg, &params) == 0 {
+                    let mut hglob: *mut std::ffi::c_void = std::ptr::null_mut();
+                    if GetHGlobalFromStream(stm, &mut hglob) == 0 && !hglob.is_null() {
+                        let sz = GlobalSize(hglob);
+                        let ptr = GlobalLock(hglob);
+                        if !ptr.is_null() && sz > 0 && sz < 8_000_000 {
+                            out_bytes = std::slice::from_raw_parts(ptr, sz).to_vec();
+                        }
+                        if !ptr.is_null() { GlobalUnlock(hglob); }
+                    }
+                }
+                com_release(stm);
+            }
+            GdipDisposeImage(gp_bmp);
+        }
+        out_bytes
+    }
+}
+
+/// Zero-permission native capture of ONLY the embedded PCSX2 / Xemu game window (NEVER full desktop!).
+#[tauri::command]
+fn pc_core_capture_frame(max_width: Option<u32>, quality: Option<u8>) -> serde_json::Value {
+    #[cfg(windows)]
+    {
+        let mut hwnd_val = embedded_core_lock().lock().ok().map(|s| s.child_hwnd).unwrap_or(0);
+        unsafe {
+            if hwnd_val == 0 || IsWindow(hwnd_val as *mut std::ffi::c_void) == 0 || IsWindowVisible(hwnd_val as *mut std::ffi::c_void) == 0 {
+                let mut any_ctx = FindAnyCoreWindowCtx { found_hwnd: 0, best_area: 0 };
+                EnumWindows(enum_find_any_core_window, &mut any_ctx as *mut _ as isize);
+                hwnd_val = any_ctx.found_hwnd;
+            }
+            if hwnd_val != 0 {
+                let ch = hwnd_val as *mut std::ffi::c_void;
+                if IsWindow(ch) != 0 && IsWindowVisible(ch) != 0 {
+                    let mut cr = WinEmbedRect { left: 0, top: 0, right: 0, bottom: 0 };
+                    if GetClientRect(ch, &mut cr) != 0 {
+                        let cw = (cr.right - cr.left).max(0);
+                        let chh = (cr.bottom - cr.top).max(0);
+                        if cw >= 64 && chh >= 64 {
+                            let mut pt = WinPoint { x: 0, y: 0 };
+                            ClientToScreen(ch, &mut pt);
+                            let mw = max_width.unwrap_or(960).clamp(320, 1280) as i32;
+                            let tw = cw.min(mw);
+                            let th = ((chh as i64 * tw as i64) / cw as i64).max(64) as i32;
+                            let screen_dc = GetDC(std::ptr::null_mut());
+                            if !screen_dc.is_null() {
+                                let mem_dc = CreateCompatibleDC(screen_dc);
+                                let hbm = CreateCompatibleBitmap(screen_dc, tw, th);
+                                if !mem_dc.is_null() && !hbm.is_null() {
+                                    let old = SelectObject(mem_dc, hbm);
+                                    SetStretchBltMode(mem_dc, 3);
+                                    // Prefer PrintWindow (strictly this game window, zero overlap bleed)
+                                    let mut captured = false;
+                                    let tmp_bm = CreateCompatibleBitmap(screen_dc, cw, chh);
+                                    let tmp_dc = CreateCompatibleDC(screen_dc);
+                                    if !tmp_bm.is_null() && !tmp_dc.is_null() {
+                                        let old2 = SelectObject(tmp_dc, tmp_bm);
+                                        if PrintWindow(ch, tmp_dc, 2) != 0 {
+                                            captured = StretchBlt(mem_dc, 0, 0, tw, th, tmp_dc, 0, 0, cw, chh, 0x00CC0020) != 0;
+                                        }
+                                        SelectObject(tmp_dc, old2);
+                                        DeleteDC(tmp_dc);
+                                        DeleteObject(tmp_bm);
+                                    }
+                                    // Fallback strictly cropped to game client rect (NEVER full desktop!)
+                                    if !captured {
+                                        captured = StretchBlt(mem_dc, 0, 0, tw, th, screen_dc, pt.x, pt.y, cw, chh, 0x00CC0020) != 0;
+                                    }
+                                    SelectObject(mem_dc, old);
+                                    let jpg = if captured {
+                                        encode_hbitmap_to_jpeg_rs(hbm, quality.unwrap_or(72) as u32)
+                                    } else {
+                                        Vec::new()
+                                    };
+                                    DeleteObject(hbm);
+                                    DeleteDC(mem_dc);
+                                    ReleaseDC(std::ptr::null_mut(), screen_dc);
+                                    if !jpg.is_empty() {
+                                        return serde_json::json!({ "ok": true, "jpegBase64": b64_encode_rs(&jpg) });
+                                    }
+                                } else {
+                                    if !hbm.is_null() { DeleteObject(hbm); }
+                                    if !mem_dc.is_null() { DeleteDC(mem_dc); }
+                                    ReleaseDC(std::ptr::null_mut(), screen_dc);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    serde_json::json!({ "ok": false, "jpegBase64": "" })
 }
 
 #[tauri::command]
@@ -4402,7 +4848,7 @@ fn pc_core_embed_status() -> serde_json::Value {
         let alive = st.child_hwnd != 0 && unsafe { IsWindow(st.child_hwnd as *mut std::ffi::c_void) != 0 };
         #[cfg(not(windows))]
         let alive = false;
-        return serde_json::json!({ "active": st.pid > 0, "docked": alive, "pid": st.pid });
+        return serde_json::json!({ "active": st.pid > 0, "docked": alive && st.docked, "pid": st.pid });
     }
     serde_json::json!({ "active": false, "docked": false, "pid": 0 })
 }
@@ -4420,6 +4866,9 @@ fn pc_cores_launch(
     let c = core.to_lowercase();
     let root = pc_cores_root_rs();
     kill_embedded_core_proc();
+    if c == "xemu" && kill_core_processes_by_name("xemu") {
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
     if c == "xemu" {
         let dir = root.join("xemu");
         let bios_dir = dir.join("bios");
@@ -4447,35 +4896,9 @@ fn pc_cores_launch(
                         st.pid = pid;
                         st.child_hwnd = 0;
                         st.parent_hwnd = parent_hwnd;
+                        st.docked = true;
                     }
-                    if parent_hwnd != 0 {
-                        std::thread::spawn(move || {
-                            for _ in 0..100 {
-                                std::thread::sleep(std::time::Duration::from_millis(150));
-                                let still_mine = embedded_core_lock().lock().map(|s| s.pid == pid).unwrap_or(false);
-                                if !still_mine { return; }
-                                let mut ctx = FindPidWindowCtx { target_pid: pid, found_hwnd: 0, best_area: 0 };
-                                unsafe { EnumWindows(enum_find_pid_window, &mut ctx as *mut _ as isize); }
-                                if ctx.found_hwnd != 0 {
-                                    unsafe {
-                                        let ch = ctx.found_hwnd as *mut std::ffi::c_void;
-                                        let par = parent_hwnd as *mut std::ffi::c_void;
-                                        let style = GetWindowLongPtrW(ch, -16); // GWL_STYLE
-                                        let clean = (style & !(0x00CF0000_u32 as isize) & !(0x80000000_u32 as isize)) | (0x40000000_u32 as isize) | (0x10000000_u32 as isize);
-                                        SetWindowLongPtrW(ch, -16, clean);
-                                        SetParent(ch, par);
-                                    }
-                                    if let Ok(mut st) = embedded_core_lock().lock() {
-                                        if st.pid == pid {
-                                            st.child_hwnd = ctx.found_hwnd;
-                                            apply_embedded_window_pos(&st);
-                                        }
-                                    }
-                                    return;
-                                }
-                            }
-                        });
-                    }
+                    dock_owned_overlay_rs(pid, parent_hwnd);
                 }
                 serde_json::json!({ "ok": true, "pid": pid, "embedded": do_embed })
             }
@@ -4512,35 +4935,9 @@ fn pc_cores_launch(
                         st.pid = pid;
                         st.child_hwnd = 0;
                         st.parent_hwnd = parent_hwnd;
+                        st.docked = true;
                     }
-                    if parent_hwnd != 0 {
-                        std::thread::spawn(move || {
-                            for _ in 0..120 {
-                                std::thread::sleep(std::time::Duration::from_millis(150));
-                                let still_mine = embedded_core_lock().lock().map(|s| s.pid == pid).unwrap_or(false);
-                                if !still_mine { return; }
-                                let mut ctx = FindPidWindowCtx { target_pid: pid, found_hwnd: 0, best_area: 0 };
-                                unsafe { EnumWindows(enum_find_pid_window, &mut ctx as *mut _ as isize); }
-                                if ctx.found_hwnd != 0 {
-                                    unsafe {
-                                        let ch = ctx.found_hwnd as *mut std::ffi::c_void;
-                                        let par = parent_hwnd as *mut std::ffi::c_void;
-                                        let style = GetWindowLongPtrW(ch, -16); // GWL_STYLE
-                                        let clean = (style & !(0x00CF0000_u32 as isize) & !(0x80000000_u32 as isize)) | (0x40000000_u32 as isize) | (0x10000000_u32 as isize);
-                                        SetWindowLongPtrW(ch, -16, clean);
-                                        SetParent(ch, par);
-                                    }
-                                    if let Ok(mut st) = embedded_core_lock().lock() {
-                                        if st.pid == pid {
-                                            st.child_hwnd = ctx.found_hwnd;
-                                            apply_embedded_window_pos(&st);
-                                        }
-                                    }
-                                    return;
-                                }
-                            }
-                        });
-                    }
+                    dock_owned_overlay_rs(pid, parent_hwnd);
                 }
                 serde_json::json!({ "ok": true, "pid": pid, "embedded": do_embed, "resolvedRom": final_rom })
             }
@@ -4658,7 +5055,7 @@ fn extract_html_attr_rs(html: &str, attr_name: &str) -> Option<String> {
 
 fn run_curl_to_file_rs(url: &str, part_path: &Path, total_bytes_hint: u64) -> Result<(), String> {
     let _ = fs::remove_file(part_path);
-    let mut child = Command::new("curl.exe")
+    let mut child = Command::new(CURL_BIN)
         .args([
             "-L",
             "-sS",
@@ -4671,7 +5068,7 @@ fn run_curl_to_file_rs(url: &str, part_path: &Path, total_bytes_hint: u64) -> Re
             &part_path.to_string_lossy(),
             url,
         ])
-        .creation_flags(CREATE_NO_WINDOW)
+        .no_window()
         .spawn()
         .map_err(|e| format!("Failed to start curl.exe: {e}"))?;
 
@@ -4767,9 +5164,9 @@ fn station_download_rom(payload: serde_json::Value) -> serde_json::Value {
         let part_path = dest_path.with_extension("mrtpart");
         // Probe Content-Length via HEAD so percentage bar is accurate
         let mut total_hint: u64 = 0;
-        if let Ok(out) = Command::new("curl.exe")
+        if let Ok(out) = Command::new(CURL_BIN)
             .args(["-sSI", "-L", "--connect-timeout", "15", "-A", "Mozilla/5.0", &dl_url])
-            .creation_flags(CREATE_NO_WINDOW)
+            .no_window()
             .output()
         {
             let hdrs = String::from_utf8_lossy(&out.stdout);
@@ -4860,6 +5257,36 @@ fn station_download_rom(payload: serde_json::Value) -> serde_json::Value {
 }
 
 #[tauri::command]
+fn station_delete_rom_file(path: String) -> serde_json::Value {
+    let target = PathBuf::from(path.trim());
+    if !target.is_file() {
+        return serde_json::json!({ "ok": true, "deleted": false });
+    }
+    let Ok(canon_t) = fs::canonicalize(&target) else {
+        return serde_json::json!({ "ok": false, "error": "Invalid file path." });
+    };
+    let base = std::env::var("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| std::env::temp_dir());
+    let roms_root = base.join("mrtcade").join("roms");
+    let cores_root = pc_cores_root_rs();
+    let allowed = [roms_root, cores_root].iter().any(|root| {
+        if let Ok(cr) = fs::canonicalize(root) {
+            canon_t.starts_with(&cr)
+        } else {
+            false
+        }
+    });
+    if !allowed {
+        return serde_json::json!({ "ok": false, "error": "Refusing to delete file outside mrtcade cache directory." });
+    }
+    match fs::remove_file(&canon_t) {
+        Ok(_) => serde_json::json!({ "ok": true, "deleted": true }),
+        Err(e) => serde_json::json!({ "ok": false, "error": e.to_string() }),
+    }
+}
+
+#[tauri::command]
 fn station_download_progress() -> serde_json::Value {
     let st = rom_dl_state().lock().map(|g| g.clone()).unwrap_or_default();
     serde_json::json!({
@@ -4872,6 +5299,349 @@ fn station_download_progress() -> serde_json::Value {
         "filePath": st.file_path,
         "error": st.error,
     })
+}
+
+#[cfg(windows)]
+mod win_tray {
+    use std::ffi::c_void;
+    use std::ptr;
+    use std::sync::{Mutex, OnceLock};
+    use tauri::Manager;
+
+    const WM_USER: u32 = 0x0400;
+    const WM_TRAY: u32 = WM_USER + 77;
+    const WM_LBUTTONUP: isize = 0x0202;
+    const WM_LBUTTONDBLCLK: isize = 0x0203;
+    const WM_RBUTTONUP: isize = 0x0205;
+    const WM_COMMAND: u32 = 0x0111;
+    const WM_APP_SHOW_TRAY: u32 = WM_USER + 78;
+    const WM_APP_HIDE_TRAY: u32 = WM_USER + 79;
+
+    const NIM_ADD: u32 = 0x00000000;
+    const NIM_DELETE: u32 = 0x00000002;
+    const NIF_MESSAGE: u32 = 0x00000001;
+    const NIF_ICON: u32 = 0x00000002;
+    const NIF_TIP: u32 = 0x00000004;
+
+    const MF_STRING: u32 = 0x00000000;
+    const TPM_RIGHTBUTTON: u32 = 0x0002;
+    const ID_OPEN: usize = 1001;
+    const ID_QUIT: usize = 1002;
+
+    #[repr(C)]
+    struct WndClassW {
+        style: u32,
+        lpfn_wnd_proc: extern "system" fn(*mut c_void, u32, usize, isize) -> isize,
+        cb_cls_extra: i32,
+        cb_wnd_extra: i32,
+        h_instance: *mut c_void,
+        h_icon: *mut c_void,
+        h_cursor: *mut c_void,
+        hbr_background: *mut c_void,
+        lpsz_menu_name: *const u16,
+        lpsz_class_name: *const u16,
+    }
+
+    #[repr(C)]
+    struct Point {
+        x: i32,
+        y: i32,
+    }
+
+    #[repr(C)]
+    struct Msg {
+        hwnd: *mut c_void,
+        message: u32,
+        w_param: usize,
+        l_param: isize,
+        time: u32,
+        pt: Point,
+    }
+
+    #[repr(C)]
+    struct NotifyIconDataW {
+        cb_size: u32,
+        h_wnd: *mut c_void,
+        u_id: u32,
+        u_flags: u32,
+        u_callback_message: u32,
+        h_icon: *mut c_void,
+        sz_tip: [u16; 128],
+        dw_state: u32,
+        dw_state_mask: u32,
+        sz_info: [u16; 256],
+        u_version: u32,
+        sz_info_title: [u16; 64],
+        dw_info_flags: u32,
+        guid_item: [u8; 16],
+        h_balloon_icon: *mut c_void,
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetModuleHandleW(name: *const u16) -> *mut c_void;
+    }
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn RegisterClassW(wc: *const WndClassW) -> u16;
+        fn CreateWindowExW(
+            ex_style: u32,
+            class_name: *const u16,
+            window_name: *const u16,
+            style: u32,
+            x: i32,
+            y: i32,
+            w: i32,
+            h: i32,
+            parent: *mut c_void,
+            menu: *mut c_void,
+            instance: *mut c_void,
+            param: *mut c_void,
+        ) -> *mut c_void;
+        fn DefWindowProcW(hwnd: *mut c_void, msg: u32, w: usize, l: isize) -> isize;
+        fn GetMessageW(msg: *mut Msg, hwnd: *mut c_void, min: u32, max: u32) -> i32;
+        fn TranslateMessage(msg: *const Msg) -> i32;
+        fn DispatchMessageW(msg: *const Msg) -> isize;
+        fn PostMessageW(hwnd: *mut c_void, msg: u32, w: usize, l: isize) -> i32;
+        fn CreatePopupMenu() -> *mut c_void;
+        fn AppendMenuW(hmenu: *mut c_void, flags: u32, id: usize, text: *const u16) -> i32;
+        fn TrackPopupMenu(hmenu: *mut c_void, flags: u32, x: i32, y: i32, res: i32, hwnd: *mut c_void, rect: *const c_void) -> i32;
+        fn DestroyMenu(hmenu: *mut c_void) -> i32;
+        fn GetCursorPos(pt: *mut Point) -> i32;
+        fn SetForegroundWindow(hwnd: *mut c_void) -> i32;
+        fn LoadIconW(hinst: *mut c_void, name: *const u16) -> *mut c_void;
+    }
+
+    #[link(name = "shell32")]
+    extern "system" {
+        fn Shell_NotifyIconW(dw_message: u32, lp_data: *mut NotifyIconDataW) -> i32;
+        fn ExtractIconW(hinst: *mut c_void, exe_path: *const u16, icon_index: u32) -> *mut c_void;
+    }
+
+    struct TrayState {
+        hwnd: usize,
+        app: Option<tauri::AppHandle>,
+        icon_added: bool,
+    }
+
+    fn state() -> &'static Mutex<TrayState> {
+        static S: OnceLock<Mutex<TrayState>> = OnceLock::new();
+        S.get_or_init(|| Mutex::new(TrayState { hwnd: 0, app: None, icon_added: false }))
+    }
+
+    fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    unsafe fn make_nid(hwnd: *mut c_void) -> NotifyIconDataW {
+        let mut nid: NotifyIconDataW = std::mem::zeroed();
+        nid.cb_size = std::mem::size_of::<NotifyIconDataW>() as u32;
+        nid.h_wnd = hwnd;
+        nid.u_id = 1;
+        nid.u_flags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+        nid.u_callback_message = WM_TRAY;
+        let exe = std::env::current_exe().ok();
+        let mut hicon: *mut c_void = ptr::null_mut();
+        if let Some(p) = exe {
+            let pw = wide(&p.to_string_lossy());
+            let ex = ExtractIconW(GetModuleHandleW(ptr::null()), pw.as_ptr(), 0);
+            if (ex as usize) > 1 {
+                hicon = ex;
+            }
+        }
+        if hicon.is_null() {
+            hicon = LoadIconW(ptr::null_mut(), 32512usize as *const u16); // IDI_APPLICATION
+        }
+        nid.h_icon = hicon;
+        let tip = "mrtcade (System Tray)";
+        for (i, ch) in tip.encode_utf16().take(127).enumerate() {
+            nid.sz_tip[i] = ch;
+        }
+        nid
+    }
+
+    fn restore_main_window() {
+        hide_tray();
+        if let Ok(st) = state().lock() {
+            if let Some(ref app) = st.app {
+                if let Some(w) = app.get_webview_window("main") {
+                    let _ = w.show();
+                    let _ = w.unminimize();
+                    let _ = w.set_focus();
+                }
+            }
+        }
+    }
+
+    fn quit_app() {
+        hide_tray();
+        crate::lrps2_host::lrps2_stop();
+        if let Ok(st) = state().lock() {
+            if let Some(ref app) = st.app {
+                app.exit(0);
+            }
+        }
+    }
+
+    extern "system" fn wnd_proc(hwnd: *mut c_void, msg: u32, w: usize, l: isize) -> isize {
+        unsafe {
+            match msg {
+                WM_APP_SHOW_TRAY => {
+                    if let Ok(mut st) = state().lock() {
+                        if !st.icon_added {
+                            let mut nid = make_nid(hwnd);
+                            Shell_NotifyIconW(NIM_ADD, &mut nid);
+                            st.icon_added = true;
+                        }
+                    }
+                    0
+                }
+                WM_APP_HIDE_TRAY => {
+                    if let Ok(mut st) = state().lock() {
+                        if st.icon_added {
+                            let mut nid: NotifyIconDataW = std::mem::zeroed();
+                            nid.cb_size = std::mem::size_of::<NotifyIconDataW>() as u32;
+                            nid.h_wnd = hwnd;
+                            nid.u_id = 1;
+                            Shell_NotifyIconW(NIM_DELETE, &mut nid);
+                            st.icon_added = false;
+                        }
+                    }
+                    0
+                }
+                WM_TRAY => {
+                    if l == WM_LBUTTONUP || l == WM_LBUTTONDBLCLK {
+                        restore_main_window();
+                    } else if l == WM_RBUTTONUP {
+                        let hmenu = CreatePopupMenu();
+                        if !hmenu.is_null() {
+                            let open_txt = wide("Open mrtcade");
+                            let quit_txt = wide("Quit mrtcade");
+                            AppendMenuW(hmenu, MF_STRING, ID_OPEN, open_txt.as_ptr());
+                            AppendMenuW(hmenu, MF_STRING, ID_QUIT, quit_txt.as_ptr());
+                            let mut pt = Point { x: 0, y: 0 };
+                            GetCursorPos(&mut pt);
+                            SetForegroundWindow(hwnd);
+                            TrackPopupMenu(hmenu, TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, ptr::null());
+                            DestroyMenu(hmenu);
+                        }
+                    }
+                    0
+                }
+                WM_COMMAND => {
+                    let cmd = w & 0xffff;
+                    if cmd == ID_OPEN {
+                        restore_main_window();
+                    } else if cmd == ID_QUIT {
+                        quit_app();
+                    }
+                    0
+                }
+                _ => DefWindowProcW(hwnd, msg, w, l),
+            }
+        }
+    }
+
+    fn ensure_thread() -> usize {
+        if let Ok(st) = state().lock() {
+            if st.hwnd != 0 {
+                return st.hwnd;
+            }
+        }
+        let (tx, rx) = std::sync::mpsc::channel::<usize>();
+        std::thread::spawn(move || unsafe {
+            let hinst = GetModuleHandleW(ptr::null());
+            let cls = wide("MrtcadeTrayHostWnd");
+            let wc = WndClassW {
+                style: 0,
+                lpfn_wnd_proc: wnd_proc,
+                cb_cls_extra: 0,
+                cb_wnd_extra: 0,
+                h_instance: hinst,
+                h_icon: ptr::null_mut(),
+                h_cursor: ptr::null_mut(),
+                hbr_background: ptr::null_mut(),
+                lpsz_menu_name: ptr::null(),
+                lpsz_class_name: cls.as_ptr(),
+            };
+            RegisterClassW(&wc);
+            let title = wide("mrtcade_tray");
+            let hwnd = CreateWindowExW(
+                0,
+                cls.as_ptr(),
+                title.as_ptr(),
+                0,
+                0,
+                0,
+                0,
+                0,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                hinst,
+                ptr::null_mut(),
+            );
+            if let Ok(mut st) = state().lock() {
+                st.hwnd = hwnd as usize;
+            }
+            let _ = tx.send(hwnd as usize);
+            let mut msg: Msg = std::mem::zeroed();
+            while GetMessageW(&mut msg, ptr::null_mut(), 0, 0) > 0 {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        });
+        rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap_or(0)
+    }
+
+    pub fn show_tray(app: tauri::AppHandle) {
+        if let Ok(mut st) = state().lock() {
+            st.app = Some(app);
+        }
+        let hwnd = ensure_thread();
+        if hwnd != 0 {
+            unsafe {
+                PostMessageW(hwnd as *mut c_void, WM_APP_SHOW_TRAY, 0, 0);
+            }
+        }
+    }
+
+    pub fn hide_tray() {
+        let hwnd = state().lock().map(|st| st.hwnd).unwrap_or(0);
+        if hwnd != 0 {
+            unsafe {
+                PostMessageW(hwnd as *mut c_void, WM_APP_HIDE_TRAY, 0, 0);
+            }
+        }
+    }
+}
+
+#[tauri::command]
+fn window_minimize(app: tauri::AppHandle) -> serde_json::Value {
+    #[cfg(windows)]
+    {
+        if let Some(w) = app.get_webview_window("main") {
+            let _ = w.hide();
+        }
+        win_tray::show_tray(app);
+        return serde_json::json!({ "ok": true, "tray": true });
+    }
+    #[cfg(not(windows))]
+    {
+        if let Some(w) = app.get_webview_window("main") {
+            let _ = w.minimize();
+        }
+        serde_json::json!({ "ok": true, "tray": false })
+    }
+}
+
+#[tauri::command]
+fn window_close(app: tauri::AppHandle) -> serde_json::Value {
+    #[cfg(windows)]
+    win_tray::hide_tray();
+    lrps2_host::lrps2_stop();
+    app.exit(0);
+    serde_json::json!({ "ok": true })
 }
 
 fn main() {
@@ -4932,6 +5702,8 @@ fn main() {
             load_prefs,
             save_prefs,
             set_fullscreen,
+            window_minimize,
+            window_close,
             set_discord_presence,
             station_load_config,
             station_save_config,
@@ -4948,6 +5720,7 @@ fn main() {
             station_launch,
             station_download_rom,
             station_download_progress,
+            station_delete_rom_file,
             station_active,
             station_kill,
             remote_inject_input,
@@ -4959,9 +5732,22 @@ fn main() {
             pc_cores_import_bios,
             pc_cores_launch,
             pc_core_embed_bounds,
+            pc_core_embed_toggle_dock,
+            pc_core_capture_frame,
             pc_core_embed_stop,
             pc_core_embed_status,
-            pc_cores_savestate
+            pc_cores_savestate,
+            lrps2_host::lrps2_status,
+            lrps2_host::lrps2_install,
+            lrps2_host::lrps2_start,
+            lrps2_host::lrps2_stop,
+            lrps2_host::lrps2_poll_frame,
+            lrps2_host::lrps2_set_input,
+            lrps2_host::lrps2_set_volume,
+            lrps2_host::lrps2_set_paused,
+            lrps2_host::lrps2_reset,
+            lrps2_host::lrps2_save_state,
+            lrps2_host::lrps2_load_state
         ])
         .run(tauri::generate_context!())
         .expect("mrtcade Rust masaüstü uygulaması başlatılamadı");

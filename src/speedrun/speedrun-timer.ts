@@ -1,4 +1,5 @@
 import type { EmulatorCore } from '../types';
+import { readScoreFromDb } from './score-db';
 
 export interface SpeedrunRamRule {
   /** RAM address (e.g. 0x075F for SMB1 world, 0x0030 for Contra stage) */
@@ -80,46 +81,13 @@ export interface SpeedrunSnapshot {
   lastSplitTimeMs: number | null;
 }
 
-export function readLiveGameScore(core: EmulatorCore | null, romName: string, consoleType: string): number | null {
-  if (!core || typeof core.readRamByte !== 'function') return null;
-  if (consoleType !== 'nes') return null;
-  const low = String(romName || '').toLowerCase();
-  if (low.includes('contra')) {
-    const demoMode = core.readRamByte(0x001c);
-    const gameRoutine = core.readRamByte(0x0018);
-    // Ignore title screen, attract demo mode, and uninitialized power-on RAM
-    if (demoMode !== 0 || gameRoutine === null || gameRoutine < 2 || gameRoutine > 8) return null;
-    const lo = core.readRamByte(0x07e2);
-    const hi = core.readRamByte(0x07e3);
-    if (lo === null || hi === null) return null;
-    if (lo === 0xff && hi === 0xff) return null;
-    const score = ((hi << 8) | lo) * 100;
-    return score > 0 && score < 5_000_000 ? score : null;
-  }
-  if (low.includes('super mario') || low.includes('smb')) {
-    let score = 0;
-    for (let i = 0; i < 6; i++) {
-      const d = core.readRamByte(0x07dd + i);
-      if (d === null || d > 9) return null;
-      score = score * 10 + d;
-    }
-    score *= 10;
-    return score > 0 && score < 9_999_990 ? score : null;
-  }
-  if (low.includes('tetris')) {
-    const b0 = core.readRamByte(0x0053);
-    const b1 = core.readRamByte(0x0054);
-    const b2 = core.readRamByte(0x0055);
-    const phase = core.readRamByte(0x00c0);
-    if (b0 === null || b1 === null || b2 === null) return null;
-    if (phase !== null && phase === 0) return null;
-    const isBcd = (x: number) => ((x >> 4) & 0x0f) <= 9 && (x & 0x0f) <= 9;
-    if (!isBcd(b0) || !isBcd(b1) || !isBcd(b2)) return null;
-    const bcd = (x: number) => ((x >> 4) & 0x0f) * 10 + (x & 0x0f);
-    const score = bcd(b2) * 10000 + bcd(b1) * 100 + bcd(b0);
-    return score > 0 && score < 999_999 ? score : null;
-  }
-  return null;
+export function readLiveGameScore(
+  core: EmulatorCore | null,
+  romName: string,
+  consoleType: string,
+  romHash = ''
+): number | null {
+  return readScoreFromDb(core, romName, consoleType, romHash);
 }
 
 export function formatRunTime(ms: number): string {
@@ -144,9 +112,12 @@ export class SpeedrunTimer {
   private rtaStartMs = 0;
   private rtaAccumMs = 0;
   private running = false;
+  private manuallyPaused = false;
   private finished = false;
   private splitIndex = 0;
   private splitTimesMs: number[] = [];
+  private externalCategory = '';
+  private externalWrLabel = '';
   private prevRam = new Map<number, number>();
   private lastDeltaMs: number | null = null;
   private lastIsGold = false;
@@ -193,6 +164,7 @@ export class SpeedrunTimer {
 
   public start(): void {
     if (this.running) return;
+    this.manuallyPaused = false;
     this.running = true;
     this.finished = false;
     this.rtaStartMs = performance.now();
@@ -204,11 +176,48 @@ export class SpeedrunTimer {
     this.running = false;
   }
 
+  public toggleStartPause(): boolean {
+    if (this.running) {
+      this.manuallyPaused = true;
+      this.pause();
+      return false;
+    }
+    this.manuallyPaused = false;
+    this.start();
+    return true;
+  }
+
+  public setExternalSplits(splits: string[], category = '', wrLabel = ''): void {
+    if (!this.splitter) return;
+    if (splits.length > 0 && this.splitter.id === 'manual') {
+      this.splitter = {
+        ...this.splitter,
+        splits: splits.map((name) => ({ name })),
+      };
+    }
+    this.externalCategory = category;
+    this.externalWrLabel = wrLabel;
+  }
+
+  public getSplitsDisplay(): { category: string; wrLabel: string; items: Array<{ name: string; timeMs: number | null; active: boolean }> } {
+    const splits = this.splitter?.splits || [];
+    return {
+      category: this.externalCategory,
+      wrLabel: this.externalWrLabel,
+      items: splits.map((sp, i) => ({
+        name: sp.name,
+        timeMs: typeof this.splitTimesMs[i] === 'number' ? this.splitTimesMs[i] : null,
+        active: !this.finished && i === this.splitIndex,
+      })),
+    };
+  }
+
   public reset(): void {
     this.frameCount = 0;
     this.rtaStartMs = performance.now();
     this.rtaAccumMs = 0;
     this.running = false;
+    this.manuallyPaused = false;
     this.finished = false;
     this.splitIndex = 0;
     this.splitTimesMs = [];
@@ -269,7 +278,7 @@ export class SpeedrunTimer {
   }
 
   public onFrame(core: EmulatorCore | null, paused: boolean): void {
-    if (paused || this.finished) return;
+    if (paused || this.finished || this.manuallyPaused) return;
     if (!this.running) {
       // Auto-start timer on first unpaused game frame
       this.start();
@@ -325,5 +334,101 @@ export class SpeedrunTimer {
       splitterTitle: this.splitter?.title || 'Run',
       lastSplitTimeMs: this.lastSplitTimeMs,
     };
+  }
+}
+
+const SRC_CACHE_PREFIX = 'mrtcade.srcSplits.v1.';
+
+export interface SpeedrunComSplitsResult {
+  gameName: string;
+  category: string;
+  splits: string[];
+  wrLabel: string;
+  weblink: string;
+}
+
+/**
+ * Fetches real stage/level splits, primary category, and World Record time
+ * from the public speedrun.com REST API v1 (no API key required, 24h localStorage cache).
+ */
+export async function fetchSpeedrunComSplits(romName: string): Promise<SpeedrunComSplitsResult | null> {
+  const clean = String(romName || '')
+    .replace(/\.[^.]+$/, '')
+    .replace(/\([^)]*\)/g, '')
+    .replace(/\[[^\]]*\]/g, '')
+    .replace(/[_-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (clean.length < 2) return null;
+
+  const cacheKey = SRC_CACHE_PREFIX + clean.toLowerCase();
+  try {
+    const raw = localStorage.getItem(cacheKey);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && Date.now() - Number(parsed.ts || 0) < 86_400_000) {
+        return parsed.data as SpeedrunComSplitsResult | null;
+      }
+    }
+  } catch {}
+
+  try {
+    const ac = new AbortController();
+    const timer = window.setTimeout(() => ac.abort(), 6000);
+    const res = await fetch(
+      `https://www.speedrun.com/api/v1/games?name=${encodeURIComponent(clean)}&max=3&embed=levels,categories`,
+      { signal: ac.signal }
+    );
+    clearTimeout(timer);
+    if (!res.ok) return null;
+    const json = await res.json();
+    const games = Array.isArray(json?.data) ? json.data : [];
+    if (!games.length) {
+      try { localStorage.setItem(cacheKey, JSON.stringify({ ts: Date.now(), data: null })); } catch {}
+      return null;
+    }
+    const lowClean = clean.toLowerCase();
+    const g =
+      games.find((x: any) => String(x?.names?.international || '').toLowerCase() === lowClean) ||
+      games[0];
+
+    const levels: string[] = Array.isArray(g?.levels?.data)
+      ? g.levels.data.map((lv: any) => String(lv?.name || '').trim()).filter(Boolean).slice(0, 24)
+      : [];
+    const cats: any[] = Array.isArray(g?.categories?.data)
+      ? g.categories.data.filter((c: any) => c?.type === 'per-game' && !c?.miscellaneous)
+      : [];
+    const primaryCat = cats[0] || g?.categories?.data?.[0];
+    const categoryName = String(primaryCat?.name || 'Any%');
+
+    let wrLabel = '';
+    if (g?.id && primaryCat?.id) {
+      try {
+        const ac2 = new AbortController();
+        const t2 = window.setTimeout(() => ac2.abort(), 4000);
+        const lbRes = await fetch(
+          `https://www.speedrun.com/api/v1/leaderboards/${encodeURIComponent(g.id)}/category/${encodeURIComponent(primaryCat.id)}?top=1`,
+          { signal: ac2.signal }
+        );
+        clearTimeout(t2);
+        if (lbRes.ok) {
+          const lb = await lbRes.json();
+          const sec = Number(lb?.data?.runs?.[0]?.run?.times?.primary_t || 0);
+          if (sec > 0) wrLabel = `WR ${formatRunTime(sec * 1000)}`;
+        }
+      } catch {}
+    }
+
+    const result: SpeedrunComSplitsResult = {
+      gameName: String(g?.names?.international || clean),
+      category: categoryName,
+      splits: levels.length > 0 ? levels : ['Early Game', 'Mid Game', 'Final Boss / Finish'],
+      wrLabel,
+      weblink: String(g?.weblink || ''),
+    };
+    try { localStorage.setItem(cacheKey, JSON.stringify({ ts: Date.now(), data: result })); } catch {}
+    return result;
+  } catch {
+    return null;
   }
 }

@@ -109,6 +109,10 @@ export interface BigPictureHostBridge {
   openFriendsDrawer: () => void;
   openRemotePlay: () => void;
   openOwnProfile: () => void;
+  switchAccountOrSignOut?: () => Promise<void>;
+  toggleAppFullscreen?: () => Promise<void>;
+  minimizeApp?: () => Promise<void>;
+  closeApp?: () => Promise<void>;
   getStationAllSystems: () => StationSystemDef[];
   getStationCustomSystems: () => CustomStationSystem[];
   getStationGames: () => StationScannedGame[];
@@ -165,6 +169,8 @@ export class BigPictureController {
   private bridge: BigPictureHostBridge;
   private active = false;
   private inGameOverlayOpen = false;
+  private powerMenuOpen = false;
+  private powerMenuIndex = 0;
   private bootTimer: number | null = null;
   private bootStartedAt = 0;
   private bootCanvasStop: (() => void) | null = null;
@@ -376,7 +382,18 @@ export class BigPictureController {
 
   private bindDom(): void {
     this.el('btn-big-picture')?.addEventListener('click', () => this.toggle());
-    this.el('bp-btn-exit')?.addEventListener('click', () => this.exit());
+    this.el('bp-power-btn')?.addEventListener('click', () => this.openPowerMenu());
+    this.el('bp-pm-backdrop')?.addEventListener('click', () => this.closePowerMenu());
+    document.querySelectorAll<HTMLButtonElement>('[data-bp-power]').forEach((btn, idx) => {
+      btn.addEventListener('mouseenter', () => {
+        this.powerMenuIndex = idx;
+        this.syncPowerMenuFocus();
+      });
+      btn.addEventListener('click', () => {
+        const act = btn.dataset.bpPower || 'cancel';
+        this.executePowerAction(act);
+      });
+    });
     this.el('bp-ext-kill')?.addEventListener('click', () => {
       void this.bridge.killActiveStationGame();
     });
@@ -422,6 +439,13 @@ export class BigPictureController {
     this.el('bp-online-pill')?.addEventListener('click', () => {
       this.playSfx('tab');
       this.setTab('lobby');
+    });
+    document.getElementById('s-bp-layout')?.addEventListener('change', (e) => {
+      const v = (e.target as HTMLSelectElement).value as 'ps5' | 'ps3-xmb' | 'ps4-orbis' | 'xbox-dash';
+      this.bridge.updateSettings({ bpLayout: v });
+      this.applyLayout();
+      this.updatePromptBar();
+      this.syncFocusVisuals(true);
     });
     this.el('bp-remote-play-btn')?.addEventListener('click', () => {
       this.playSfx('select');
@@ -689,6 +713,27 @@ export class BigPictureController {
         return;
       }
 
+      // Power / Quick Actions Menu captures navigation while open
+      if (this.powerMenuOpen) {
+        if (e.code === 'ArrowDown') {
+          e.preventDefault();
+          this.movePowerMenuFocus(1);
+        } else if (e.code === 'ArrowUp') {
+          e.preventDefault();
+          this.movePowerMenuFocus(-1);
+        } else if (e.code === 'Enter' || e.code === 'Space') {
+          e.preventDefault();
+          const items = this.getPowerMenuItems();
+          const act = items[this.powerMenuIndex]?.dataset.bpPower || 'cancel';
+          this.executePowerAction(act);
+        } else if (e.code === 'Escape' || e.code === 'Backspace') {
+          e.preventDefault();
+          this.playSfx('back');
+          this.closePowerMenu();
+        }
+        return;
+      }
+
       // When embedded Settings or Downloads tab is active, allow Q/E/Esc navigation cleanly
       if (this.activeTab === 'settings' || this.activeTab === 'downloads') {
         if (e.code === 'KeyE' || e.code === 'PageDown') {
@@ -724,8 +769,23 @@ export class BigPictureController {
         }
       }
 
-      // Main Big Picture Surface Navigation
-      if (e.code === 'ArrowRight') {
+      // Main Big Picture Surface Navigation (layout-aware: PS3 XMB uses Up/Down for games, Left/Right for categories!)
+      const isXmb = this.getActiveLayout() === 'ps3-xmb';
+      if (isXmb) {
+        if (e.code === 'ArrowDown') {
+          e.preventDefault();
+          this.moveFocus(1);
+        } else if (e.code === 'ArrowUp') {
+          e.preventDefault();
+          this.moveFocus(-1);
+        } else if (e.code === 'ArrowRight' || e.code === 'KeyE' || e.code === 'PageDown') {
+          e.preventDefault();
+          this.cycleTab(1);
+        } else if (e.code === 'ArrowLeft' || e.code === 'KeyQ' || e.code === 'PageUp') {
+          e.preventDefault();
+          this.cycleTab(-1);
+        }
+      } else if (e.code === 'ArrowRight') {
         e.preventDefault();
         this.moveFocus(1);
       } else if (e.code === 'ArrowLeft') {
@@ -743,7 +803,8 @@ export class BigPictureController {
       } else if (e.code === 'KeyQ' || e.code === 'PageUp') {
         e.preventDefault();
         this.cycleTab(-1);
-      } else if (e.code === 'Enter' || e.code === 'Space') {
+      }
+      if (e.code === 'Enter' || e.code === 'Space') {
         e.preventDefault();
         e.stopPropagation();
         (document.activeElement as HTMLElement | null)?.blur?.();
@@ -769,7 +830,7 @@ export class BigPictureController {
           this.focusedIndex = 0;
           this.renderCurrentTab();
         } else {
-          this.exit();
+          this.openPowerMenu();
         }
       }
     });
@@ -934,11 +995,132 @@ export class BigPictureController {
     }
   }
 
+  private getActiveLayout(): 'ps5' | 'ps3-xmb' | 'ps4-orbis' | 'xbox-dash' {
+    const raw = String(this.bridge.getSettings().bpLayout || 'ps5');
+    if (raw === 'ps3-xmb' || raw === 'ps4-orbis' || raw === 'xbox-dash') return raw;
+    return 'ps5';
+  }
+
+  public applyLayout(): void {
+    const layout = this.getActiveLayout();
+    const root = this.el('bp-root');
+    if (root) {
+      root.dataset.bpLayout = layout;
+      root.dataset.bpTab = this.activeTab;
+    }
+    const ov = this.el('bp-ingame-overlay');
+    if (ov) ov.dataset.bpLayout = layout;
+  }
+
+  private getPowerMenuItems(): HTMLButtonElement[] {
+    return Array.from(document.querySelectorAll<HTMLButtonElement>('#bp-power-menu [data-bp-power]'));
+  }
+
+  private syncPowerMenuFocus(): void {
+    const items = this.getPowerMenuItems();
+    if (!items.length) return;
+    this.powerMenuIndex = ((this.powerMenuIndex % items.length) + items.length) % items.length;
+    items.forEach((btn, i) => btn.classList.toggle('focused', i === this.powerMenuIndex));
+  }
+
+  public openPowerMenu(): void {
+    const el = this.el('bp-power-menu');
+    if (!el) {
+      this.exit();
+      return;
+    }
+    this.powerMenuOpen = true;
+    this.powerMenuIndex = 0;
+    el.classList.remove('hidden');
+    this.syncPowerMenuFocus();
+    this.playSfx('select');
+  }
+
+  public closePowerMenu(): void {
+    this.powerMenuOpen = false;
+    this.el('bp-power-menu')?.classList.add('hidden');
+  }
+
+  private movePowerMenuFocus(delta: number): void {
+    const items = this.getPowerMenuItems();
+    if (!items.length) return;
+    this.powerMenuIndex = ((this.powerMenuIndex + delta) % items.length + items.length) % items.length;
+    this.syncPowerMenuFocus();
+    this.playSfx('move');
+  }
+
+  private executePowerAction(action: string): void {
+    this.playSfx(action === 'cancel' ? 'back' : 'select');
+    this.closePowerMenu();
+    if (action === 'normal') {
+      this.exit();
+    } else if (action === 'minimize') {
+      this.pauseBackgroundMedia();
+      void this.bridge.minimizeApp?.();
+    } else if (action === 'account') {
+      void this.bridge.switchAccountOrSignOut?.();
+    } else if (action === 'exit') {
+      this.pauseBackgroundMedia();
+      void this.bridge.closeApp?.();
+    }
+  }
+
+  private renderActivityCards(entry: BpEntry | undefined): void {
+    const host = this.el('bp-activity-cards');
+    if (!host) return;
+    if (!entry || (entry.kind !== 'local' && entry.kind !== 'server')) {
+      host.classList.add('hidden');
+      host.innerHTML = '';
+      return;
+    }
+    host.classList.remove('hidden');
+    host.innerHTML = '';
+
+    let bestScore = '—';
+    try {
+      const raw = localStorage.getItem('mrtcade.highscores.v1');
+      if (raw) {
+        const arr = JSON.parse(raw);
+        if (Array.isArray(arr)) {
+          const hit = arr.find(
+            (x: any) => String(x?.game || '').toLowerCase() === entry.title.toLowerCase()
+          );
+          if (hit && Number(hit.score) > 0) bestScore = Number(hit.score).toLocaleString();
+        }
+      }
+    } catch {}
+
+    const roomsCount = this.bridge.getLobbyRooms().length;
+    const mkCard = (kicker: string, val: string, sub: string, onClick?: () => void) => {
+      const card = document.createElement(onClick ? 'button' : 'div');
+      if (card instanceof HTMLButtonElement) card.type = 'button';
+      card.className = 'bp-act-card' + (onClick ? ' clickable' : '');
+      const k = document.createElement('small');
+      k.textContent = kicker;
+      const v = document.createElement('strong');
+      v.textContent = val;
+      const s = document.createElement('span');
+      s.textContent = sub;
+      card.append(k, v, s);
+      if (onClick) card.addEventListener('click', onClick);
+      host.appendChild(card);
+    };
+
+    mkCard('HIGH SCORE', bestScore, bestScore === '—' ? 'Play to set a record' : 'Personal best');
+    mkCard('PLAYTIME', entry.playTimeLabel || (entry.kind === 'local' ? 'Cached' : 'Server'), entry.badge);
+    if (entry.hostAction) {
+      mkCard('NETPLAY', `${roomsCount} Live`, 'Start P2P Lobby', () => this.triggerEntry(entry, true));
+    } else {
+      mkCard('LIVE ROOMS', `${roomsCount} Active`, 'Open Lobby Browser', () => this.setTab('lobby'));
+    }
+  }
+
   private showMainSurface(): void {
     if (!this.active) return;
     document.body.classList.remove('bp-playing', 'bp-room-drawer');
     this.el('bp-root')?.classList.remove('hidden');
     this.el('bp-ingame-trigger')?.classList.add('hidden');
+    this.applyLayout();
     this.setInGameOverlay(false);
     this.renderCurrentTab();
   }
@@ -1085,6 +1267,8 @@ export class BigPictureController {
 
   public setTab(tab: BpTabId): void {
     this.activeTab = tab;
+    const root = this.el('bp-root');
+    if (root) root.dataset.bpTab = tab;
     if (tab !== 'systems') this.selectedSystemId = null;
     if (tab !== 'archives') {
       this.selectedArchiveSource = null;
@@ -2583,15 +2767,22 @@ export class BigPictureController {
     if (bpShell && bpShell.scrollLeft !== 0) bpShell.scrollLeft = 0;
 
     const shelf = this.el('bp-carousel');
+    const isXmb = this.getActiveLayout() === 'ps3-xmb';
     if (shelf) {
       shelf.querySelectorAll<HTMLElement>('.bp-card').forEach((card, i) => {
         const isFoc = i === this.focusedIndex;
         card.classList.toggle('focused', isFoc);
         if (isFoc && scrollIntoView) {
-          const targetLeft = card.offsetLeft - (shelf.clientWidth - card.offsetWidth) / 2;
-          const maxScroll = Math.max(0, shelf.scrollWidth - shelf.clientWidth);
-          const clamped = Math.max(0, Math.min(maxScroll, targetLeft));
-          shelf.scrollTo({ left: clamped, behavior: 'smooth' });
+          if (isXmb) {
+            const targetTop = card.offsetTop - (shelf.clientHeight - card.offsetHeight) / 2;
+            const maxTop = Math.max(0, shelf.scrollHeight - shelf.clientHeight);
+            shelf.scrollTo({ top: Math.max(0, Math.min(maxTop, targetTop)), behavior: 'smooth' });
+          } else {
+            const targetLeft = card.offsetLeft - (shelf.clientWidth - card.offsetWidth) / 2;
+            const maxScroll = Math.max(0, shelf.scrollWidth - shelf.clientWidth);
+            const clamped = Math.max(0, Math.min(maxScroll, targetLeft));
+            shelf.scrollTo({ left: clamped, behavior: 'smooth' });
+          }
         }
       });
     }
@@ -2670,7 +2861,9 @@ export class BigPictureController {
       } else {
         this.stopBgVideo();
       }
+      this.renderActivityCards(entry);
     } else {
+      this.renderActivityCards(undefined);
       this.stopBgVideo();
     }
   }
@@ -3544,10 +3737,16 @@ export class BigPictureController {
       clk.textContent = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     }
     const onlineTxt = this.el('bp-online-txt');
+    const onlinePill = this.el('bp-online-pill');
     if (onlineTxt) {
       const n = this.bridge.getOnlineCount();
       const rooms = this.bridge.getLobbyRooms().length;
-      onlineTxt.textContent = rooms > 0 ? `${n} ${this.tx().widgetOnline} · ${rooms}` : `${n} ${this.tx().widgetOnline}`;
+      onlineTxt.textContent = rooms > 0 ? `${n} · ${rooms}` : `${n}`;
+      if (onlinePill) {
+        onlinePill.title = rooms > 0
+          ? `${n} ${this.tx().widgetOnline} · ${rooms} rooms`
+          : `${n} ${this.tx().widgetOnline}`;
+      }
     }
     const prof = this.bridge.getProfile();
     const nickEl = this.el('bp-nick');
@@ -3557,7 +3756,14 @@ export class BigPictureController {
       if (prof.profilePhoto) {
         avEl.innerHTML = `<img src="${prof.profilePhoto}" alt="" />`;
       } else {
-        avEl.innerHTML = svgIcon(avatarIconName(prof.avatarId));
+        const initials = (prof.nick || 'P')
+          .trim()
+          .split(/\s+/)
+          .map((w) => w[0] || '')
+          .join('')
+          .toUpperCase()
+          .slice(0, 2) || 'P';
+        avEl.textContent = initials;
       }
     }
   }
@@ -3567,18 +3773,33 @@ export class BigPictureController {
     const padLabel = this.el('bp-pad-label');
     if (!host) return;
     const t = this.t();
+    const layoutTag = ({ ps5: 'Horizon', 'ps3-xmb': 'Wave', 'ps4-orbis': 'Ribbon', 'xbox-dash': 'Blade' } as Record<string, string>)[this.getActiveLayout()] || 'Horizon';
+    const kbSvg = '<svg class="i" viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M8 14h8"/></svg>';
+    const padSvg = '<svg class="i" viewBox="0 0 24 24"><path d="M6 11h4M8 9v4M15 12h.01M18 10h.01"/><path d="M17.32 5H6.68a4 4 0 0 0-3.978 3.59c-.006.052-.01.101-.017.152C2.604 9.416 2 14.456 2 16a3 3 0 0 0 3 3c1 0 1.5-.5 2-1l1.414-1.414A2 2 0 0 1 9.828 16h4.344a2 2 0 0 1 1.414.586L17 18c.5.5 1 1 2 1a3 3 0 0 0 3-3c0-1.545-.604-6.584-.685-7.258-.007-.05-.011-.1-.017-.151A4 4 0 0 0 17.32 5z"/></svg>';
     if (this.padStyle === 'ps') {
-      if (padLabel) padLabel.textContent = t.padPs;
+      if (padLabel) {
+        padLabel.innerHTML = padSvg;
+        padLabel.title = t.padPs;
+        padLabel.classList.add('pad-connected');
+      }
       host.innerHTML =
-        `<span><kbd>${svgIcon('ps-cross', 'i', 12)}</kbd> ${t.promptSelect}</span><span><kbd>${svgIcon('ps-circle', 'i', 12)}</kbd> ${t.promptBack}</span><span><kbd>${svgIcon('ps-square', 'i', 12)}</kbd> ${t.promptHost}</span><span><kbd>L1/R1</kbd> ${t.promptTab}</span><span><kbd>L1+R1+Start</kbd> ${t.promptQuickMenu}</span>`;
+        `<span><kbd>${svgIcon('ps-cross', 'i', 12)}</kbd> ${t.promptSelect}</span><span><kbd>${svgIcon('ps-circle', 'i', 12)}</kbd> ${t.promptBack}</span><span><kbd>${svgIcon('ps-square', 'i', 12)}</kbd> ${t.promptHost}</span><span><kbd>L1/R1</kbd> ${t.promptTab}</span><span><kbd>L1+R1+Start</kbd> ${t.promptQuickMenu}</span><span class="bp-prompt-layout">${layoutTag}</span>`;
     } else if (this.padStyle === 'xbox') {
-      if (padLabel) padLabel.textContent = t.padXbox;
+      if (padLabel) {
+        padLabel.innerHTML = padSvg;
+        padLabel.title = t.padXbox;
+        padLabel.classList.add('pad-connected');
+      }
       host.innerHTML =
-        `<span><kbd>A</kbd> ${t.promptSelect}</span><span><kbd>B</kbd> ${t.promptBack}</span><span><kbd>X</kbd> ${t.promptHost}</span><span><kbd>LB/RB</kbd> ${t.promptTab}</span><span><kbd>LB+RB+Start</kbd> ${t.promptQuickMenu}</span>`;
+        `<span><kbd>A</kbd> ${t.promptSelect}</span><span><kbd>B</kbd> ${t.promptBack}</span><span><kbd>X</kbd> ${t.promptHost}</span><span><kbd>LB/RB</kbd> ${t.promptTab}</span><span><kbd>LB+RB+Start</kbd> ${t.promptQuickMenu}</span><span class="bp-prompt-layout">${layoutTag}</span>`;
     } else {
-      if (padLabel) padLabel.textContent = t.padKb;
+      if (padLabel) {
+        padLabel.innerHTML = kbSvg;
+        padLabel.title = t.padKb;
+        padLabel.classList.remove('pad-connected');
+      }
       host.innerHTML =
-        `<span><kbd>← →</kbd> ${t.promptNav}</span><span><kbd>Enter</kbd> ${t.promptSelect}</span><span><kbd>X</kbd> ${t.promptHost}</span><span><kbd>Q / E</kbd> ${t.promptTab}</span><span><kbd>Shift+Tab</kbd> ${t.promptInGame}</span><span><kbd>Esc</kbd> ${t.promptExit}</span>`;
+        `<span><kbd>${this.getActiveLayout() === 'ps3-xmb' ? '↑ ↓' : '← →'}</kbd> ${t.promptNav}</span><span><kbd>Enter</kbd> ${t.promptSelect}</span><span><kbd>X</kbd> ${t.promptHost}</span><span><kbd>${this.getActiveLayout() === 'ps3-xmb' ? '← →' : 'Q / E'}</kbd> ${t.promptTab}</span><span><kbd>Shift+Tab</kbd> ${t.promptInGame}</span><span><kbd>Esc</kbd> Quick Actions</span><span class="bp-prompt-layout">${layoutTag}</span>`;
     }
   }
 
@@ -3655,6 +3876,23 @@ export class BigPictureController {
             if (justPressed(0) || justPressed(1) || justPressed(9)) {
               this.finishBoot(true);
             }
+          } else if (this.powerMenuOpen) {
+            if (justPressed(12)) this.movePowerMenuFocus(-1);
+            if (justPressed(13)) this.movePowerMenuFocus(1);
+            if (justPressed(0)) {
+              const items = this.getPowerMenuItems();
+              const act = items[this.powerMenuIndex]?.dataset.bpPower || 'cancel';
+              this.executePowerAction(act);
+            }
+            if (justPressed(1)) {
+              this.playSfx('back');
+              this.closePowerMenu();
+            }
+            const ayPm = pad.axes[1] || 0;
+            if (now - this.lastStickMoveMs > 190) {
+              if (ayPm > 0.6) { this.movePowerMenuFocus(1); this.lastStickMoveMs = now; }
+              else if (ayPm < -0.6) { this.movePowerMenuFocus(-1); this.lastStickMoveMs = now; }
+            }
           } else if (this.activeTab === 'settings') {
             const res = this.settingsPadNav.step(pad, this.prevPadButtons, now, true);
             if (res.sfx) this.playSfx(res.sfx);
@@ -3677,12 +3915,19 @@ export class BigPictureController {
               }
             }
           } else {
-            if (justPressed(15)) this.moveFocus(1);
-            if (justPressed(14)) this.moveFocus(-1);
-            if (justPressed(13)) this.moveFocus(4);
-            if (justPressed(12)) this.moveFocus(-4);
-            if (justPressed(5)) this.cycleTab(1);
-            if (justPressed(4)) this.cycleTab(-1);
+            if (this.getActiveLayout() === 'ps3-xmb') {
+              if (justPressed(13)) this.moveFocus(1);
+              if (justPressed(12)) this.moveFocus(-1);
+              if (justPressed(15) || justPressed(5)) this.cycleTab(1);
+              if (justPressed(14) || justPressed(4)) this.cycleTab(-1);
+            } else {
+              if (justPressed(15)) this.moveFocus(1);
+              if (justPressed(14)) this.moveFocus(-1);
+              if (justPressed(13)) this.moveFocus(4);
+              if (justPressed(12)) this.moveFocus(-4);
+              if (justPressed(5)) this.cycleTab(1);
+              if (justPressed(4)) this.cycleTab(-1);
+            }
             if (justPressed(0)) {
               const entry = this.visibleEntries[this.focusedIndex];
               if (entry) this.triggerEntry(entry, false);
@@ -3700,7 +3945,7 @@ export class BigPictureController {
                 this.focusedIndex = 0;
                 this.renderCurrentTab();
               } else {
-                this.exit();
+                this.openPowerMenu();
               }
             }
 

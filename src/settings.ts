@@ -9,6 +9,7 @@ export type BezelMode = 'none' | 'crt-pvm' | 'gba-handheld' | 'arcade-cabinet';
 export type RpResolution = '540p' | '720p' | '1080p';
 export type RpTransport = 'direct-fast' | 'webrtc-h264';
 export type ControllerVisualType = 'auto' | 'dualsense' | 'dualshock4' | 'xbox' | 'switch' | 'arcade';
+export type BpConsoleLayout = 'ps5' | 'ps3-xmb' | 'ps4-orbis' | 'xbox-dash';
 
 export interface SavedLibraryKey {
   key: string;        // e.g. 'mert-pack'
@@ -48,6 +49,9 @@ export interface AppHotkeys {
   quickLoad: string;
   screenshot: string;
   chat: string;
+  speedrunToggle: string;
+  speedrunStartSplit: string;
+  speedrunReset: string;
 }
 
 export const DEFAULT_HOTKEYS: AppHotkeys = {
@@ -59,6 +63,9 @@ export const DEFAULT_HOTKEYS: AppHotkeys = {
   quickLoad: 'F7',
   screenshot: 'F12',
   chat: 'KeyT',
+  speedrunToggle: 'F8',
+  speedrunStartSplit: 'F6',
+  speedrunReset: 'F4',
 };
 
 export interface AppSettings {
@@ -81,6 +88,7 @@ export interface AppSettings {
   cinemaFocus: boolean;
   bpBootAnim: boolean;
   bpBootStyle: string; // 'neon-core' | 'crt-retro' | 'monolith' | 'arcade-coin' | 'cyber-grid' | 'fast' | 'custom:<id>'
+  bpLayout: BpConsoleLayout;
   bpBgVideo: boolean;
   bpBgMediaMode: 'trailer' | 'trailer-theme' | 'theme-only';
   bpAutoFetchMedia: boolean;
@@ -98,6 +106,7 @@ export interface AppSettings {
   showStats: boolean;
   showPad: boolean;
   speedrunTimer: boolean;
+  normalHoverPreview: boolean;
   raEnabled: boolean;
   raUsername: string;
   raApiKey: string;
@@ -159,6 +168,7 @@ export interface AppSettings {
   privacyMode: NetworkPrivacyMode;
   roomConnChoice: 'ask' | 'direct-p2p' | 'relay';
   publicRoom: boolean;
+  allowSpectators: boolean;
   allowAutoSendRom: boolean;
   libraryKeys: SavedLibraryKey[];
   // Remote Play (Persistent PC <-> Tablet Pairing)
@@ -189,6 +199,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   cinemaFocus: false,
   bpBootAnim: true,
   bpBootStyle: 'neon-core',
+  bpLayout: 'ps5',
   bpBgVideo: true,
   bpBgMediaMode: 'trailer',
   bpAutoFetchMedia: true,
@@ -206,6 +217,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   showStats: true,
   showPad: false,
   speedrunTimer: false,
+  normalHoverPreview: true,
   raEnabled: false,
   raUsername: '',
   raApiKey: '',
@@ -255,6 +267,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   privacyMode: 'direct-p2p',
   roomConnChoice: 'ask',
   publicRoom: true,
+  allowSpectators: true,
   allowAutoSendRom: true,
   libraryKeys: [],
   remotePlayHostEnabled: true,
