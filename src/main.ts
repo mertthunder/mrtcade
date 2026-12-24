@@ -10357,18 +10357,15 @@ class Mrtcade {
       this.destroyPreviewYtPlayers();
 
       // 1. Visual trailer layer (muted automatically when mode === 'trailer-theme'!)
+      if (stateEl) stateEl.textContent = '';
       if (mode !== 'theme-only' && mp4Url && vid) {
         vid.src = mp4Url;
         vid.muted = mode !== 'trailer' || this.previewDrawerMuted || this.settings.muted;
         vid.volume = vol;
         vid.classList.remove('hidden');
         vid.play().catch(() => { });
-        if (stateEl) stateEl.textContent = 'Live Preview';
       } else if (mode !== 'theme-only' && trailerVid && ytMount) {
         mountYtPlayer(ytMount, trailerVid, startSec, true);
-        if (stateEl) stateEl.textContent = mode === 'trailer-theme' ? 'Trailer + OST' : 'Trailer Preview';
-      } else if (stateEl) {
-        stateEl.textContent = wantTheme && themeVid ? 'Theme Audio' : 'Specs Preview';
       }
 
       // 2. Theme OST layer ONLY in 'trailer-theme' or 'theme-only' modes (never doubles in 'trailer'!)
