@@ -34,6 +34,16 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
+      - name: Cache Gradle dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('android/**/*.gradle*', 'android/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-
+
       - name: Install dependencies
         run: npm ci
 
@@ -52,33 +62,58 @@ jobs:
             yes | "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" --licenses || true
           fi
 
-      - name: Build Debug APK
+      - name: Build Debug APK (Installable Beta)
         run: |
+          mkdir -p dist-apk
           cd android
           sed -i 's/\r$//' gradlew
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon
-          cp app/build/outputs/apk/debug/app-debug.apk ../mrtcade-android-beta.apk
-          ls -lh ../mrtcade-android-beta.apk
+          cp app/build/outputs/apk/debug/app-debug.apk ../dist-apk/mrtcade-android-beta.apk
+          ls -lh ../dist-apk/mrtcade-android-beta.apk
+
+      - name: Verify Release R8/ProGuard Build (and Sign if Keystore Configured)
+        env:
+          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          MRTCADE_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+          MRTCADE_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          MRTCADE_KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
+        run: |
+          cd android
+          if [ -n "$ANDROID_KEYSTORE_B64" ]; then
+            echo "$ANDROID_KEYSTORE_B64" | base64 -d > /tmp/mrtcade-release.keystore
+            export MRTCADE_KEYSTORE_PATH="/tmp/mrtcade-release.keystore"
+          fi
+          ./gradlew assembleRelease --no-daemon
+          if [ -f app/build/outputs/apk/release/app-release.apk ]; then
+            cp app/build/outputs/apk/release/app-release.apk ../dist-apk/mrtcade-android-v3.4.0-release.apk
+            ls -lh ../dist-apk/mrtcade-android-v3.4.0-release.apk
+          else
+            echo "Release R8/ProGuard build verified (unsigned; configure ANDROID_KEYSTORE_* secrets to publish signed release APK)."
+            ls -lh app/build/outputs/apk/release/
+          fi
+          rm -f /tmp/mrtcade-release.keystore
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: mrtcade-android-beta-apk
-          path: mrtcade-android-beta.apk
+          name: mrtcade-android-v3.4.0-apk
+          path: dist-apk/*.apk
           if-no-files-found: error
 
       - name: Publish Android Beta Pre-Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: android-beta
-          name: mrtcade Android Beta (Deneme APK)
+          name: mrtcade Android v3.4.0 (APK)
           prerelease: true
           make_latest: false
           body: |
-            ## mrtcade Android Beta (Deneme APK)
-            - **Ekran 1:** Dikey mobil Oyun Kütüphanesi (konsol filtreleri, öne çıkan kart, 2 sütun grid, yüzen alt navigasyon)
-            - **Ekran 2:** Yatay/Dikey tam ekran oyun sahnesi, çoklu dokunmatik ergonomik sanal gamepad (L1/L2/R1/R2 + 8 yönlü kaydırmalı D-Pad + A/B/X/Y + titreşim) ve Bluetooth/USB-C kol otomatik algılama
-            - **Ekran 3:** Canlı Lobi, şifreli Relay / Doğrudan P2P geçişi, 8 haneli oda koduyla katılma ve tek tıkla davet linki paylaşımı
-            - **Kurulum:** `mrtcade-android-beta.apk` dosyasını Android telefonuna indir → "Bilinmeyen kaynaklardan uygulama yüklemeye izin ver" → Yükle.
-          files: mrtcade-android-beta.apk
+            ## mrtcade Android v3.4.0 (APK)
+            - **6 Dahili Retro Çekirdek:** NES, SNES, GBA, SEGA Mega Drive, PS1 ve Flash (Ruffle) tek APK içinde hazır.
+            - **Harici Android Emülatör Entegrasyonu:** NetherSX2 / AetherSX2 (PS2), DuckStation (PS1), Dolphin (GC/Wii), PPSSPP (PSP), Azahar / Citra (3DS), melonDS (NDS), RetroArch ve daha fazlası için SAF klasör tarama, URI izinli başlatma ve dönüşte oyun süresi takibi.
+            - **v3.4.0 Çalışma Alanları:** My Devices (PC-Android doğrudan P2P ROM ve kayıt aktarımı), Tournaments, Archives, Remote Play, Downloads, Touch Gamepad Editor ve tam 9 dil desteği.
+            - **Kontrol ve Donanım:** Çoklu dokunmatik 8 yönlü sanal gamepad, Bluetooth DualSense / Xbox / USB-C kol desteği (B/Daire tuşunda yanlış geri çıkış koruması), Android 14/15/16 edge-to-edge ekran kesiği ve sanal klavye uyumu.
+            - **Derin Bağlantılar (Deep Link):** `mrtcade://join/<KOD>`, `mrtcade://device-sync`, `https://mrtcade.online/play` ve `https://mrtcade.online/lobi`.
+            - **Kurulum:** `mrtcade-android-beta.apk` dosyasını Android telefon veya tabletine indir -> "Bilinmeyen kaynaklardan uygulama yüklemeye izin ver" -> Yükle.
+          files: dist-apk/*.apk

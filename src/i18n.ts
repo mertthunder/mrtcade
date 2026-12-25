@@ -1,4 +1,5 @@
 import { I18N_EXTENDED } from './i18n-extended';
+import { I18N_V34 } from './i18n-v34';
 
 export type AppLang = 'tr' | 'en' | 'de' | 'es' | 'fr' | 'ru' | 'zh' | 'ko' | 'ja';
 
@@ -336,7 +337,7 @@ export const I18N: Record<AppLang, Record<string, string>> = {
     padDefault: 'keyboard + mouse',
     padSteer: 'keyboard + mouse (steer)',
     padConnected: 'gamepad connected',
-    connOffline: 'offline',
+    connOffline: 'Offline',
     connConnected: 'connected',
     settingsBtn: 'Settings',
     profileTooltip: 'Edit your username and profile settings',
@@ -423,12 +424,12 @@ export const I18N: Record<AppLang, Record<string, string>> = {
     btnRumbleTest: 'Test',
     hkQuickSave: 'Quick Save (Slot 1)',
     hkQuickLoad: 'Quick Load (Slot 1)',
-    hkScreenshot: 'Screenshot (PNG)',
+    hkScreenshot: 'Bildschirmfoto (PNG)',
     hkFastForward: 'Fast-Forward 2x (Solo Only)',
     hkRewind: 'Rewind (Solo Only)',
     hkChat: 'Toggle In-Game Chat',
     hkSpeedrunToggle: 'Toggle Speedrun Timer HUD',
-    hkSpeedrunSplit: 'Speedrun Start / Split',
+    hkSpeedrunSplit: 'Speedrun-Start / Split',
     hkSpeedrunReset: 'Speedrun Reset',
     btnNesLib: 'Browse NES Archive',
     btnFlashLib: 'Browse Flash Archive',
@@ -499,7 +500,7 @@ export const I18N: Record<AppLang, Record<string, string>> = {
     hintAudioOut: 'Switch headphones or speakers live without restarting the game.',
     btnRefreshAudioOut: 'Refresh',
     optAudioDefault: 'System Default',
-    updTopPill: '⬇ Update',
+    updTopPill: '⬇ Aktualisieren',
 
     // Settings - Keys & Mouse
     lblWebLayout: 'Flash / Web keyboard mode',
@@ -641,7 +642,7 @@ export const I18N: Record<AppLang, Record<string, string>> = {
     padDefault: 'Tastatur + Maus',
     padSteer: 'Tastatur + Maus (Lenkung)',
     padConnected: 'Controller verbunden',
-    connOffline: 'offline',
+    connOffline: 'Offline',
     connConnected: 'verbunden',
     settingsBtn: 'Einstellungen',
     profileTooltip: 'Benutzername & Profil bearbeiten',
@@ -744,7 +745,7 @@ export const I18N: Record<AppLang, Record<string, string>> = {
     updUpToDate: 'Du bist auf dem neuesten Stand.',
     updBtnNow: 'Jetzt aktualisieren',
     updBtnLater: 'Später',
-    updTopPill: '⬇ Update',
+    updTopPill: '⬇ Aktualisieren',
     obKicker: 'ERSTEINRICHTUNG · PROFIL ERSTELLEN',
     obTitle: 'Willkommen bei mrtcade',
     obLead: 'Wähle Sprache und Benutzername für die Live-Lobby.',
@@ -766,12 +767,12 @@ export const I18N: Record<AppLang, Record<string, string>> = {
     ffTitle: 'Sicherer 2x Schnellvorlauf (nur Einzelspieler)',
     hkQuickSave: 'Schnellspeichern (Slot 1)',
     hkQuickLoad: 'Schnellladen (Slot 1)',
-    hkScreenshot: 'Screenshot (PNG)',
+    hkScreenshot: 'Bildschirmfoto (PNG)',
     hkFastForward: 'Schnellvorlauf 2x (nur Solo)',
     hkRewind: 'Zurückspulen (nur Solo)',
     hkChat: 'Spielchat ein-/ausblenden',
     hkSpeedrunToggle: 'Speedrun-Timer ein-/ausblenden',
-    hkSpeedrunSplit: 'Speedrun Start / Split',
+    hkSpeedrunSplit: 'Speedrun-Start / Split',
     hkSpeedrunReset: 'Speedrun zurücksetzen',
     hkPause: 'Pause / Fortsetzen',
     hkReset: 'Spiel zurücksetzen',
@@ -1692,10 +1693,13 @@ export function tr(lang: AppLang, key: string): string {
   return (
     I18N[lang]?.[key] ??
     I18N_EXTENDED[lang]?.[key] ??
+    I18N_V34[lang]?.[key] ??
     I18N.en[key] ??
     I18N_EXTENDED.en[key] ??
+    I18N_V34.en[key] ??
     I18N.tr[key] ??
     I18N_EXTENDED.tr[key] ??
+    I18N_V34.tr[key] ??
     key
   );
 }

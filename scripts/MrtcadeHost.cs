@@ -871,6 +871,38 @@ namespace MrtcadeHost
                             _closeRequested = false;
                             HandlePcCoresApi(stream, path, method, reader, contentLength);
                         }
+                        else if (path.StartsWith("/api/vlan/"))
+                        {
+                            _closeRequested = false;
+                            HandleVlanApi(stream, path, method, reader, contentLength);
+                        }
+                        else if (path == "/api/oauth/gdrive/callback")
+                        {
+                            _closeRequested = false;
+                            string qStr = !string.IsNullOrEmpty(query) && query.StartsWith("?") ? query.Substring(1) : (query ?? "");
+                            string code = "";
+                            string[] pairs = qStr.Split('&');
+                            for (int pi = 0; pi < pairs.Length; pi++)
+                            {
+                                if (pairs[pi].StartsWith("code=")) code = Uri.UnescapeDataString(pairs[pi].Substring(5));
+                            }
+                            _gdriveOAuthCode = code;
+                            string okHtml = "<html><body style='background:#121110;color:#efe9dc;font-family:sans-serif;padding:40px;text-align:center'><h2>Google Drive connected to mrtcade</h2><p>You can close this tab and return to mrtcade.</p></body></html>";
+                            WriteResponse(stream, "200 OK", "text/html; charset=utf-8", Encoding.UTF8.GetBytes(okHtml));
+                        }
+                        else if (path == "/api/oauth/gdrive/wait")
+                        {
+                            _closeRequested = false;
+                            int waited = 0;
+                            while (string.IsNullOrEmpty(_gdriveOAuthCode) && waited < 120000)
+                            {
+                                Thread.Sleep(250);
+                                waited += 250;
+                            }
+                            string c = _gdriveOAuthCode;
+                            _gdriveOAuthCode = "";
+                            WriteResponse(stream, "200 OK", "application/json", Encoding.UTF8.GetBytes("{\"ok\":" + (!string.IsNullOrEmpty(c) ? "true" : "false") + ",\"code\":\"" + JsonEsc(c) + "\"}"));
+                        }
                         else if (path == "/api/remote-pad-status")
                         {
                             _closeRequested = false;
@@ -3900,6 +3932,147 @@ namespace MrtcadeHost
             catch { }
         }
 
+        private static string _gdriveOAuthCode = "";
+        private static System.Net.Sockets.UdpClient _vlanUdp = null;
+        private static int _vlanSwitchPort = 17490;
+        private static int _vlanEmuPort = 17491;
+        private static bool _vlanRunning = false;
+        private static int _vlanSlot = 0;
+        private static readonly object _vlanLock = new object();
+        private static readonly Queue<byte[]> _vlanTxQueue = new Queue<byte[]>();
+
+        private static void HandleVlanApi(NetworkStream stream, string path, string method, StreamReader reader, int contentLength)
+        {
+            try
+            {
+                if (path == "/api/vlan/stop" && method == "POST")
+                {
+                    lock (_vlanLock)
+                    {
+                        _vlanRunning = false;
+                        try { if (_vlanUdp != null) _vlanUdp.Close(); } catch { }
+                        _vlanUdp = null;
+                        _vlanTxQueue.Clear();
+                    }
+                    WriteResponse(stream, "200 OK", "application/json", Encoding.UTF8.GetBytes("{\"ok\":true,\"running\":false}"));
+                    return;
+                }
+                if (path == "/api/vlan/status")
+                {
+                    string ip = "10.64.0." + (10 + _vlanSlot);
+                    string mac = "00:50:F2:4D:52:" + (16 + _vlanSlot).ToString("X2");
+                    string json = "{\"ok\":true,\"running\":" + (_vlanRunning ? "true" : "false") + ",\"switchPort\":" + _vlanSwitchPort + ",\"emuPort\":" + _vlanEmuPort + ",\"assignedIp\":\"" + ip + "\",\"assignedMac\":\"" + mac + "\"}";
+                    WriteResponse(stream, "200 OK", "application/json", Encoding.UTF8.GetBytes(json));
+                    return;
+                }
+                if (path == "/api/vlan/poll")
+                {
+                    using (MemoryStream ms = new MemoryStream())
+                    {
+                        lock (_vlanLock)
+                        {
+                            while (_vlanTxQueue.Count > 0)
+                            {
+                                byte[] f = _vlanTxQueue.Dequeue();
+                                if (f.Length > 0 && f.Length <= 65535)
+                                {
+                                    ms.WriteByte((byte)(f.Length & 0xFF));
+                                    ms.WriteByte((byte)((f.Length >> 8) & 0xFF));
+                                    ms.Write(f, 0, f.Length);
+                                }
+                            }
+                        }
+                        WriteResponse(stream, "200 OK", "application/octet-stream", ms.ToArray());
+                    }
+                    return;
+                }
+                if (path == "/api/vlan/inject" && method == "POST")
+                {
+                    byte[] raw = new byte[Math.Max(0, Math.Min(contentLength, 65536))];
+                    int got = 0;
+                    while (got < raw.Length)
+                    {
+                        int n = stream.Read(raw, got, raw.Length - got);
+                        if (n <= 0) break;
+                        got += n;
+                    }
+                    int injected = 0;
+                    lock (_vlanLock)
+                    {
+                        if (_vlanRunning && _vlanUdp != null)
+                        {
+                            int off = 0;
+                            while (off + 2 <= got)
+                            {
+                                int len = raw[off] | (raw[off + 1] << 8);
+                                off += 2;
+                                if (len <= 0 || off + len > got) break;
+                                byte[] pkt = new byte[len];
+                                Buffer.BlockCopy(raw, off, pkt, 0, len);
+                                try { _vlanUdp.Send(pkt, pkt.Length, "127.0.0.1", _vlanEmuPort); injected++; } catch { }
+                                off += len;
+                            }
+                        }
+                    }
+                    WriteResponse(stream, "200 OK", "application/json", Encoding.UTF8.GetBytes("{\"ok\":true,\"injected\":" + injected + "}"));
+                    return;
+                }
+                if (path == "/api/vlan/start" && method == "POST")
+                {
+                    string body = "";
+                    if (contentLength > 0 && contentLength <= 8192)
+                    {
+                        char[] cb = new char[contentLength];
+                        int r = reader.ReadBlock(cb, 0, contentLength);
+                        body = new string(cb, 0, r);
+                    }
+                    int slot = (int)GetJsonDoubleField(body, "peerSlot");
+                    if (slot < 0) slot = 0;
+                    if (slot > 15) slot = 15;
+                    lock (_vlanLock)
+                    {
+                        _vlanRunning = false;
+                        try { if (_vlanUdp != null) _vlanUdp.Close(); } catch { }
+                        _vlanSlot = slot;
+                        _vlanEmuPort = 17491;
+                        _vlanUdp = new System.Net.Sockets.UdpClient(new IPEndPoint(IPAddress.Loopback, 17490));
+                        _vlanSwitchPort = ((IPEndPoint)_vlanUdp.Client.LocalEndPoint).Port;
+                        _vlanTxQueue.Clear();
+                        _vlanRunning = true;
+                    }
+                    ThreadPool.QueueUserWorkItem(delegate {
+                        while (_vlanRunning)
+                        {
+                            try
+                            {
+                                IPEndPoint ep = new IPEndPoint(IPAddress.Any, 0);
+                                byte[] pkt = _vlanUdp.Receive(ref ep);
+                                if (pkt != null && pkt.Length >= 14)
+                                {
+                                    lock (_vlanLock)
+                                    {
+                                        if (_vlanTxQueue.Count >= 256) _vlanTxQueue.Dequeue();
+                                        _vlanTxQueue.Enqueue(pkt);
+                                    }
+                                }
+                            }
+                            catch { if (!_vlanRunning) break; }
+                        }
+                    });
+                    string ip = "10.64.0." + (10 + slot);
+                    string mac = "00:50:F2:4D:52:" + (16 + slot).ToString("X2");
+                    string json = "{\"ok\":true,\"running\":true,\"peerSlot\":" + slot + ",\"switchPort\":" + _vlanSwitchPort + ",\"emuPort\":" + _vlanEmuPort + ",\"assignedIp\":\"" + ip + "\",\"assignedMac\":\"" + mac + "\"}";
+                    WriteResponse(stream, "200 OK", "application/json", Encoding.UTF8.GetBytes(json));
+                    return;
+                }
+                WriteResponse(stream, "404 Not Found", "application/json", Encoding.UTF8.GetBytes("{\"ok\":false}"));
+            }
+            catch (Exception ex)
+            {
+                WriteResponse(stream, "500 Internal Server Error", "application/json", Encoding.UTF8.GetBytes("{\"ok\":false,\"error\":\"" + JsonEsc(ex.Message) + "\"}"));
+            }
+        }
+
         private static void HandlePcCoresApi(NetworkStream stream, string path, string method, StreamReader reader, int contentLength)
         {
             try
@@ -4011,6 +4184,83 @@ namespace MrtcadeHost
                         ? "{\"ok\":true,\"exe\":\"" + JsonEsc(foundExe) + "\"}"
                         : "{\"ok\":false,\"error\":\"" + JsonEsc(string.IsNullOrEmpty(err) ? "Install failed." : err) + "\"}";
                     WriteResponse(stream, "200 OK", "application/json; charset=utf-8", Encoding.UTF8.GetBytes(json));
+                    return;
+                }
+
+                if (path == "/api/pc-cores/network" && method == "POST")
+                {
+                    string core = GetJsonStringField(body, "core").ToLowerInvariant();
+                    string preset = GetJsonStringField(body, "dnsPreset").Trim().ToLowerInvariant();
+                    string pDns = GetJsonStringField(body, "dnsPrimary").Trim();
+                    string sDns = GetJsonStringField(body, "dnsSecondary").Trim();
+                    string lanMode = GetJsonStringField(body, "lanMode").Trim().ToLowerInvariant();
+                    if (string.IsNullOrEmpty(lanMode)) lanMode = "nat";
+
+                    if (core == "pcsx2")
+                    {
+                        EnsurePcsx2DeterministicIni(pcsx2Dir, pcsx2Bios, false);
+                        string iniPath = Path.Combine(Path.Combine(pcsx2Dir, "inis"), "PCSX2.ini");
+                        if (!File.Exists(iniPath))
+                        {
+                            WriteResponse(stream, "500 Internal Server Error", "application/json", Encoding.UTF8.GetBytes("{\"ok\":false,\"error\":\"Could not find PCSX2.ini\"}"));
+                            return;
+                        }
+                        string content = File.ReadAllText(iniPath, Encoding.UTF8);
+                        if (preset == "off" && string.IsNullOrEmpty(pDns) && lanMode != "udp-vlan")
+                        {
+                            content = IniSetKey(content, "DEV9/Eth", "EthEnable", "false");
+                        }
+                        else
+                        {
+                            content = IniSetKey(content, "DEV9/Eth", "EthEnable", "true");
+                            content = IniSetKey(content, "DEV9/Eth", "EthApi", "Sockets");
+                            content = IniSetKey(content, "DEV9/Eth", "InterceptDHCP", "true");
+                            content = IniSetKey(content, "DEV9/Eth", "AutoDNS1", string.IsNullOrEmpty(pDns) ? "true" : "false");
+                            content = IniSetKey(content, "DEV9/Eth", "DNS1", pDns);
+                            content = IniSetKey(content, "DEV9/Eth", "AutoDNS2", string.IsNullOrEmpty(sDns) ? "true" : "false");
+                            content = IniSetKey(content, "DEV9/Eth", "DNS2", sDns);
+                        }
+                        File.WriteAllText(iniPath, content, Encoding.UTF8);
+                        string detail = (preset == "off" && string.IsNullOrEmpty(pDns))
+                            ? "PS2 DEV9 disabled (Local mode)."
+                            : "PS2 DEV9 Sockets & DNS saved to PCSX2.ini.";
+                        WriteResponse(stream, "200 OK", "application/json; charset=utf-8", Encoding.UTF8.GetBytes("{\"ok\":true,\"detail\":\"" + JsonEsc(detail) + "\"}"));
+                        return;
+                    }
+
+                    if (core == "xemu")
+                    {
+                        Directory.CreateDirectory(xemuDir);
+                        string tomlPath = Path.Combine(xemuDir, "xemu.toml");
+                        if (!File.Exists(tomlPath)) EnsureXemuConfig(xemuDir, xemuBios, xemuMcpx, xemuFlash);
+                        string existing = File.Exists(tomlPath) ? File.ReadAllText(tomlPath, Encoding.UTF8) : "";
+                        string backend = lanMode == "udp-vlan" ? "udp" : "user";
+                        string[] lines = existing.Split(new string[] { "\r\n", "\n" }, StringSplitOptions.None);
+                        List<string> kept = new List<string>();
+                        bool inNet = false;
+                        for (int i = 0; i < lines.Length; i++)
+                        {
+                            string t = lines[i].Trim();
+                            if (t.StartsWith("[") && t.EndsWith("]"))
+                            {
+                                inNet = string.Equals(t, "[net]", StringComparison.OrdinalIgnoreCase);
+                                if (inNet) continue;
+                            }
+                            if (!inNet) kept.Add(lines[i]);
+                        }
+                        while (kept.Count > 0 && string.IsNullOrEmpty(kept[kept.Count - 1].Trim())) kept.RemoveAt(kept.Count - 1);
+                        kept.Add("");
+                        kept.Add("[net]");
+                        kept.Add("enable = true");
+                        kept.Add("backend = '" + backend + "'");
+                        File.WriteAllText(tomlPath, string.Join("\n", kept.ToArray()) + "\n", Encoding.UTF8);
+                        string metaJson = "{\"dnsPreset\":\"" + JsonEsc(preset) + "\",\"dnsPrimary\":\"" + JsonEsc(pDns) + "\",\"dnsSecondary\":\"" + JsonEsc(sDns) + "\",\"lanMode\":\"" + JsonEsc(lanMode) + "\"}";
+                        File.WriteAllText(Path.Combine(xemuDir, "xemu-net.json"), metaJson, Encoding.UTF8);
+                        WriteResponse(stream, "200 OK", "application/json; charset=utf-8", Encoding.UTF8.GetBytes("{\"ok\":true,\"detail\":\"Xbox Xemu network saved (backend = " + backend + ").\"}"));
+                        return;
+                    }
+
+                    WriteResponse(stream, "400 Bad Request", "application/json", Encoding.UTF8.GetBytes("{\"ok\":false,\"error\":\"Unsupported core.\"}"));
                     return;
                 }
 
@@ -5625,19 +5875,50 @@ namespace MrtcadeHost
                 if (!string.IsNullOrEmpty(steamAppId) || rom.StartsWith("steam://", StringComparison.OrdinalIgnoreCase))
                 {
                     string uri = rom.StartsWith("steam://", StringComparison.OrdinalIgnoreCase) ? rom : "steam://rungameid/" + steamAppId;
+                    string resolvedAppId = steamAppId;
+                    if (string.IsNullOrEmpty(resolvedAppId))
+                    {
+                        Match mApp = Regex.Match(uri, @"steam://(?:install|rungameid|run)/(\d+)", RegexOptions.IgnoreCase);
+                        if (mApp.Success) resolvedAppId = mApp.Groups[1].Value;
+                    }
                     string steamRoot = FindSteamInstallPath();
-                    if (uri.StartsWith("steam://install/", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(steamAppId) && !string.IsNullOrEmpty(steamRoot))
+                    bool isInstall = uri.StartsWith("steam://install/", StringComparison.OrdinalIgnoreCase);
+                    bool alreadyQueued = false;
+                    bool needsConfirm = isInstall;
+                    if (isInstall && !string.IsNullOrEmpty(resolvedAppId) && !string.IsNullOrEmpty(steamRoot))
                     {
                         try
                         {
-                            string acf = Path.Combine(steamRoot, "steamapps", "appmanifest_" + steamAppId + ".acf");
-                            if (File.Exists(acf))
+                            List<string> libs = new List<string>();
+                            libs.Add(steamRoot);
+                            string vdfPath = Path.Combine(steamRoot, "steamapps", "libraryfolders.vdf");
+                            if (File.Exists(vdfPath))
                             {
+                                string vdf = File.ReadAllText(vdfPath);
+                                MatchCollection pm = Regex.Matches(vdf, "\"path\"\\s+\"([^\"]+)\"");
+                                for (int pi = 0; pi < pm.Count; pi++)
+                                {
+                                    string lp = pm[pi].Groups[1].Value.Replace("\\\\", "\\");
+                                    if (Directory.Exists(lp) && !libs.Contains(lp)) libs.Add(lp);
+                                }
+                            }
+                            for (int li = 0; li < libs.Count; li++)
+                            {
+                                string acf = Path.Combine(libs[li], "steamapps", "appmanifest_" + resolvedAppId + ".acf");
+                                if (!File.Exists(acf)) continue;
                                 string rawAcf = File.ReadAllText(acf);
                                 if (rawAcf.IndexOf("\"StateFlags\"\t\t\"4\"", StringComparison.Ordinal) >= 0 ||
                                     rawAcf.IndexOf("\"StateFlags\" \"4\"", StringComparison.Ordinal) >= 0)
                                 {
-                                    uri = "steam://rungameid/" + steamAppId;
+                                    uri = "steam://rungameid/" + resolvedAppId;
+                                    needsConfirm = false;
+                                    break;
+                                }
+                                else
+                                {
+                                    alreadyQueued = true;
+                                    needsConfirm = false;
+                                    break;
                                 }
                             }
                         }
@@ -5649,22 +5930,27 @@ namespace MrtcadeHost
                         _activeExtTitle = title;
                         _activeExtSystem = system;
                         _activeExtExeDir = "";
-                        _activeExtSteamAppId = steamAppId;
+                        _activeExtSteamAppId = resolvedAppId;
                         _activeExtStartUtc = DateTime.UtcNow;
                     }
-                    string steamExe = string.IsNullOrEmpty(steamRoot) ? "" : Path.Combine(steamRoot, "steam.exe");
-                    if (!string.IsNullOrEmpty(steamExe) && File.Exists(steamExe))
+                    if (!alreadyQueued)
                     {
-                        string sArgs = uri.StartsWith("steam://install/", StringComparison.OrdinalIgnoreCase)
-                            ? ("-silent " + uri)
-                            : uri;
-                        Process.Start(new ProcessStartInfo(steamExe, sArgs) { UseShellExecute = false, CreateNoWindow = true });
+                        string steamExe = string.IsNullOrEmpty(steamRoot) ? "" : Path.Combine(steamRoot, "steam.exe");
+                        if (!string.IsNullOrEmpty(steamExe) && File.Exists(steamExe))
+                        {
+                            string sArgs = uri.StartsWith("steam://install/", StringComparison.OrdinalIgnoreCase)
+                                ? ("-silent " + uri)
+                                : uri;
+                            Process.Start(new ProcessStartInfo(steamExe, sArgs) { UseShellExecute = false, CreateNoWindow = true });
+                        }
+                        else
+                        {
+                            Process.Start(new ProcessStartInfo(uri) { UseShellExecute = true });
+                        }
                     }
-                    else
-                    {
-                        Process.Start(new ProcessStartInfo(uri) { UseShellExecute = true });
-                    }
-                    return "{\"ok\":true,\"detached\":true}";
+                    return "{\"ok\":true,\"detached\":true,\"alreadyQueued\":" + (alreadyQueued ? "true" : "false")
+                        + ",\"needsSteamConfirm\":" + (needsConfirm ? "true" : "false")
+                        + ",\"steamAppId\":\"" + JsonEsc(resolvedAppId) + "\"}";
                 }
                 else if (string.IsNullOrEmpty(exe) && romIsExec && !string.IsNullOrEmpty(rom) && File.Exists(rom))
                 {

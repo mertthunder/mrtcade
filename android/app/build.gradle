@@ -13,8 +13,9 @@ android {
     defaultConfig {
         applicationId "online.mrtcade.app"
         minSdkVersion rootProject.ext.minSdkVersion
-        versionCode 310
-        versionName "3.1.0"
+        targetSdkVersion rootProject.ext.targetSdkVersion
+        versionCode 340
+        versionName "3.4.0"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -22,10 +23,24 @@ android {
             ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
     }
+    signingConfigs {
+        release {
+            def ksPath = System.getenv("MRTCADE_KEYSTORE_PATH")
+            if (ksPath != null && !ksPath.isEmpty() && file(ksPath).exists()) {
+                storeFile file(ksPath)
+                storePassword System.getenv("MRTCADE_KEYSTORE_PASS")
+                keyAlias System.getenv("MRTCADE_KEY_ALIAS")
+                keyPassword System.getenv("MRTCADE_KEY_PASS")
+            }
+        }
+    }
     buildTypes {
         release {
             minifyEnabled true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            if (signingConfigs.release.storeFile != null) {
+                signingConfig signingConfigs.release
+            }
         }
     }
 }

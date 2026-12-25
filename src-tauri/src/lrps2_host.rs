@@ -224,32 +224,39 @@ struct FrameBuffer {
     rgba: Vec<u8>,
 }
 
+struct PortInput {
+    mask: AtomicU32,
+    lx: AtomicI32,
+    ly: AtomicI32,
+    rx: AtomicI32,
+    ry: AtomicI32,
+}
+
+impl Default for PortInput {
+    fn default() -> Self {
+        Self {
+            mask: AtomicU32::new(0),
+            lx: AtomicI32::new(0),
+            ly: AtomicI32::new(0),
+            rx: AtomicI32::new(0),
+            ry: AtomicI32::new(0),
+        }
+    }
+}
+
 struct SharedInput {
-    p1_mask: AtomicU32,
-    p2_mask: AtomicU32,
-    p1_lx: AtomicI32,
-    p1_ly: AtomicI32,
-    p1_rx: AtomicI32,
-    p1_ry: AtomicI32,
-    p2_lx: AtomicI32,
-    p2_ly: AtomicI32,
-    p2_rx: AtomicI32,
-    p2_ry: AtomicI32,
+    ports: [PortInput; 4],
 }
 
 impl Default for SharedInput {
     fn default() -> Self {
         Self {
-            p1_mask: AtomicU32::new(0),
-            p2_mask: AtomicU32::new(0),
-            p1_lx: AtomicI32::new(0),
-            p1_ly: AtomicI32::new(0),
-            p1_rx: AtomicI32::new(0),
-            p1_ry: AtomicI32::new(0),
-            p2_lx: AtomicI32::new(0),
-            p2_ly: AtomicI32::new(0),
-            p2_rx: AtomicI32::new(0),
-            p2_ry: AtomicI32::new(0),
+            ports: [
+                PortInput::default(),
+                PortInput::default(),
+                PortInput::default(),
+                PortInput::default(),
+            ],
         }
     }
 }
@@ -261,6 +268,9 @@ struct Lrps2Control {
     reset_flag: Arc<AtomicBool>,
     volume_pct: Arc<AtomicU32>,
     muted: Arc<AtomicBool>,
+    stream_audio_enabled: Arc<AtomicBool>,
+    stream_audio_rate: Arc<AtomicU32>,
+    stream_audio_pcm: Mutex<Vec<i16>>,
     error: Mutex<String>,
     #[allow(dead_code)]
     rom_title: Mutex<String>,
@@ -283,6 +293,9 @@ fn ctrl() -> &'static Lrps2Control {
         reset_flag: Arc::new(AtomicBool::new(false)),
         volume_pct: Arc::new(AtomicU32::new(80)),
         muted: Arc::new(AtomicBool::new(false)),
+        stream_audio_enabled: Arc::new(AtomicBool::new(false)),
+        stream_audio_rate: Arc::new(AtomicU32::new(48000)),
+        stream_audio_pcm: Mutex::new(Vec::new()),
         error: Mutex::new(String::new()),
         rom_title: Mutex::new(String::new()),
         frame: Mutex::new(FrameBuffer::default()),
@@ -1129,12 +1142,26 @@ mod win_lrps2 {
                 return frames;
             }
             let ctx = &mut *ACTIVE_CTX;
+            let c = ctrl();
+            let slice = std::slice::from_raw_parts(data, frames * 2);
             if let Some(ring) = ctx.audio.as_mut() {
-                let c = ctrl();
                 let vol = c.volume_pct.load(Ordering::Relaxed);
                 let muted = c.muted.load(Ordering::Relaxed);
-                let slice = std::slice::from_raw_parts(data, frames * 2);
                 ring.push_stereo(slice, vol, muted);
+            }
+            if c.stream_audio_enabled.load(Ordering::Relaxed) {
+                if let Ok(mut buf) = c.stream_audio_pcm.lock() {
+                    // Cap stream tap at ~340ms (32768 stereo i16 samples) to keep WebRTC audio low-latency
+                    if buf.len() + slice.len() > 32768 {
+                        let drop_n = (buf.len() + slice.len()).saturating_sub(32768) & !1;
+                        if drop_n >= buf.len() {
+                            buf.clear();
+                        } else if drop_n > 0 {
+                            buf.drain(0..drop_n);
+                        }
+                    }
+                    buf.extend_from_slice(slice);
+                }
             }
         }
         frames
@@ -1142,41 +1169,26 @@ mod win_lrps2 {
 
     extern "C" fn input_poll_cb() {}
 
-    // Maps mrtcade RETRO_BUTTON bitmask -> Libretro RETRO_DEVICE_ID_JOYPAD_*
+    // Maps mrtcade RETRO_BUTTON bitmask -> Libretro RETRO_DEVICE_ID_JOYPAD_* for Ports 0..3 (P1..P4)
     extern "C" fn input_state_cb(port: c_uint, device: c_uint, index: c_uint, id: c_uint) -> i16 {
-        let c = ctrl();
-        let mask = match port {
-            0 => c.input.p1_mask.load(Ordering::Relaxed),
-            1 => c.input.p2_mask.load(Ordering::Relaxed),
-            _ => return 0,
-        };
+        let idx = port as usize;
+        if idx >= 4 {
+            return 0;
+        }
+        let p = &ctrl().input.ports[idx];
         if device == RETRO_DEVICE_ANALOG {
-            let (lx, ly, rx, ry) = if port == 0 {
-                (
-                    c.input.p1_lx.load(Ordering::Relaxed),
-                    c.input.p1_ly.load(Ordering::Relaxed),
-                    c.input.p1_rx.load(Ordering::Relaxed),
-                    c.input.p1_ry.load(Ordering::Relaxed),
-                )
-            } else {
-                (
-                    c.input.p2_lx.load(Ordering::Relaxed),
-                    c.input.p2_ly.load(Ordering::Relaxed),
-                    c.input.p2_rx.load(Ordering::Relaxed),
-                    c.input.p2_ry.load(Ordering::Relaxed),
-                )
-            };
             return match (index, id) {
-                (0, 0) => lx.clamp(-32767, 32767) as i16,
-                (0, 1) => ly.clamp(-32767, 32767) as i16,
-                (1, 0) => rx.clamp(-32767, 32767) as i16,
-                (1, 1) => ry.clamp(-32767, 32767) as i16,
+                (0, 0) => p.lx.load(Ordering::Relaxed).clamp(-32767, 32767) as i16,
+                (0, 1) => p.ly.load(Ordering::Relaxed).clamp(-32767, 32767) as i16,
+                (1, 0) => p.rx.load(Ordering::Relaxed).clamp(-32767, 32767) as i16,
+                (1, 1) => p.ry.load(Ordering::Relaxed).clamp(-32767, 32767) as i16,
                 _ => 0,
             };
         }
         if device != RETRO_DEVICE_JOYPAD {
             return 0;
         }
+        let mask = p.mask.load(Ordering::Relaxed);
         // mrtcade RETRO_BUTTON bits: B=1, Y=2, SELECT=4, START=8, UP=16, DOWN=32, LEFT=64, RIGHT=128, A=256, X=512, L1=1024, R1=2048, L2=4096, R2=8192, L3=16384, R3=32768
         let bit = match id {
             0 => 1,      // B (Cross)
@@ -1401,6 +1413,7 @@ mod win_lrps2 {
             if av.timing.sample_rate > 10000.0 {
                 ctx.target_sample_rate = av.timing.sample_rate.round() as u32;
             }
+            c.stream_audio_rate.store(ctx.target_sample_rate, Ordering::Relaxed);
             ensure_fbo(
                 &mut ctx,
                 (av.geometry.max_width as i32).max(1280),
@@ -1411,8 +1424,9 @@ mod win_lrps2 {
             if let Some(reset_fn) = ctx.hw_reset {
                 reset_fn();
             }
-            retro_set_controller_port_device(0, RETRO_DEVICE_JOYPAD);
-            retro_set_controller_port_device(1, RETRO_DEVICE_JOYPAD);
+            for port in 0..4u32 {
+                retro_set_controller_port_device(port, RETRO_DEVICE_JOYPAD);
+            }
             c.running.store(true, Ordering::SeqCst);
 
             timeBeginPeriod(1);
@@ -1472,8 +1486,14 @@ mod win_lrps2 {
                 next_tick += frame_dur;
                 let now = std::time::Instant::now();
                 if next_tick > now {
-                    std::thread::sleep(next_tick - now);
-                } else if now - next_tick > std::time::Duration::from_millis(100) {
+                    let rem = next_tick - now;
+                    if rem > std::time::Duration::from_millis(2) {
+                        std::thread::sleep(rem - std::time::Duration::from_micros(1500));
+                    }
+                    while std::time::Instant::now() < next_tick {
+                        std::hint::spin_loop();
+                    }
+                } else if now - next_tick > std::time::Duration::from_millis(45) {
                     next_tick = now;
                 }
             }
@@ -1650,15 +1670,115 @@ pub fn lrps2_set_input(
     p1_ly: Option<i32>,
     p1_rx: Option<i32>,
     p1_ry: Option<i32>,
+    p2_lx: Option<i32>,
+    p2_ly: Option<i32>,
+    p2_rx: Option<i32>,
+    p2_ry: Option<i32>,
 ) -> serde_json::Value {
     let c = ctrl();
-    c.input.p1_mask.store(p1_mask, Ordering::Relaxed);
-    c.input.p2_mask.store(p2_mask, Ordering::Relaxed);
-    if let Some(v) = p1_lx { c.input.p1_lx.store(v, Ordering::Relaxed); }
-    if let Some(v) = p1_ly { c.input.p1_ly.store(v, Ordering::Relaxed); }
-    if let Some(v) = p1_rx { c.input.p1_rx.store(v, Ordering::Relaxed); }
-    if let Some(v) = p1_ry { c.input.p1_ry.store(v, Ordering::Relaxed); }
+    c.input.ports[0].mask.store(p1_mask, Ordering::Relaxed);
+    c.input.ports[1].mask.store(p2_mask, Ordering::Relaxed);
+    if let Some(v) = p1_lx { c.input.ports[0].lx.store(v, Ordering::Relaxed); }
+    if let Some(v) = p1_ly { c.input.ports[0].ly.store(v, Ordering::Relaxed); }
+    if let Some(v) = p1_rx { c.input.ports[0].rx.store(v, Ordering::Relaxed); }
+    if let Some(v) = p1_ry { c.input.ports[0].ry.store(v, Ordering::Relaxed); }
+    if let Some(v) = p2_lx { c.input.ports[1].lx.store(v, Ordering::Relaxed); }
+    if let Some(v) = p2_ly { c.input.ports[1].ly.store(v, Ordering::Relaxed); }
+    if let Some(v) = p2_rx { c.input.ports[1].rx.store(v, Ordering::Relaxed); }
+    if let Some(v) = p2_ry { c.input.ports[1].ry.store(v, Ordering::Relaxed); }
     serde_json::json!({ "ok": true })
+}
+
+#[tauri::command]
+pub fn lrps2_set_port_input(
+    port: u32,
+    mask: u32,
+    lx: Option<i32>,
+    ly: Option<i32>,
+    rx: Option<i32>,
+    ry: Option<i32>,
+) -> serde_json::Value {
+    let idx = port as usize;
+    if idx >= 4 {
+        return serde_json::json!({ "ok": false, "error": "Invalid controller port (0..3)" });
+    }
+    let p = &ctrl().input.ports[idx];
+    p.mask.store(mask, Ordering::Relaxed);
+    if let Some(v) = lx { p.lx.store(v, Ordering::Relaxed); }
+    if let Some(v) = ly { p.ly.store(v, Ordering::Relaxed); }
+    if let Some(v) = rx { p.rx.store(v, Ordering::Relaxed); }
+    if let Some(v) = ry { p.ry.store(v, Ordering::Relaxed); }
+    serde_json::json!({ "ok": true })
+}
+
+#[tauri::command]
+pub fn lrps2_set_stream_audio(enabled: bool) -> serde_json::Value {
+    let c = ctrl();
+    c.stream_audio_enabled.store(enabled, Ordering::SeqCst);
+    if let Ok(mut buf) = c.stream_audio_pcm.lock() {
+        buf.clear();
+    }
+    serde_json::json!({ "ok": true, "enabled": enabled })
+}
+
+#[tauri::command]
+pub fn lrps2_poll_audio() -> tauri::ipc::Response {
+    let c = ctrl();
+    if !c.stream_audio_enabled.load(Ordering::Relaxed) {
+        return tauri::ipc::Response::new(Vec::<u8>::new());
+    }
+    let rate = c.stream_audio_rate.load(Ordering::Relaxed);
+    let samples = if let Ok(mut buf) = c.stream_audio_pcm.lock() {
+        if buf.is_empty() {
+            return tauri::ipc::Response::new(Vec::<u8>::new());
+        }
+        std::mem::take(&mut *buf)
+    } else {
+        return tauri::ipc::Response::new(Vec::<u8>::new());
+    };
+    let mut pkt = Vec::with_capacity(4 + samples.len() * 2);
+    pkt.extend_from_slice(&rate.to_le_bytes());
+    for s in samples {
+        pkt.extend_from_slice(&s.to_le_bytes());
+    }
+    tauri::ipc::Response::new(pkt)
+}
+
+#[tauri::command]
+pub fn lrps2_read_ram(offset: usize, len: usize) -> tauri::ipc::Response {
+    let c = ctrl();
+    if !c.running.load(Ordering::Relaxed) || len == 0 || len > 1024 * 1024 {
+        return tauri::ipc::Response::new(Vec::<u8>::new());
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    if let Ok(mut slot) = c.ram_req.lock() {
+        *slot = Some((offset, len, tx));
+    }
+    match rx.recv_timeout(std::time::Duration::from_millis(120)) {
+        Ok(bytes) => tauri::ipc::Response::new(bytes),
+        Err(_) => tauri::ipc::Response::new(Vec::<u8>::new()),
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[allow(dead_code)]
+pub fn probe_linux_libretro_so(so_path: &Path) -> bool {
+    use std::ffi::{c_char, c_int, c_void, CString};
+    extern "C" {
+        fn dlopen(filename: *const c_char, flag: c_int) -> *mut c_void;
+        fn dlclose(handle: *mut c_void) -> c_int;
+    }
+    let Ok(cpath) = CString::new(so_path.to_string_lossy().as_bytes()) else {
+        return false;
+    };
+    unsafe {
+        let h = dlopen(cpath.as_ptr(), 1 /* RTLD_LAZY */);
+        if h.is_null() {
+            return false;
+        }
+        dlclose(h);
+        true
+    }
 }
 
 #[tauri::command]

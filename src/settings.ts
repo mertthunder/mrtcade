@@ -6,10 +6,14 @@ export type NesCoreEngine = 'libretro' | 'jsnes';
 export type WebSyncMode = 'remote-play' | 'lockstep-seed';
 export type VideoFilterMode = 'none' | 'crt-curve' | 'phosphor' | 'gb-lcd';
 export type BezelMode = 'none' | 'crt-pvm' | 'gba-handheld' | 'arcade-cabinet';
-export type RpResolution = '540p' | '720p' | '1080p';
+export type RpResolution = '540p' | '720p' | '1080p' | '1440p';
+export type WebGlShaderMode = 'none' | 'crt-royale' | 'xbrz' | 'lcd-grid' | 'sharp-bilinear';
 export type RpTransport = 'direct-fast' | 'webrtc-h264';
 export type ControllerVisualType = 'auto' | 'dualsense' | 'dualshock4' | 'xbox' | 'switch' | 'arcade';
 export type BpConsoleLayout = 'ps5' | 'ps3-xmb' | 'ps4-orbis' | 'xbox-dash';
+export type UiSfxPack = 'console-glass' | 'tactile-mech' | 'soft-wood' | 'minimal';
+export type PcCoreNetplayMode = 'host-stream' | 'virtual-lan' | 'experimental-input-sync';
+export type XboxLanMode = 'nat' | 'udp-vlan';
 
 export interface SavedLibraryKey {
   key: string;        // e.g. 'mert-pack'
@@ -96,6 +100,7 @@ export interface AppSettings {
   bpBgVideoVolume: number; // 0-100
   bpBgVideoBlur: number; // 2-20 (px)
   bpUiSfx: boolean;
+  uiSfxPack: UiSfxPack;
   bpAlwaysStart: boolean;
   bpAutoGamepad: boolean;
   bpOverscan: number; // 0-8 (%)
@@ -133,7 +138,7 @@ export interface AppSettings {
   controllerVisual: ControllerVisualType;
   // Remote Play & WebRTC Stream Quality
   rpResolution: RpResolution;
-  rpFps: 30 | 60;
+  rpFps: 30 | 60 | 120;
   rpBitrateMbps: number;
   rpTransport: RpTransport;
   rpJpegQuality: number;
@@ -175,10 +180,29 @@ export interface AppSettings {
   remotePlayHostEnabled: boolean;
   pairedRemoteHosts: PairedRemoteHost[];
   pairedRemoteClients: PairedRemoteClient[];
+  // PC-Only Cores (PS2 / Xbox) Netplay Mode, DNS & Opt-In Experimental Cores
+  pcCoreNetplayMode: PcCoreNetplayMode;
+  experimentalCoresEnabled: boolean;
+  ps2DnsPreset: string;
+  ps2DnsPrimary: string;
+  ps2DnsSecondary: string;
+  xboxDnsPreset: string;
+  xboxDnsPrimary: string;
+  xboxDnsSecondary: string;
+  xboxLanMode: XboxLanMode;
+  // v3.4.0 Google Drive Cloud Saves, Shaders, PS1 Native & Big Picture Hub
+  gdriveEnabled: boolean;
+  gdriveClientId: string;
+  gdriveEncrypt: boolean;
+  gdriveAutoSync: boolean;
+  gdriveEmail: string;
+  ps1NativeSwanStation: boolean;
+  webglShader: WebGlShaderMode;
+  bpDynamicAccent: boolean;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
-  nick: 'Oyuncu',
+  nick: '',
   avatarId: 'arcade',
   profilePhoto: '',
   profileConfigured: false,
@@ -207,6 +231,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   bpBgVideoVolume: 30,
   bpBgVideoBlur: 8,
   bpUiSfx: true,
+  uiSfxPack: 'console-glass',
   bpAlwaysStart: false,
   bpAutoGamepad: false,
   bpOverscan: 0,
@@ -273,6 +298,23 @@ export const DEFAULT_SETTINGS: AppSettings = {
   remotePlayHostEnabled: true,
   pairedRemoteHosts: [],
   pairedRemoteClients: [],
+  pcCoreNetplayMode: 'host-stream',
+  experimentalCoresEnabled: false,
+  ps2DnsPreset: 'off',
+  ps2DnsPrimary: '',
+  ps2DnsSecondary: '',
+  xboxDnsPreset: 'off',
+  xboxDnsPrimary: '',
+  xboxDnsSecondary: '',
+  xboxLanMode: 'nat',
+  gdriveEnabled: false,
+  gdriveClientId: '',
+  gdriveEncrypt: false,
+  gdriveAutoSync: true,
+  gdriveEmail: '',
+  ps1NativeSwanStation: true,
+  webglShader: 'none',
+  bpDynamicAccent: true,
 };
 
 export const AUDIO_BUFFER_SIZES: Record<AppSettings['audioLatency'], number> = {

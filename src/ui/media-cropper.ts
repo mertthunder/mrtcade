@@ -1,4 +1,5 @@
 import type { MediaCrop } from '../account/account-client';
+import { detectDefaultLang, tr } from '../i18n';
 
 export type MediaCropSlot = 'avatar' | 'banner' | 'bg';
 
@@ -37,9 +38,9 @@ export function openMediaCropper(req: MediaCropRequest): Promise<MediaCrop | nul
         <div class="mcrop-head">
           <div>
             <strong>${req.title}</strong>
-            <small>${req.hint || 'Drag to reposition · Scroll or slide to zoom · GIF animation preserved'}</small>
+            <small>${req.hint || tr(detectDefaultLang(), 'cropHint')}</small>
           </div>
-          <button type="button" class="btn btn-ghost icon-btn mcrop-x" aria-label="Close">
+          <button type="button" class="btn btn-ghost icon-btn mcrop-x" aria-label="${tr(detectDefaultLang(), 'hpdClose')}">
             <svg class="i" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
           </button>
         </div>
@@ -50,13 +51,13 @@ export function openMediaCropper(req: MediaCropRequest): Promise<MediaCrop | nul
           </div>
         </div>
         <div class="mcrop-controls">
-          <label class="mcrop-z-lbl">${req.zoomLabel || 'Zoom'} <span class="mono mcrop-z-out">1.00×</span></label>
+          <label class="mcrop-z-lbl">${req.zoomLabel || tr(detectDefaultLang(), 'cropZoom')} <span class="mono mcrop-z-out">1.00×</span></label>
           <input class="mcrop-zoom" type="range" min="1" max="3" step="0.02" value="${zoom.toFixed(2)}" />
           <div class="mcrop-foot">
-            <button type="button" class="btn btn-sm btn-ghost mcrop-reset">${req.resetLabel || 'Reset'}</button>
+            <button type="button" class="btn btn-sm btn-ghost mcrop-reset">${req.resetLabel || tr(detectDefaultLang(), 'cropReset')}</button>
             <div style="display:flex;gap:8px;">
-              <button type="button" class="btn btn-sm btn-ghost mcrop-cancel">${req.cancelLabel || 'Cancel'}</button>
-              <button type="button" class="btn btn-sm btn-accent mcrop-apply">${req.applyLabel || 'Apply'}</button>
+              <button type="button" class="btn btn-sm btn-ghost mcrop-cancel">${req.cancelLabel || tr(detectDefaultLang(), 'cropCancel')}</button>
+              <button type="button" class="btn btn-sm btn-accent mcrop-apply">${req.applyLabel || tr(detectDefaultLang(), 'cropApply')}</button>
             </div>
           </div>
         </div>

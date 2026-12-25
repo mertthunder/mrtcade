@@ -598,14 +598,24 @@ export class StationManager {
   }
 
   /** Opens a Steam protocol URI such as steam://install/<appId> or steam://rungameid/<appId>. */
-  public async openSteamUri(uri: string, title = 'Steam'): Promise<{ ok: boolean; error?: string }> {
+  public async openSteamUri(
+    uri: string,
+    title = 'Steam'
+  ): Promise<{ ok: boolean; error?: string; alreadyQueued?: boolean; needsSteamConfirm?: boolean }> {
+    const idMatch = uri.match(/steam:\/\/(?:install|rungameid|run)\/(\d+)/i);
+    const extractedAppId = idMatch ? idMatch[1] : '';
     const tauri = getTauriInvoke();
     if (tauri) {
       try {
         const res = await tauri('station_launch', {
-          payload: { id: uri, title, system: 'pc', rom: uri, exe: '', core: '', args: '', steamAppId: '' },
+          payload: { id: uri, title, system: 'pc', rom: uri, exe: '', core: '', args: '', steamAppId: extractedAppId },
         });
-        return { ok: Boolean(res?.ok), error: res?.error };
+        return {
+          ok: Boolean(res?.ok),
+          error: res?.error,
+          alreadyQueued: Boolean(res?.alreadyQueued),
+          needsSteamConfirm: Boolean(res?.needsSteamConfirm),
+        };
       } catch (err: any) {
         return { ok: false, error: err?.message || 'Could not launch Steam URI' };
       }
@@ -614,10 +624,24 @@ export class StationManager {
         const res = await fetch('/api/station/launch', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ id: uri, title, system: 'pc', rom: uri, exe: '', core: '', args: '', steamAppId: '' }),
+          body: JSON.stringify({
+            id: uri,
+            title,
+            system: 'pc',
+            rom: uri,
+            exe: '',
+            core: '',
+            args: '',
+            steamAppId: extractedAppId,
+          }),
         });
         const data = await res.json();
-        return { ok: Boolean(data?.ok), error: data?.error };
+        return {
+          ok: Boolean(data?.ok),
+          error: data?.error,
+          alreadyQueued: Boolean(data?.alreadyQueued),
+          needsSteamConfirm: Boolean(data?.needsSteamConfirm),
+        };
       } catch (err: any) {
         return { ok: false, error: err?.message || 'Could not launch Steam URI' };
       }
@@ -1308,6 +1332,42 @@ export class StationManager {
         body: JSON.stringify({ x, y, w, h, visible }),
       });
     } catch {}
+  }
+
+  public async applyPcCoreNetworkConfig(opts: {
+    core: 'pcsx2' | 'xemu';
+    dnsPreset: string;
+    dnsPrimary: string;
+    dnsSecondary: string;
+    lanMode?: 'nat' | 'udp-vlan';
+  }): Promise<{ ok: boolean; error?: string; detail?: string }> {
+    const tauri = getTauriInvoke();
+    if (tauri) {
+      try {
+        return await tauri('pc_cores_apply_network', {
+          core: opts.core,
+          dnsPreset: opts.dnsPreset,
+          dnsPrimary: opts.dnsPrimary,
+          dnsSecondary: opts.dnsSecondary,
+          lanMode: opts.lanMode || null,
+        });
+      } catch (e: any) {
+        return { ok: false, error: String(e?.message || e) };
+      }
+    }
+    if (!this.isExeHost()) {
+      return { ok: false, error: 'PC desktop build required.' };
+    }
+    try {
+      const r = await fetch('/api/pc-cores/network', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(opts),
+      });
+      return await r.json();
+    } catch (e: any) {
+      return { ok: false, error: String(e?.message || e) };
+    }
   }
 
   public async togglePcCoreEmbedDock(): Promise<{ ok: boolean; docked: boolean }> {

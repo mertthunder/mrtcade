@@ -1,0 +1,15 @@
+[package]
+name = "mrtcade-wpcap-shim"
+version = "3.4.0"
+edition = "2021"
+description = "Zero-driver WinPcap/Npcap shim forwarding PS2 DEV9 Ethernet frames to mrtcade Virtual L2 Switch over localhost UDP."
+
+[lib]
+name = "mrtcade_wpcap"
+crate-type = ["cdylib"]
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true

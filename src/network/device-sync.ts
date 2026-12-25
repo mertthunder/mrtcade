@@ -233,30 +233,58 @@ export class DeviceSyncManager {
     name: string,
     bytes: Uint8Array,
     sha256 = '',
-    extra?: { slot?: number; romHash?: string }
+    extra?: { slot?: number; romHash?: string; resumeOffset?: number; maxBytesPerSec?: number }
   ): Promise<void> {
     const ch = await this.ensureOpenChannel(targetClientId);
-    ch.send(
-      JSON.stringify({
-        type: 'FILE_START',
-        kind,
-        name,
-        size: bytes.byteLength,
-        sha256,
-        slot: extra?.slot,
-        romHash: extra?.romHash,
-      })
-    );
-    for (let off = 0; off < bytes.byteLength; off += CHUNK_SIZE) {
+    const startOff = Math.max(0, Math.min(bytes.byteLength, extra?.resumeOffset ?? 0));
+    const transferId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+    if (startOff === 0) {
+      ch.send(
+        JSON.stringify({
+          type: 'FILE_START',
+          transferId,
+          kind,
+          name,
+          size: bytes.byteLength,
+          sha256,
+          slot: extra?.slot,
+          romHash: extra?.romHash,
+        })
+      );
+    }
+    const maxBps = extra?.maxBytesPerSec && extra.maxBytesPerSec > 0 ? extra.maxBytesPerSec : 0;
+    const t0 = Date.now();
+    let sentSinceStart = 0;
+    for (let off = startOff; off < bytes.byteLength; off += CHUNK_SIZE) {
       const slice = bytes.subarray(off, Math.min(bytes.byteLength, off + CHUNK_SIZE));
       while (ch.bufferedAmount > 4 * 1024 * 1024) {
         await new Promise((r) => setTimeout(r, 15));
       }
       ch.send(slice as unknown as ArrayBufferView<ArrayBuffer>);
+      sentSinceStart += slice.byteLength;
+      if (maxBps > 0) {
+        const expectedMs = (sentSinceStart / maxBps) * 1000;
+        const elapsedMs = Date.now() - t0;
+        if (expectedMs > elapsedMs) {
+          await new Promise((r) => setTimeout(r, Math.min(120, expectedMs - elapsedMs)));
+        }
+      }
       this.cb.onProgress?.('send', name, Math.min(99, Math.floor((off / Math.max(1, bytes.byteLength)) * 100)));
     }
-    ch.send(JSON.stringify({ type: 'FILE_END' }));
+    ch.send(JSON.stringify({ type: 'FILE_END', transferId, sha256 }));
     this.cb.onProgress?.('send', name, 100);
+  }
+
+  /** Pulls every available save slot listed in a peer device's catalog over P2P DataChannel. */
+  public async syncAllSavesWithDevice(targetClientId: string, catalog: DeviceCatalogEntry[]): Promise<number> {
+    let requested = 0;
+    for (const game of catalog) {
+      for (const slot of game.saveSlots || []) {
+        await this.requestSaveState(targetClientId, game.hash, slot);
+        requested++;
+      }
+    }
+    return requested;
   }
 
   public destroy(): void {

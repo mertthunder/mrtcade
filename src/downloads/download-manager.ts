@@ -266,7 +266,25 @@ export class DownloadManager {
     this.emit();
     this.scheduleNextPoll(true);
     if (!this.station) return { ok: false, error: 'Desktop host required' };
-    return this.station.openSteamUri(`steam://install/${cleanId}`, title);
+    const res = await this.station.openSteamUri(`steam://install/${cleanId}`, title);
+    const cur = this.items.get(id);
+    if (cur && res.ok) {
+      if (res.alreadyQueued) {
+        cur.state = 'downloading';
+        cur.statusText = 'Already downloading in Steam — tracking live…';
+        this.emit();
+      } else if (res.needsSteamConfirm === false) {
+        // Already installed on a secondary Steam library drive -> launched directly!
+        cur.state = 'completed';
+        cur.progressPct = 100;
+        cur.statusText = 'Already installed — launched via Steam';
+        this.emit();
+      } else {
+        cur.statusText = 'Confirm 1-time Steam prompt — progress tracks live here…';
+        this.emit();
+      }
+    }
+    return res;
   }
 
   public beginRomDownload(id: string, title: string, consoleKey: string, coverUrl = ''): void {

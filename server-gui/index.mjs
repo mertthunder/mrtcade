@@ -13,15 +13,28 @@ const ADMIN_TOKEN = process.env.ADMIN_TOKEN || 'change-me-please';
 
 fs.mkdirSync(FILES_DIR, { recursive: true });
 
+const DEFAULT_NETWORK_PRESETS = [
+  { id: 'ps2-openspy', consoleType: 'ps2', name: 'PS2 OpenSpy', primaryDns: '45.7.228.197', secondaryDns: '0.0.0.0', notes: 'Community PS2 online revival', enabled: true },
+  { id: 'ps2-psrewired', consoleType: 'ps2', name: 'PS2 PSRewired', primaryDns: '67.222.156.250', secondaryDns: '0.0.0.0', notes: 'SOCOM / Outbreak / Twisted Metal', enabled: true },
+  { id: 'xbox-insignia', consoleType: 'xbox', name: 'Xbox Insignia Live', primaryDns: '46.101.64.175', secondaryDns: '1.1.1.1', notes: 'Original Xbox Live replacement', enabled: true },
+];
+
 function loadConfig() {
   try {
-    if (fs.existsSync(CONFIG_FILE)) return JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8'));
+    if (fs.existsSync(CONFIG_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8'));
+      if (!Array.isArray(parsed.networkPresets) || parsed.networkPresets.length === 0) {
+        parsed.networkPresets = DEFAULT_NETWORK_PRESETS.map((p) => ({ ...p }));
+      }
+      return parsed;
+    }
   } catch {}
   return {
     branding: { name: 'My mrtcade Server', accent: '#ff6a2b' },
     collections: [{ key: 'main', name: 'Main Library', visibility: 'public', accent: '#ff6a2b' }],
     games: [],
     friends: [],
+    networkPresets: DEFAULT_NETWORK_PRESETS.map((p) => ({ ...p })),
   };
 }
 
@@ -72,7 +85,24 @@ http.createServer(async (req, res) => {
   }
 
   if (pathname === '/api/site-info') {
-    sendJson(res, 200, { ok: true, name: config.branding.name, accent: config.branding.accent, version: '3.1.0', onlineCount: 0, activeRooms: 0 });
+    sendJson(res, 200, { ok: true, name: config.branding.name, accent: config.branding.accent, version: '3.4.0', onlineCount: 0, activeRooms: 0, networkPresets: (config.networkPresets || []).length });
+    return;
+  }
+
+  if (pathname === '/api/network-presets' && method === 'GET') {
+    const presets = (config.networkPresets || []).filter((p) => p.enabled !== false);
+    sendJson(res, 200, { ok: true, serverName: config.branding.name, presets });
+    return;
+  }
+
+  if (pathname === '/api/workshop' && method === 'GET') {
+    sendJson(res, 200, {
+      ok: true,
+      items: [
+        { id: 'ws-amber-crt', kind: 'theme', name: 'Amber CRT Phosphor', author: config.branding.name, description: 'Warm amber terminal tones.', css: ':root { --signal: #f59e0b; --accent: #f59e0b; --ink: #0f0c07; --panel: #1a140c; }' },
+        { id: 'ws-mint-handheld', kind: 'theme', name: 'Mint Handheld', author: config.branding.name, description: 'Crisp mint-emerald handheld palette.', css: ':root { --signal: #34d399; --accent: #34d399; --ink: #09110d; --panel: #101b16; }' },
+      ],
+    });
     return;
   }
 
@@ -180,6 +210,35 @@ http.createServer(async (req, res) => {
       config.friends = config.friends.filter((f) => f !== name);
       saveConfig();
       sendJson(res, 200, { ok: true, friends: config.friends });
+      return;
+    }
+    if (pathname === '/api/admin/network-presets' && method === 'POST') {
+      const b = await readJson(req);
+      const id = String(b.id || '').trim() || `dns-${crypto.randomUUID().slice(0, 6)}`;
+      const name = String(b.name || '').trim().slice(0, 60);
+      const primaryDns = String(b.primaryDns || '').trim().slice(0, 64);
+      if (!name || !primaryDns) { sendJson(res, 400, { ok: false, error: 'Name and Primary DNS required.' }); return; }
+      const preset = {
+        id,
+        consoleType: String(b.consoleType || 'ps2').toLowerCase(),
+        name,
+        primaryDns,
+        secondaryDns: String(b.secondaryDns || '0.0.0.0').trim().slice(0, 64),
+        notes: String(b.notes || '').trim().slice(0, 120),
+        enabled: b.enabled !== false,
+      };
+      if (!Array.isArray(config.networkPresets)) config.networkPresets = [];
+      const idx = config.networkPresets.findIndex((p) => p.id === id);
+      if (idx >= 0) config.networkPresets[idx] = preset; else config.networkPresets.push(preset);
+      saveConfig();
+      sendJson(res, 200, { ok: true, preset });
+      return;
+    }
+    if (pathname.startsWith('/api/admin/network-presets/') && method === 'DELETE') {
+      const id = decodeURIComponent(pathname.slice('/api/admin/network-presets/'.length));
+      config.networkPresets = (config.networkPresets || []).filter((p) => p.id !== id);
+      saveConfig();
+      sendJson(res, 200, { ok: true });
       return;
     }
   }

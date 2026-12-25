@@ -5,6 +5,14 @@ function getTauriInvoke(): ((cmd: string, args?: Record<string, any>) => Promise
   return typeof fn === 'function' ? fn : null;
 }
 
+interface PortPadCache {
+  mask: number;
+  lx: number;
+  ly: number;
+  rx: number;
+  ry: number;
+}
+
 export class Lrps2NativeCore implements EmulatorCore {
   public readonly consoleType = 'ps2' as const;
   public readonly syncHandshakeKind = 'savestate' as const;
@@ -15,17 +23,24 @@ export class Lrps2NativeCore implements EmulatorCore {
   private imageData: ImageData | null = null;
   private active = false;
   private lastSeq = 0;
-  private p1Mask = 0;
-  private p2Mask = 0;
-  private p1Lx = 0;
-  private p1Ly = 0;
-  private p1Rx = 0;
-  private p1Ry = 0;
+  private portCache: PortPadCache[] = [
+    { mask: 0, lx: 0, ly: 0, rx: 0, ry: 0 },
+    { mask: 0, lx: 0, ly: 0, rx: 0, ry: 0 },
+    { mask: 0, lx: 0, ly: 0, rx: 0, ry: 0 },
+    { mask: 0, lx: 0, ly: 0, rx: 0, ry: 0 },
+  ];
   private volume = 0.8;
   private romPath = '';
   private pollInFlight = false;
   private pausedForNoPad = false;
   private padReconnectAt = 0;
+
+  // WebRTC Host-Stream audio tap (stereo PCM from LRPS2 -> MediaStreamDestination)
+  private streamAudioCtx: AudioContext | null = null;
+  private streamAudioDest: MediaStreamAudioDestinationNode | null = null;
+  private streamAudioTimer: number | null = null;
+  private streamAudioNextTime = 0;
+  private streamAudioPollInFlight = false;
 
   public async init(canvas: HTMLCanvasElement): Promise<void> {
     this.canvas = canvas;
@@ -67,7 +82,120 @@ export class Lrps2NativeCore implements EmulatorCore {
     this.setVolume(this.volume);
   }
 
-  public stepFrame(_p1Mask: number, p2Mask: number, render: boolean, _mouse?: MouseFrameState): void {
+  /**
+   * Direct Port 2 / 3 / 4 input injection for WAN Host-Stream netplay (zero clobbering of P1!).
+   * `port`: 1 = Player 2, 2 = Player 3, 3 = Player 4.
+   */
+  public setRemotePortInput(port: number, mask: number, lx = 0, ly = 0, rx = 0, ry = 0): void {
+    if (!this.active) return;
+    const p = Math.max(1, Math.min(3, Math.floor(port)));
+    const c = this.portCache[p];
+    const clx = Math.max(-32767, Math.min(32767, Math.round(lx)));
+    const cly = Math.max(-32767, Math.min(32767, Math.round(ly)));
+    const crx = Math.max(-32767, Math.min(32767, Math.round(rx)));
+    const cry = Math.max(-32767, Math.min(32767, Math.round(ry)));
+    if (c.mask === mask && c.lx === clx && c.ly === cly && c.rx === crx && c.ry === cry) return;
+    c.mask = mask;
+    c.lx = clx;
+    c.ly = cly;
+    c.rx = crx;
+    c.ry = cry;
+    const invoke = getTauriInvoke();
+    if (!invoke) return;
+    void invoke('lrps2_set_port_input', {
+      port: p,
+      mask,
+      lx: clx,
+      ly: cly,
+      rx: crx,
+      ry: cry,
+    }).catch(() => {});
+  }
+
+  /**
+   * Captures a live 60fps WebRTC MediaStream (video from #emu-canvas + live stereo PCM game audio from LRPS2)
+   * with ZERO Windows permission dialogs!
+   */
+  public captureHostMediaStream(fps = 60): MediaStream | null {
+    if (!this.canvas || typeof (this.canvas as any).captureStream !== 'function') return null;
+    this.stopHostMediaStream();
+    const videoStream = (this.canvas as any).captureStream(Math.max(24, Math.min(60, fps))) as MediaStream;
+    const invoke = getTauriInvoke();
+    if (invoke && typeof AudioContext !== 'undefined') {
+      try {
+        const ctx = new AudioContext({ sampleRate: 48000 });
+        const dest = ctx.createMediaStreamDestination();
+        this.streamAudioCtx = ctx;
+        this.streamAudioDest = dest;
+        this.streamAudioNextTime = 0;
+        void invoke('lrps2_set_stream_audio', { enabled: true }).catch(() => {});
+        this.streamAudioTimer = window.setInterval(() => {
+          if (!this.active || !this.streamAudioCtx || !this.streamAudioDest || this.streamAudioPollInFlight) return;
+          this.streamAudioPollInFlight = true;
+          void invoke('lrps2_poll_audio')
+            .then((buf: ArrayBuffer | number[] | Uint8Array) => {
+              if (!this.active || !this.streamAudioCtx || !this.streamAudioDest || !buf) return;
+              const u8 =
+                buf instanceof Uint8Array
+                  ? buf
+                  : buf instanceof ArrayBuffer
+                    ? new Uint8Array(buf)
+                    : Array.isArray(buf)
+                      ? new Uint8Array(buf)
+                      : null;
+              if (!u8 || u8.byteLength < 8) return;
+              const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+              const rate = Math.max(22050, Math.min(96000, dv.getUint32(0, true) || 48000));
+              const sampleCount = (u8.byteLength - 4) >>> 1;
+              const frames = sampleCount >>> 1;
+              if (frames < 16) return;
+              const ab = this.streamAudioCtx.createBuffer(2, frames, rate);
+              const chL = ab.getChannelData(0);
+              const chR = ab.getChannelData(1);
+              for (let i = 0; i < frames; i++) {
+                chL[i] = dv.getInt16(4 + i * 4, true) / 32768;
+                chR[i] = dv.getInt16(4 + i * 4 + 2, true) / 32768;
+              }
+              const src = this.streamAudioCtx.createBufferSource();
+              src.buffer = ab;
+              src.connect(this.streamAudioDest);
+              const now = this.streamAudioCtx.currentTime;
+              if (this.streamAudioNextTime < now || this.streamAudioNextTime - now > 0.22) {
+                this.streamAudioNextTime = now + 0.025;
+              }
+              src.start(this.streamAudioNextTime);
+              this.streamAudioNextTime += ab.duration;
+            })
+            .catch(() => {})
+            .finally(() => {
+              this.streamAudioPollInFlight = false;
+            });
+        }, 25);
+        for (const t of dest.stream.getAudioTracks()) {
+          videoStream.addTrack(t);
+        }
+      } catch {}
+    }
+    return videoStream;
+  }
+
+  public stopHostMediaStream(): void {
+    if (this.streamAudioTimer !== null) {
+      clearInterval(this.streamAudioTimer);
+      this.streamAudioTimer = null;
+    }
+    this.streamAudioPollInFlight = false;
+    const invoke = getTauriInvoke();
+    if (invoke) void invoke('lrps2_set_stream_audio', { enabled: false }).catch(() => {});
+    if (this.streamAudioCtx) {
+      try { void this.streamAudioCtx.close(); } catch {}
+      this.streamAudioCtx = null;
+    }
+    this.streamAudioDest = null;
+    this.streamAudioNextTime = 0;
+  }
+
+  public stepFrame(_p1Mask: number, _p2Mask: number, render: boolean, _mouse?: MouseFrameState): void {
     if (!this.active) return;
     const invoke = getTauriInvoke();
     if (!invoke) return;
@@ -89,12 +217,8 @@ export class Lrps2NativeCore implements EmulatorCore {
         this.padReconnectAt = 0;
         if (!this.pausedForNoPad) {
           this.pausedForNoPad = true;
-          this.p1Mask = 0;
-          this.p1Lx = 0;
-          this.p1Ly = 0;
-          this.p1Rx = 0;
-          this.p1Ry = 0;
-          void invoke('lrps2_set_input', { p1Mask: 0, p2Mask, p1Lx: 0, p1Ly: 0, p1Rx: 0, p1Ry: 0 }).catch(() => {});
+          this.portCache[0] = { mask: 0, lx: 0, ly: 0, rx: 0, ry: 0 };
+          void invoke('lrps2_set_port_input', { port: 0, mask: 0, lx: 0, ly: 0, rx: 0, ry: 0 }).catch(() => {});
           void invoke('lrps2_set_paused', { paused: true }).catch(() => {});
         }
         return;
@@ -112,54 +236,46 @@ export class Lrps2NativeCore implements EmulatorCore {
         this.padReconnectAt = 0;
         void invoke('lrps2_set_paused', { paused: false }).catch(() => {});
       }
-      if (gp) {
-        const pressed = (i: number) => Boolean(gp.buttons?.[i]?.pressed || (gp.buttons?.[i]?.value ?? 0) > 0.35);
-        if (pressed(0)) padMask |= 1;      // Cross / A -> RETRO B
-        if (pressed(2)) padMask |= 2;      // Square / X -> RETRO Y
-        if (pressed(8)) padMask |= 4;      // Select / Share
-        if (pressed(9)) padMask |= 8;      // Start / Options
-        if (pressed(12)) padMask |= 16;    // D-Pad Up
-        if (pressed(13)) padMask |= 32;    // D-Pad Down
-        if (pressed(14)) padMask |= 64;    // D-Pad Left
-        if (pressed(15)) padMask |= 128;   // D-Pad Right
-        if (pressed(1)) padMask |= 256;    // Circle / B -> RETRO A
-        if (pressed(3)) padMask |= 512;    // Triangle / Y -> RETRO X
-        if (pressed(4)) padMask |= 1024;   // L1
-        if (pressed(5)) padMask |= 2048;   // R1
-        if (pressed(6)) padMask |= 4096;   // L2
-        if (pressed(7)) padMask |= 8192;   // R2
-        if (pressed(10)) padMask |= 16384; // L3
-        if (pressed(11)) padMask |= 32768; // R3
-        if (gp.axes) {
-          lx = quantize(gp.axes[0] ?? 0);
-          ly = quantize(gp.axes[1] ?? 0);
-          rx = quantize(gp.axes[2] ?? 0);
-          ry = quantize(gp.axes[3] ?? 0);
-        }
+      const pressed = (i: number) => Boolean(gp.buttons?.[i]?.pressed || (gp.buttons?.[i]?.value ?? 0) > 0.35);
+      if (pressed(0)) padMask |= 1;      // Cross / A -> RETRO B
+      if (pressed(2)) padMask |= 2;      // Square / X -> RETRO Y
+      if (pressed(8)) padMask |= 4;      // Select / Share
+      if (pressed(9)) padMask |= 8;      // Start / Options
+      if (pressed(12)) padMask |= 16;    // D-Pad Up
+      if (pressed(13)) padMask |= 32;    // D-Pad Down
+      if (pressed(14)) padMask |= 64;    // D-Pad Left
+      if (pressed(15)) padMask |= 128;   // D-Pad Right
+      if (pressed(1)) padMask |= 256;    // Circle / B -> RETRO A
+      if (pressed(3)) padMask |= 512;    // Triangle / Y -> RETRO X
+      if (pressed(4)) padMask |= 1024;   // L1
+      if (pressed(5)) padMask |= 2048;   // R1
+      if (pressed(6)) padMask |= 4096;   // L2
+      if (pressed(7)) padMask |= 8192;   // R2
+      if (pressed(10)) padMask |= 16384; // L3
+      if (pressed(11)) padMask |= 32768; // R3
+      if (gp.axes) {
+        lx = quantize(gp.axes[0] ?? 0);
+        ly = quantize(gp.axes[1] ?? 0);
+        rx = quantize(gp.axes[2] ?? 0);
+        ry = quantize(gp.axes[3] ?? 0);
       }
     } catch { }
 
-    if (
-      padMask !== this.p1Mask ||
-      p2Mask !== this.p2Mask ||
-      lx !== this.p1Lx ||
-      ly !== this.p1Ly ||
-      rx !== this.p1Rx ||
-      ry !== this.p1Ry
-    ) {
-      this.p1Mask = padMask;
-      this.p2Mask = p2Mask;
-      this.p1Lx = lx;
-      this.p1Ly = ly;
-      this.p1Rx = rx;
-      this.p1Ry = ry;
-      void invoke('lrps2_set_input', {
-        p1Mask: padMask,
-        p2Mask,
-        p1Lx: lx,
-        p1Ly: ly,
-        p1Rx: rx,
-        p1Ry: ry,
+    const p0 = this.portCache[0];
+    if (padMask !== p0.mask || lx !== p0.lx || ly !== p0.ly || rx !== p0.rx || ry !== p0.ry) {
+      p0.mask = padMask;
+      p0.lx = lx;
+      p0.ly = ly;
+      p0.rx = rx;
+      p0.ry = ry;
+      // Only updates Port 0 so remote Port 1..3 inputs are never overwritten!
+      void invoke('lrps2_set_port_input', {
+        port: 0,
+        mask: padMask,
+        lx,
+        ly,
+        rx,
+        ry,
       }).catch(() => {});
     }
 
@@ -240,6 +356,7 @@ export class Lrps2NativeCore implements EmulatorCore {
 
   public destroy(): void {
     this.active = false;
+    this.stopHostMediaStream();
     const invoke = getTauriInvoke();
     if (invoke) void invoke('lrps2_stop').catch(() => {});
   }

@@ -86,7 +86,7 @@
       <h3>Game Library</h3>
       <div class="row">
         <input id="g-title" placeholder="Game Title" />
-        <select id="g-con"><option value="nes">NES</option><option value="snes">SNES</option><option value="gba">GBA</option><option value="sega">Mega Drive / Sega</option><option value="ps1">PlayStation 1</option><option value="flash">Flash (.swf)</option></select>
+        <select id="g-con"><option value="nes">NES</option><option value="snes">SNES</option><option value="gba">GBA</option><option value="sega">Mega Drive / Sega</option><option value="ps1">PlayStation 1</option><option value="ps2">PlayStation 2</option><option value="xbox">Original Xbox</option><option value="flash">Flash (.swf)</option></select>
         <input id="g-key" value="main" placeholder="Library Key" />
       </div>
       <div class="row">
@@ -96,6 +96,28 @@
         <button id="btn-game" type="button">Save Game</button>
       </div>
       <table><thead><tr><th>Title</th><th>Console</th><th>Key</th><th>Source</th><th></th></tr></thead><tbody id="g-body"></tbody></table>
+    </div>
+
+    <div class="card" id="dns-card">
+      <h3>Console Network &amp; DNS Presets (PS2 / Xbox / Custom)</h3>
+      <div class="row">
+        <select id="d-con">
+          <option value="ps2">PlayStation 2 (DEV9)</option>
+          <option value="xbox">Original Xbox (Xemu)</option>
+          <option value="psp">PSP (Ad-Hoc / Custom)</option>
+          <option value="dc">Dreamcast</option>
+          <option value="custom">Custom</option>
+        </select>
+        <input id="d-name" placeholder="Preset Name (e.g. Community PS2 DNS)" />
+        <input id="d-pri" placeholder="Primary DNS (e.g. 45.7.228.197)" />
+        <input id="d-sec" placeholder="Secondary DNS (e.g. 0.0.0.0)" />
+      </div>
+      <div class="row">
+        <input id="d-notes" placeholder="Notes (e.g. SOCOM / Outbreak / Halo)" />
+        <button id="btn-dns" type="button">Save DNS Preset</button>
+      </div>
+      <table><thead><tr><th>Console</th><th>Name</th><th>Primary DNS</th><th>Secondary DNS</th><th>Notes</th><th></th></tr></thead><tbody id="d-body"></tbody></table>
+      <div class="hint">Connected mrtcade clients can pull these automatically via <code>GET /api/network-presets</code> (Settings → Station &amp; Emulators → Sync DNS Presets from Server).</div>
     </div>
 
     <div class="card">
@@ -165,11 +187,34 @@ async function refresh() {
   $('f-list').innerHTML = (config.friends || []).length
     ? config.friends.map(f => `<span class="chip">${esc(f)} <button class="bad" onclick="delFriend('${esc(f)}')">×</button></span>`).join('')
     : '<span class="hint">No members listed yet.</span>';
+
+  const dList = config.networkPresets || [];
+  $('d-body').innerHTML = dList.length
+    ? dList.map(p => `<tr><td><code>${esc((p.consoleType || '').toUpperCase())}</code></td><td>${esc(p.name)}</td><td><code>${esc(p.primaryDns)}</code></td><td><code>${esc(p.secondaryDns || '0.0.0.0')}</code></td><td>${esc(p.notes || '')}</td><td><button class="bad" onclick="delDns('${esc(p.id)}')">Delete</button></td></tr>`).join('')
+    : '<tr><td colspan="6" style="color:var(--mute);">No DNS presets configured yet.</td></tr>';
 }
 
 window.delGame = async (id) => { await fetch('/api/admin/games/' + encodeURIComponent(id), { method: 'DELETE', headers: hdr() }); refresh(); };
 window.delCol = async (key) => { await fetch('/api/admin/collections/' + encodeURIComponent(key), { method: 'DELETE', headers: hdr() }); refresh(); };
 window.delFriend = async (name) => { await fetch('/api/admin/friends/' + encodeURIComponent(name), { method: 'DELETE', headers: hdr() }); refresh(); };
+window.delDns = async (id) => { await fetch('/api/admin/network-presets/' + encodeURIComponent(id), { method: 'DELETE', headers: hdr() }); refresh(); };
+
+$('btn-dns').onclick = async () => {
+  await fetch('/api/admin/network-presets', {
+    method: 'POST',
+    headers: hdr(),
+    body: JSON.stringify({
+      consoleType: $('d-con').value,
+      name: $('d-name').value.trim(),
+      primaryDns: $('d-pri').value.trim(),
+      secondaryDns: $('d-sec').value.trim() || '0.0.0.0',
+      notes: $('d-notes').value.trim(),
+      enabled: true,
+    }),
+  });
+  $('d-name').value=''; $('d-pri').value=''; $('d-sec').value=''; $('d-notes').value='';
+  refresh();
+};
 
 $('btn-load').onclick = () => { TOKEN = $('tok').value.trim(); refresh(); };
 $('btn-refresh').onclick = refresh;

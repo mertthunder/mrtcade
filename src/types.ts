@@ -1,4 +1,4 @@
-export type ConsoleType = 'nes' | 'snes' | 'gba' | 'sega' | 'ps1' | 'ps2' | 'xbox' | 'flash' | 'web';
+export type ConsoleType = 'nes' | 'snes' | 'gba' | 'sega' | 'ps1' | 'ps2' | 'xbox' | 'n64' | 'psp' | 'dc' | 'flash' | 'web';
 export type NetcodeMode = 'rollback' | 'lockstep';
 export type PlayerRole = 'host' | 'guest';
 export type MouseAuthority = 'host' | 'guest';
@@ -153,6 +153,8 @@ export interface EmulatorCore {
    * for Port 1 (Host), Port 2 (Guest), and optional frame-locked Mouse state.
    */
   stepFrame(p1Mask: number, p2Mask: number, render: boolean, mouseState?: MouseFrameState): void;
+  /** Optional 4-player frame step (masks = [P1, P2, P3, P4]). */
+  stepFrameMulti?(masks: [number, number, number, number], render: boolean, mouseState?: MouseFrameState): void;
 
   /** Native refresh rate of the loaded game (e.g. 59.94 NTSC, 50 PAL, SWF header fps). Defaults to 60. */
   readonly targetFps?: number;

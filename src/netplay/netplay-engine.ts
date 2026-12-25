@@ -76,6 +76,7 @@ export class NetplayEngine {
 
   private fpsFrameCounter = 0;
   private lastFpsUpdateTime = performance.now();
+  private extraPortMasks: [number, number] = [0, 0]; // P3 & P4 for 4-player rooms
   private sampleLocalInputFn: () => number;
   private onStatsUpdate: (stats: NetplayStats) => void;
   public onFrameStepped?: (frame: number, p1: number, p2: number) => void;
@@ -108,6 +109,11 @@ export class NetplayEngine {
     this.localMouseStates.clear();
     this.remoteMouseStates.clear();
     this.core.setMouseAuthority?.(this.role === authority);
+  }
+
+  /** Supplies Port 3 / Port 4 bitmasks from MultiPeerRoomManager for 4-player couch co-op. */
+  public setExtraPortMask(portIndex: 2 | 3, mask: number): void {
+    this.extraPortMasks[portIndex - 2] = mask & 0xffff;
   }
 
   public start(connected: boolean): void {
@@ -420,7 +426,11 @@ export class NetplayEngine {
     const p2 = this.playersSwapped ? rawP1 : rawP2;
     const mouse = this.resolveMouseForFrame(f);
 
-    this.core.stepFrame(p1, p2, render, mouse);
+    if (typeof this.core.stepFrameMulti === 'function') {
+      this.core.stepFrameMulti([p1, p2, this.extraPortMasks[0], this.extraPortMasks[1]], render, mouse);
+    } else {
+      this.core.stepFrame(p1, p2, render, mouse);
+    }
     this.onFrameStepped?.(f, p1, p2);
     this.currentFrame++;
 

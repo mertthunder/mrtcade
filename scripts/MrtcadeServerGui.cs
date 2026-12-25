@@ -15,8 +15,8 @@ using System.Windows.Forms;
 
 [assembly: AssemblyTitle("mrtcade Self-Host Server GUI")]
 [assembly: AssemblyDescription("Standalone mrtcade P2P Signaling Relay, Remote Play Broker & Custom Library Server")]
-[assembly: AssemblyVersion("3.1.0.0")]
-[assembly: AssemblyFileVersion("3.1.0.0")]
+[assembly: AssemblyVersion("3.4.0.0")]
+[assembly: AssemblyFileVersion("3.4.0.0")]
 
 namespace MrtcadeServerGui
 {
@@ -47,6 +47,17 @@ namespace MrtcadeServerGui
         public long createdAt = 0;
     }
 
+    public class ConsoleDnsPreset
+    {
+        public string id = "";
+        public string consoleType = "ps2";
+        public string name = "";
+        public string primaryDns = "";
+        public string secondaryDns = "";
+        public string notes = "";
+        public bool enabled = true;
+    }
+
     public class ServerConfig
     {
         public int port = 8787;
@@ -55,6 +66,7 @@ namespace MrtcadeServerGui
         public List<CollectionConfig> collections = new List<CollectionConfig>();
         public List<GameEntry> games = new List<GameEntry>();
         public List<string> friends = new List<string>();
+        public List<ConsoleDnsPreset> networkPresets = new List<ConsoleDnsPreset>();
     }
 
     public class WsPeer
@@ -174,6 +186,13 @@ namespace MrtcadeServerGui
                 }
                 if (Config.games == null) Config.games = new List<GameEntry>();
                 if (Config.friends == null) Config.friends = new List<string>();
+                if (Config.networkPresets == null) Config.networkPresets = new List<ConsoleDnsPreset>();
+                if (Config.networkPresets.Count == 0)
+                {
+                    Config.networkPresets.Add(new ConsoleDnsPreset { id = "ps2-openspy", consoleType = "ps2", name = "PS2 OpenSpy", primaryDns = "45.7.228.197", secondaryDns = "0.0.0.0", notes = "Community PS2 online revival", enabled = true });
+                    Config.networkPresets.Add(new ConsoleDnsPreset { id = "ps2-psrewired", consoleType = "ps2", name = "PS2 PSRewired", primaryDns = "67.222.156.250", secondaryDns = "0.0.0.0", notes = "SOCOM / Outbreak / Twisted Metal", enabled = true });
+                    Config.networkPresets.Add(new ConsoleDnsPreset { id = "xbox-insignia", consoleType = "xbox", name = "Xbox Insignia Live", primaryDns = "46.101.64.175", secondaryDns = "1.1.1.1", notes = "Original Xbox Live replacement", enabled = true });
+                }
                 SaveConfigLocked();
             }
         }
@@ -205,7 +224,7 @@ namespace MrtcadeServerGui
             }
         }
 
-        public void GetStats(out int onlineCount, out int roomCount, out int gameCount, out int colCount)
+        public void GetStats(out int onlineCount, out int roomCount, out int gameCount, out int colCount, out int dnsCount)
         {
             lock (stateLock)
             {
@@ -213,6 +232,7 @@ namespace MrtcadeServerGui
                 roomCount = rooms.Count;
                 gameCount = Config.games.Count;
                 colCount = Config.collections.Count;
+                dnsCount = Config.networkPresets.Count;
             }
         }
 
@@ -464,8 +484,8 @@ namespace MrtcadeServerGui
 
                 if (pathname == "/api/health" || pathname == "/api/online")
                 {
-                    int o, r, g, c;
-                    GetStats(out o, out r, out g, out c);
+                    int o, r, g, c, d;
+                    GetStats(out o, out r, out g, out c, out d);
                     lock (stateLock)
                     {
                         WriteJson(ns, 200, new Dictionary<string, object>
@@ -477,7 +497,8 @@ namespace MrtcadeServerGui
                             { "onlineCount", o },
                             { "rooms", r },
                             { "games", g },
-                            { "collections", c }
+                            { "collections", c },
+                            { "networkPresets", d }
                         });
                     }
                     client.Close();
@@ -486,8 +507,8 @@ namespace MrtcadeServerGui
 
                 if (pathname == "/api/site-info")
                 {
-                    int o, r, g, c;
-                    GetStats(out o, out r, out g, out c);
+                    int o, r, g, c, d;
+                    GetStats(out o, out r, out g, out c, out d);
                     lock (stateLock)
                     {
                         WriteJson(ns, 200, new Dictionary<string, object>
@@ -495,9 +516,10 @@ namespace MrtcadeServerGui
                             { "ok", true },
                             { "name", Config.branding.name },
                             { "accent", Config.branding.accent },
-                            { "version", "3.1.0" },
+                            { "version", "3.4.0" },
                             { "onlineCount", o },
-                            { "activeRooms", r }
+                            { "activeRooms", r },
+                            { "networkPresets", d }
                         });
                     }
                     client.Close();
@@ -507,6 +529,26 @@ namespace MrtcadeServerGui
                 if (pathname == "/api/lobby")
                 {
                     WriteJson(ns, 200, new Dictionary<string, object> { { "ok", true }, { "rooms", BuildRoomList() } });
+                    client.Close();
+                    return;
+                }
+
+                if (pathname == "/api/network-presets" && method == "GET")
+                {
+                    var enabledList = new List<ConsoleDnsPreset>();
+                    lock (stateLock)
+                    {
+                        for (int i = 0; i < Config.networkPresets.Count; i++)
+                        {
+                            if (Config.networkPresets[i].enabled) enabledList.Add(Config.networkPresets[i]);
+                        }
+                        WriteJson(ns, 200, new Dictionary<string, object>
+                        {
+                            { "ok", true },
+                            { "serverName", Config.branding.name },
+                            { "presets", enabledList }
+                        });
+                    }
                     client.Close();
                     return;
                 }
@@ -752,6 +794,67 @@ namespace MrtcadeServerGui
                             Config.friends.Remove(nm);
                             SaveConfigLocked();
                         }
+                        WriteJson(ns, 200, new Dictionary<string, object> { { "ok", true } });
+                        client.Close();
+                        return;
+                    }
+
+                    if (pathname == "/api/admin/network-presets" && method == "POST")
+                    {
+                        string pid = DictStr(bodyObj, "id", "").Trim();
+                        if (string.IsNullOrEmpty(pid)) pid = "dns-" + RandomToken(6);
+                        string conType = DictStr(bodyObj, "consoleType", "ps2").Trim().ToLowerInvariant();
+                        string pName = DictStr(bodyObj, "name", "").Trim();
+                        string pri = DictStr(bodyObj, "primaryDns", "").Trim();
+                        string sec = DictStr(bodyObj, "secondaryDns", "0.0.0.0").Trim();
+                        string notes = DictStr(bodyObj, "notes", "").Trim();
+                        bool en = DictBool(bodyObj, "enabled", true);
+                        if (string.IsNullOrEmpty(pName) || string.IsNullOrEmpty(pri))
+                        {
+                            WriteJson(ns, 400, new Dictionary<string, object> { { "ok", false }, { "error", "Name and Primary DNS required." } });
+                            client.Close();
+                            return;
+                        }
+                        var entry = new ConsoleDnsPreset
+                        {
+                            id = pid,
+                            consoleType = conType,
+                            name = pName,
+                            primaryDns = pri,
+                            secondaryDns = sec,
+                            notes = notes,
+                            enabled = en
+                        };
+                        lock (stateLock)
+                        {
+                            int idx = -1;
+                            for (int i = 0; i < Config.networkPresets.Count; i++)
+                            {
+                                if (Config.networkPresets[i].id == pid) { idx = i; break; }
+                            }
+                            if (idx >= 0) Config.networkPresets[idx] = entry;
+                            else Config.networkPresets.Add(entry);
+                            SaveConfigLocked();
+                            Log("Saved DNS preset: " + entry.name + " (" + entry.consoleType + " -> " + entry.primaryDns + ")");
+                            WriteJson(ns, 200, new Dictionary<string, object> { { "ok", true }, { "preset", entry } });
+                        }
+                        NotifyStats();
+                        client.Close();
+                        return;
+                    }
+
+                    if (pathname.StartsWith("/api/admin/network-presets/") && method == "DELETE")
+                    {
+                        string pid = Uri.UnescapeDataString(pathname.Substring("/api/admin/network-presets/".Length));
+                        lock (stateLock)
+                        {
+                            for (int i = Config.networkPresets.Count - 1; i >= 0; i--)
+                            {
+                                if (Config.networkPresets[i].id == pid) Config.networkPresets.RemoveAt(i);
+                            }
+                            SaveConfigLocked();
+                        }
+                        NotifyStats();
                         WriteJson(ns, 200, new Dictionary<string, object> { { "ok", true } });
                         client.Close();
                         return;
@@ -1176,11 +1279,11 @@ namespace MrtcadeServerGui
         private readonly CoreServer server = new CoreServer();
         private TextBox txtPort, txtName, txtToken, txtLog;
         private Label lblStatus, lblUrls, lblStats;
-        private Button btnToggle, btnOpenWeb, btnCopyToken, btnRegenToken, btnOpenData;
+        private Button btnToggle, btnOpenWeb, btnOpenDns, btnCopyToken, btnRegenToken, btnOpenData;
 
         public MainForm()
         {
-            Text = "mrtcade Self-Host Server GUI · v3.1.0";
+            Text = "mrtcade Self-Host Server GUI · v3.4.0";
             Size = new Size(760, 580);
             MinimumSize = new Size(680, 520);
             StartPosition = FormStartPosition.CenterScreen;
@@ -1212,13 +1315,15 @@ namespace MrtcadeServerGui
             btnRegenToken.Click += (s, e) => { txtToken.Text = server.RegenerateToken(); AppendLog("Generated new Admin Token."); };
 
             lblUrls = new Label { Location = new Point(16, 126), Size = new Size(700, 22), ForeColor = Color.FromArgb(156, 148, 135), Font = new Font("Consolas", 9.2f) };
-            btnOpenWeb = MakeBtn("Open Web Admin", Color.FromArgb(38, 35, 31), ForeColor, new Point(16, 152), 145);
+            btnOpenWeb = MakeBtn("Open Web Admin", Color.FromArgb(38, 35, 31), ForeColor, new Point(16, 152), 130);
             btnOpenWeb.Click += (s, e) => { try { Process.Start("http://localhost:" + server.Config.port); } catch { } };
-            btnOpenData = MakeBtn("Open Data Folder", Color.FromArgb(38, 35, 31), ForeColor, new Point(172, 152), 150);
+            btnOpenDns = MakeBtn("Console DNS", Color.FromArgb(38, 35, 31), Color.FromArgb(255, 166, 98), new Point(154, 152), 112);
+            btnOpenDns.Click += (s, e) => { try { Process.Start("http://localhost:" + server.Config.port + "#dns-card"); } catch { } };
+            btnOpenData = MakeBtn("Open Data Folder", Color.FromArgb(38, 35, 31), ForeColor, new Point(274, 152), 132);
             btnOpenData.Click += (s, e) => { try { Process.Start("explorer.exe", server.DataDir); } catch { } };
-            lblStats = new Label { Location = new Point(340, 158), Size = new Size(380, 22), ForeColor = Color.FromArgb(52, 211, 153), Font = new Font("Consolas", 9.5f, FontStyle.Bold), TextAlign = ContentAlignment.MiddleRight };
+            lblStats = new Label { Location = new Point(414, 158), Size = new Size(306, 22), ForeColor = Color.FromArgb(52, 211, 153), Font = new Font("Consolas", 9.0f, FontStyle.Bold), TextAlign = ContentAlignment.MiddleRight };
 
-            cfg.Controls.AddRange(new Control[] { txtName, txtPort, txtToken, btnCopyToken, btnRegenToken, lblUrls, btnOpenWeb, btnOpenData, lblStats });
+            cfg.Controls.AddRange(new Control[] { txtName, txtPort, txtToken, btnCopyToken, btnRegenToken, lblUrls, btnOpenWeb, btnOpenDns, btnOpenData, lblStats });
 
             txtLog = new TextBox
             {
@@ -1287,9 +1392,9 @@ namespace MrtcadeServerGui
         private void UpdateStats()
         {
             if (InvokeRequired) { try { BeginInvoke((Action)UpdateStats); } catch { } return; }
-            int o, r, g, c;
-            server.GetStats(out o, out r, out g, out c);
-            lblStats.Text = "Online: " + o + "   Rooms: " + r + "   Games: " + g + "   Keys: " + c;
+            int o, r, g, c, d;
+            server.GetStats(out o, out r, out g, out c, out d);
+            lblStats.Text = "Online: " + o + "  Rooms: " + r + "  Games: " + g + "  Keys: " + c + "  DNS: " + d;
         }
 
         private void AppendLog(string line)

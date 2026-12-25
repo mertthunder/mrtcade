@@ -46,6 +46,7 @@ export interface ControlMessage {
     | 'START_SYNCED'
     | 'PC_CORE_INPUT'
     | 'PC_CORE_RESYNC'
+    | 'PC_CORE_SYNC_MODE'
     | 'ROM_CHECK'
     | 'ROM_HAVE'
     | 'ROM_NEED'

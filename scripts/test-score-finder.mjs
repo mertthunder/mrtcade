@@ -24,7 +24,7 @@ async function run() {
   const finderMod = await bundleModule('src/speedrun/score-finder.ts');
   const dbMod = await bundleModule('src/speedrun/score-db.ts');
   const { ScoreFinder } = finderMod;
-  const { readScoreFromDb, evalSpec, isBcdByte } = dbMod;
+  const { readScoreFromDb, evalSpec, isBcdByte, SCORE_RULES } = dbMod;
 
   // --- Test 1: Synthetic PS1 RAM trace with decoys ---
   const words = 65536; // 256 KB slice
@@ -102,6 +102,132 @@ async function run() {
     evalSpec(badLow, { addr: 0x0053, bytes: 3, encoding: 'bcd-le', allowTopHexOverflow: true, maxScore: 9_999_999 }),
     null
   );
+
+  // --- Test 3: Metal Slug X consecutive +100 kills (must NOT be killed as a constant timer!) ---
+  const ram2 = new Uint32Array(65536);
+  const MSX_IDX = 4096;
+  const TIMER2_IDX = 512;
+  const finder2 = new ScoreFinder();
+  finder2.reset('TEST_MSX_CONSEC_100');
+  finder2.feedSample(ram2, 0);
+  // 3 consecutive +100 soldier kills, then an idle tick, then +100 again, while timer ticks +60 every tick
+  const msxTrace = [100, 200, 300, 300, 400, 400, 900];
+  for (const val of msxTrace) {
+    ram2[MSX_IDX] = val;
+    ram2[TIMER2_IDX] += 60;
+    finder2.feedSample(ram2, 0);
+  }
+  const best2 = finder2.getBest(ram2);
+  assert.ok(best2, 'ScoreFinder must survive 3 consecutive +100 kills in Metal Slug X');
+  assert.equal(best2.addr, MSX_IDX * 4);
+  assert.equal(best2.score, 900);
+  assert.ok(!finder2.getTopCandidates(3).some((c) => c.addr === TIMER2_IDX * 4), 'Nonstop +60 timer must be rejected');
+
+  // --- Test 4: Wrong-region PS1 Metal Slug X with bogus static pointer at US 0x0EE318 ---
+  const ps1Bytes = new Uint8Array(0x200000);
+  const ps1Dv = new DataView(ps1Bytes.buffer);
+  // Put a bogus huge pointer-like integer (divisible by 10!) at US address 0x0EE318
+  ps1Dv.setUint32(0x0ee318, 80_012_340, true);
+  // Put the real PAL score at 0x0F1234 (4-byte aligned)
+  const PAL_SCORE_ADDR = 0x0f1234;
+  const fakePs1Core = {
+    consoleType: 'ps1',
+    readRamByte: (addr) => (addr >= 0 && addr < ps1Bytes.length ? ps1Bytes[addr] : null),
+    getLiveRamView: () => ps1Bytes,
+  };
+  dbMod.resetScoreFinder('PAL_METAL_SLUG_X_HASH');
+  // Initial tick: bogus 80,012,340 must be ignored -> returns null
+  assert.equal(readScoreFromDb(fakePs1Core, 'Metal Slug X (Europe).chd', 'ps1', 'PAL_METAL_SLUG_X_HASH'), null);
+  for (const s of [100, 200, 200, 700, 1200]) {
+    ps1Dv.setUint32(PAL_SCORE_ADDR, s, true);
+    readScoreFromDb(fakePs1Core, 'Metal Slug X (Europe).chd', 'ps1', 'PAL_METAL_SLUG_X_HASH');
+  }
+  const palHit = readScoreFromDb(fakePs1Core, 'Metal Slug X (Europe).chd', 'ps1', 'PAL_METAL_SLUG_X_HASH');
+  assert.equal(palHit, 1200, 'PAL Metal Slug X must reject wrong-region garbage pointer and lock onto real PAL score');
+
+  // --- Test 5: LibretroWasmCore READ_CORE_MEMORY + unaligned HEAPU8 + PS1 KUSEG 0x80000000 ---
+  const libMod = await bundleModule('src/cores/libretro-wasm-core.ts');
+  const { LibretroWasmCore } = libMod;
+
+  // 5a. Unaligned NES RAM inside HEAPU8 (offset 0x100053, not 4-byte aligned)
+  const nesHeap = new Uint8Array(2 * 1024 * 1024);
+  const NES_BASE = 0x100053;
+  for (let i = 0; i < 2048; i++) nesHeap[NES_BASE + i] = ((i * 37) ^ 0x5a) & 0xff;
+  nesHeap[NES_BASE + 0x00c0] = 4;
+  nesHeap[NES_BASE + 0x0053] = 0x40;
+  nesHeap[NES_BASE + 0x0054] = 0x12;
+  nesHeap[NES_BASE + 0x0055] = 0x00;
+  const nesReplies = [];
+  const nesLib = new LibretroWasmCore({ system: 'nes' });
+  nesLib.emscriptenModule = {
+    HEAPU8: nesHeap,
+    EmscriptenSendCommand(cmd) {
+      const m = /^READ_CORE_MEMORY\s+([0-9a-fA-F]+)\s+(\d+)$/.exec(cmd.trim());
+      if (!m) return;
+      const a = parseInt(m[1], 16) >>> 0;
+      const len = parseInt(m[2], 10);
+      const hex = [];
+      for (let i = 0; i < len; i++) hex.push(nesHeap[NES_BASE + a + i].toString(16).padStart(2, '0'));
+      nesReplies.push(`READ_CORE_MEMORY ${m[1]} ${hex.join(' ')}`);
+    },
+    EmscriptenReceiveCommandReply: () => nesReplies.shift(),
+  };
+  nesLib.nostalgist = {};
+  await nesLib.refreshRamSnapshot(false);
+  assert.equal(nesLib.getDebugRamInfo().ramCalibSource, 'cmd');
+  assert.equal(nesLib.getDebugRamInfo().heapCalibState, 'ok');
+  assert.equal(nesLib.getDebugRamInfo().heapRamPtr, NES_BASE);
+  assert.equal(readScoreFromDb(nesLib, 'Tetris (USA).nes', 'nes', 'TEST_NES_CMD'), 1240);
+  // Live heap mutation read at 0ms without another command or savestate
+  nesHeap[NES_BASE + 0x0053] = 0x00;
+  nesHeap[NES_BASE + 0x0054] = 0x50;
+  nesHeap[NES_BASE + 0x0055] = 0x24;
+  assert.equal(readScoreFromDb(nesLib, 'Tetris (USA).nes', 'nes', 'TEST_NES_CMD'), 245000);
+
+  // 5b. PS1 2MB RAM at KUSEG 0x80000000 via READ_CORE_MEMORY
+  const ps1Heap = new Uint8Array(6 * 1024 * 1024);
+  const PS1_BASE = 0x200040;
+  for (let i = 0; i < 0x200000; i += 4) {
+    ps1Heap[PS1_BASE + i] = (i * 13 + 7) & 0xff;
+    ps1Heap[PS1_BASE + i + 1] = (i * 29 + 3) & 0xff;
+    ps1Heap[PS1_BASE + i + 2] = (i * 43 + 11) & 0xff;
+    ps1Heap[PS1_BASE + i + 3] = (i * 59 + 17) & 0xff;
+  }
+  const ps1HeapDv = new DataView(ps1Heap.buffer, PS1_BASE, 0x200000);
+  ps1HeapDv.setUint32(0x0ee318, 0, true);
+  const ps1Replies = [];
+  const ps1Lib = new LibretroWasmCore({ system: 'ps1' });
+  ps1Lib.emscriptenModule = {
+    HEAPU8: ps1Heap,
+    EmscriptenSendCommand(cmd) {
+      const m = /^READ_CORE_MEMORY\s+([0-9a-fA-F]+)\s+(\d+)$/.exec(cmd.trim());
+      if (!m) return;
+      const a = parseInt(m[1], 16) >>> 0;
+      const len = parseInt(m[2], 10);
+      if (a < 0x80000000) { ps1Replies.push(`READ_CORE_MEMORY ${m[1]} -1 no descriptor`); return; }
+      const off = (a - 0x80000000) >>> 0;
+      const hex = [];
+      for (let i = 0; i < len; i++) hex.push(ps1Heap[PS1_BASE + off + i].toString(16).padStart(2, '0'));
+      ps1Replies.push(`READ_CORE_MEMORY ${m[1]} ${hex.join(' ')}`);
+    },
+    EmscriptenReceiveCommandReply: () => ps1Replies.shift(),
+  };
+  ps1Lib.nostalgist = {};
+  await ps1Lib.refreshRamSnapshot(false);
+  assert.equal(ps1Lib.getDebugRamInfo().ramCalibSource, 'cmd');
+  assert.equal(ps1Lib.getDebugRamInfo().heapCalibState, 'ok');
+  assert.equal(ps1Lib.getDebugRamInfo().heapRamPtr, PS1_BASE);
+  dbMod.resetScoreFinder('TEST_PS1_CMD');
+  ps1HeapDv.setUint32(0x0ee318, 12500, true);
+  assert.equal(readScoreFromDb(ps1Lib, 'Metal Slug X (USA).chd', 'ps1', 'TEST_PS1_CMD'), 12500);
+
+  // Suite 6: v3.4.0 Score Engine v2 coverage (250+ rules) + BCD-32 / ASCII-digit decoders
+  assert.ok(Array.isArray(SCORE_RULES) && SCORE_RULES.length >= 250, `Expected >=250 score rules, got ${SCORE_RULES?.length}`);
+  assert.equal(ScoreFinder.decodeBcd32Le(0x00125000), 125000);
+  assert.equal(ScoreFinder.decodeBcd32Le(0x001a5000), null);
+  const asciiBytes = new TextEncoder().encode(' 048900');
+  assert.equal(ScoreFinder.decodeAsciiDigits(asciiBytes, 0, asciiBytes.length), 48900);
+  assert.equal(ScoreFinder.decodeAsciiDigits(new TextEncoder().encode('12X4'), 0, 4), null);
 
   console.log('PASS');
 }

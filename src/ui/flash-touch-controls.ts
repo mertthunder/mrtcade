@@ -1,3 +1,4 @@
+import { detectDefaultLang, tr } from '../i18n';
 /**
  * Upgraded Ergonomic Flash / HTML5 Touch Controls for Android (v3.1.0).
  * - True 8-way slide D-Pad (continuous finger-angle tracking for smooth diagonals!)
@@ -220,14 +221,14 @@ export class FlashTouchControls {
       <div class="ft-top-bar">
         ${presetButtons}
         <button type="button" data-ft-kbd="1">KB</button>
-        <button type="button" data-ft-edit="1" class="${this.editMode ? 'on' : ''}">Edit</button>
-        <button type="button" data-ft-hide="1">${this.collapsed ? 'Show Pad' : 'Hide'}</button>
+        <button type="button" data-ft-edit="1" class="${this.editMode ? 'on' : ''}">${tr(detectDefaultLang(), 'ftEdit')}</button>
+        <button type="button" data-ft-hide="1">${tr(detectDefaultLang(), this.collapsed ? 'ftShowPad' : 'ftHide')}</button>
       </div>
       <div class="ft-edit-bar ${this.editMode ? '' : 'hidden'}">
-        <label>Scale <input type="range" min="70" max="135" value="${prefs.scale}" data-ft-scale="1" /></label>
-        <label>Opacity <input type="range" min="25" max="100" value="${prefs.opacity}" data-ft-opacity="1" /></label>
-        <button type="button" data-ft-reset="1">Reset</button>
-        <span>Drag Left / Right pads to reposition</span>
+        <label>${tr(detectDefaultLang(), 'ftScale')} <input type="range" min="70" max="135" value="${prefs.scale}" data-ft-scale="1" /></label>
+        <label>${tr(detectDefaultLang(), 'ftOpacity')} <input type="range" min="25" max="100" value="${prefs.opacity}" data-ft-opacity="1" /></label>
+        <button type="button" data-ft-reset="1">${tr(detectDefaultLang(), 'ftReset')}</button>
+        <span>${tr(detectDefaultLang(), 'ftDragHint')}</span>
       </div>
       <div class="ft-quick-pills"></div>
       <div class="ft-cluster ft-left"></div>

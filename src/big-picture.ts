@@ -1,8 +1,9 @@
 import Hls from 'hls.js';
 import { markUiAudioContext } from './audio-tracker';
 import { getPhysicalGamepads, startNativeGamepadBridge } from './input/native-gamepad-bridge';
+import { getAndroidDeviceInfoV33, isAndroidApk } from './mobile/android-bridge-v33';
 import type { CustomServerGameItem } from './cores/nes-archive';
-import type { AppLang } from './i18n';
+import { tr, type AppLang } from './i18n';
 import { bpTr } from './bp-i18n';
 import { bpExtra } from './bp-i18n-extra';
 import type { LobbyRoomItem } from './network/room-signaling';
@@ -12,6 +13,8 @@ import { mediaBackup } from './storage/media-backup';
 import type { AppSettings, BezelMode, VideoFilterMode } from './settings';
 import { svgIcon, avatarIconName } from './ui/icons';
 import { SettingsGamepadNavigator } from './ui/settings-gamepad';
+import { bigPictureOsk } from './ui/big-picture-osk';
+import { playUiSfx } from './ui/ui-sfx';
 import {
   BUILTIN_INTROS,
   getAllIntroOptions,
@@ -238,10 +241,12 @@ export class BigPictureController {
   private settingsPadNav = new SettingsGamepadNavigator();
   private lastStickMoveMs = 0;
   private lastLaunchAt = 0;
+  private searchBarFocused = false;
   private padStyle: 'kb' | 'xbox' | 'ps' = 'kb';
 
   constructor(bridge: BigPictureHostBridge) {
     this.bridge = bridge;
+    this.settingsPadNav.onOpenTextInput = (el) => bigPictureOsk.open(el);
     this.bindDom();
     this.applyLanguage(this.bridge.getSettings().lang);
   }
@@ -270,6 +275,124 @@ export class BigPictureController {
   public toggleInGameOverlayFromExternal(): void {
     if (!this.active || !this.bridge.isPlayingView()) return;
     this.toggleInGameOverlay();
+  }
+
+  private applyDynamicBoxArtTint(coverUrl: string, backdrop: HTMLElement): void {
+    try {
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.onload = () => {
+        try {
+          const c = document.createElement('canvas');
+          c.width = 8;
+          c.height = 8;
+          const ctx = c.getContext('2d');
+          if (!ctx) return;
+          ctx.drawImage(img, 0, 0, 8, 8);
+          const data = ctx.getImageData(0, 0, 8, 8).data;
+          let r = 0, g = 0, b = 0, n = 0;
+          for (let i = 0; i < data.length; i += 4) {
+            r += data[i]; g += data[i + 1]; b += data[i + 2]; n++;
+          }
+          if (n > 0) {
+            r = Math.round(r / n); g = Math.round(g / n); b = Math.round(b / n);
+            backdrop.style.setProperty('--bp-dynamic-tint', `rgba(${r},${g},${b},0.34)`);
+          }
+        } catch {}
+      };
+      img.src = coverUrl;
+    } catch {}
+  }
+
+  private async openGameHubModal(entry: BpEntry): Promise<void> {
+    document.getElementById('bp-game-hub-modal')?.remove();
+    const lang = this.bridge.getSettings().lang;
+    const wrap = document.createElement('div');
+    wrap.id = 'bp-game-hub-modal';
+    wrap.style.cssText =
+      'position:fixed;inset:0;z-index:9300;background:rgba(8,8,10,0.82);backdrop-filter:blur(10px);display:flex;align-items:center;justify-content:center;padding:20px;';
+    const box = document.createElement('div');
+    box.style.cssText =
+      'width:min(680px,94vw);max-height:82vh;overflow:auto;background:#161412;border:1px solid rgba(255,255,255,0.16);border-radius:16px;padding:22px;color:#efe9dc;display:flex;flex-direction:column;gap:14px;';
+    const head = document.createElement('div');
+    head.style.cssText = 'display:flex;justify-content:space-between;align-items:flex-start;gap:12px;';
+    const info = document.createElement('div');
+    info.innerHTML = `<div style="font:700 11px monospace;color:var(--signal,#ff6a2b);text-transform:uppercase;">${entry.badge}</div><h2 style="margin:2px 0 4px;font-size:22px;"></h2><div class="hint"></div>`;
+    info.querySelector('h2')!.textContent = entry.title;
+    info.querySelector('.hint')!.textContent = entry.playTimeLabel
+      ? `${tr(lang, 'bpHubPlaytime')}: ${entry.playTimeLabel}`
+      : entry.subtitle;
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'btn btn-sm';
+    closeBtn.textContent = tr(lang, 'hpdClose');
+    closeBtn.onclick = () => wrap.remove();
+    head.append(info, closeBtn);
+    box.appendChild(head);
+
+    const grid = document.createElement('div');
+    grid.style.cssText = 'display:grid;grid-template-columns:1fr 1fr;gap:10px;';
+    const cloudCard = document.createElement('div');
+    cloudCard.className = 'pc-core-box';
+    const gEmail = this.bridge.getSettings().gdriveEmail;
+    cloudCard.innerHTML = `<strong>${tr(lang, 'bpHubCloudSaves')}</strong><div class="hint" style="margin-top:4px;">${gEmail ? `${tr(lang, 'bpHubConnected')}: ${gEmail}` : tr(lang, 'bpHubNotConnected')}</div>`;
+    const slotCard = document.createElement('div');
+    slotCard.className = 'pc-core-box';
+    slotCard.innerHTML = `<strong>${tr(lang, 'bpHubSaveSlots')}</strong><div class="hint" style="margin-top:4px;">${tr(lang, 'bpHubLoading')}</div>`;
+    if (entry.hash) {
+      void this.bridge.listSaveSlotsForHash(entry.hash).then((slots) => {
+        slotCard.querySelector('.hint')!.textContent = slots.length
+          ? tr(lang, 'bpHubLocalSlotsFmt').replace('{n}', String(slots.length))
+          : tr(lang, 'bpHubNoLocalSlots');
+      });
+    } else {
+      slotCard.querySelector('.hint')!.textContent = tr(lang, 'bpHubExternalTitle');
+    }
+    grid.append(cloudCard, slotCard);
+    box.appendChild(grid);
+
+    const lbCard = document.createElement('div');
+    lbCard.className = 'pc-core-box';
+    lbCard.innerHTML = `<strong>${tr(lang, 'bpHubTop5Lb')}</strong><div class="hint" style="margin-top:6px;">${tr(lang, 'bpHubFetchingLb')}</div>`;
+    box.appendChild(lbCard);
+    const key = entry.hash || entry.title;
+    const srvRaw = (this.bridge.getSettings().serverUrl || '').trim().replace(/\/+$/, '');
+    const origin = srvRaw && /^https?:\/\//i.test(srvRaw) ? srvRaw : 'https://mrtcade.online';
+    void fetch(`${origin}/api/leaderboards/${encodeURIComponent(key)}`, { cache: 'no-store' })
+      .then((r) => r.json())
+      .then((d) => {
+        const list = Array.isArray(d?.items) ? d.items.slice(0, 5) : [];
+        const hintEl = lbCard.querySelector('.hint')!;
+        if (!list.length) {
+          hintEl.textContent = tr(lang, 'bpHubNoScores');
+          return;
+        }
+        hintEl.innerHTML = list
+          .map(
+            (it: any, idx: number) =>
+              `<div style="display:flex;justify-content:space-between;padding:4px 0;border-bottom:1px solid rgba(255,255,255,0.06);"><span>#${idx + 1} ${String(it.username || tr(lang, 'defaultPlayerName')).replace(/[<>&]/g, '')} (${String(it.tier || 'Bronze')})</span><strong>${Number(it.score || 0).toLocaleString()}</strong></div>`
+          )
+          .join('');
+      })
+      .catch(() => {
+        lbCard.querySelector('.hint')!.textContent = tr(lang, 'bpHubLbOffline');
+      });
+
+    const acts = document.createElement('div');
+    acts.style.cssText = 'display:flex;gap:8px;justify-content:flex-end;';
+    const playBtn = document.createElement('button');
+    playBtn.type = 'button';
+    playBtn.className = 'btn btn-sm btn-accent';
+    playBtn.textContent = tr(lang, 'bpHubPlayNow');
+    playBtn.onclick = () => {
+      wrap.remove();
+      this.triggerEntry(entry, false);
+    };
+    acts.appendChild(playBtn);
+    box.appendChild(acts);
+    wrap.appendChild(box);
+    wrap.addEventListener('click', (e) => { if (e.target === wrap) wrap.remove(); });
+    document.body.appendChild(wrap);
   }
 
   public applyVideoSettings(): void {
@@ -323,12 +446,16 @@ export class BigPictureController {
     setText('#btn-big-picture span', t.triggerBtn);
     setText('.bp-boot-skip', t.bootSkip);
     setText('[data-bp-tab="home"]', t.tabHome);
+    setText('[data-bp-tab="systems"]', tr(lang, 'bpTabSystems'));
     setText('[data-bp-tab="library"]', t.tabLibrary);
     setText('[data-bp-tab="lobby"]', t.tabLobby);
     setText('[data-bp-tab="archives"]', t.tabArchives);
+    setText('[data-bp-tab="downloads"] span:first-child', tr(lang, 'bpTabDownloads'));
     setText('[data-bp-tab="settings"]', t.tabSettings);
     setText('#bp-exit-txt', t.exitDesktop);
     setText('#bp-hero-host', t.hostBtn);
+    setText('#bp-hero-hub', tr(lang, 'bpGameHub'));
+    setText('#bp-ov-speedrun span:last-child', tr(lang, 'bpOvSpeedrun'));
     setText('#bp-hero-vid-tag', ex.tagVideo);
     setText('#bp-ingame-trigger .bp-trigger-lbl', t.ovTrigger);
     setText('.bp-ov-head small', t.ovKicker);
@@ -423,6 +550,17 @@ export class BigPictureController {
       const entry = this.visibleEntries[this.focusedIndex];
       if (entry?.hostAction) this.triggerEntry(entry, true);
     });
+    this.el('bp-hero-hub')?.addEventListener('click', (e) => {
+      (e.currentTarget as HTMLElement | null)?.blur?.();
+      const entry = this.visibleEntries[this.focusedIndex];
+      if (entry) void this.openGameHubModal(entry);
+    });
+    // Steam Deck / Handheld / Android TV detection helper
+    try {
+      const ua = navigator.userAgent || '';
+      const isHandheld = /SteamOS|Valve|Deck|Android TV|AFT|BRAVIA|SHIELD/i.test(ua);
+      if (isHandheld) this.el('bp-root')?.classList.add('bp-handheld');
+    } catch {}
     this.el('bp-hero-fav')?.addEventListener('click', async (e) => {
       (e.currentTarget as HTMLElement | null)?.blur?.();
       const entry = this.visibleEntries[this.focusedIndex];
@@ -465,6 +603,11 @@ export class BigPictureController {
       this.applyVideoSettings();
     });
     const bpSearchInput = this.el<HTMLInputElement>('bp-search-input');
+    this.el('btn-bp-search-osk')?.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (bpSearchInput) bigPictureOsk.open(bpSearchInput);
+    });
     bpSearchInput?.addEventListener('input', () => {
       this.searchQuery = bpSearchInput.value.trim().toLowerCase();
       this.focusedIndex = 0;
@@ -673,13 +816,14 @@ export class BigPictureController {
         return;
       }
 
-      // Quick search inside Big Picture main surface with "/"
-      if (!this.bridge.isPlayingView() && !this.inGameOverlayOpen && e.key === '/') {
+      // Quick search inside Big Picture main surface with "/" or Ctrl+F
+      if (
+        !this.bridge.isPlayingView() &&
+        !this.inGameOverlayOpen &&
+        (e.key === '/' || ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f'))
+      ) {
         e.preventDefault();
-        const wrap = this.el('bp-search-wrap');
-        const inp = this.el<HTMLInputElement>('bp-search-input');
-        wrap?.classList.remove('hidden');
-        inp?.focus();
+        this.activateBpSearch(false);
         return;
       }
 
@@ -734,18 +878,35 @@ export class BigPictureController {
         return;
       }
 
-      // When embedded Settings or Downloads tab is active, allow Q/E/Esc navigation cleanly
+      // When embedded Settings or Downloads tab is active, allow Q/E/Esc tab nav and smooth keyboard scrolling!
       if (this.activeTab === 'settings' || this.activeTab === 'downloads') {
-        if (e.code === 'KeyE' || e.code === 'PageDown') {
+        if (e.code === 'KeyE') {
           e.preventDefault();
           this.cycleTab(1);
-        } else if (e.code === 'KeyQ' || e.code === 'PageUp') {
+        } else if (e.code === 'KeyQ') {
           e.preventDefault();
           this.cycleTab(-1);
         } else if (e.code === 'Escape') {
           e.preventDefault();
           this.playSfx('back');
           this.setTab('home');
+        } else if (this.activeTab === 'settings') {
+          const body = document.querySelector<HTMLElement>('#bp-settings-host .dlg-body.ps-content');
+          if (body) {
+            if (e.code === 'PageDown') {
+              e.preventDefault();
+              body.scrollTop += 360;
+            } else if (e.code === 'PageUp') {
+              e.preventDefault();
+              body.scrollTop -= 360;
+            } else if (e.code === 'ArrowDown') {
+              e.preventDefault();
+              body.scrollTop += 96;
+            } else if (e.code === 'ArrowUp') {
+              e.preventDefault();
+              body.scrollTop -= 96;
+            }
+          }
         }
         return;
       }
@@ -771,13 +932,20 @@ export class BigPictureController {
 
       // Main Big Picture Surface Navigation (layout-aware: PS3 XMB uses Up/Down for games, Left/Right for categories!)
       const isXmb = this.getActiveLayout() === 'ps3-xmb';
+      const inSearchTab =
+        this.activeTab === 'library' || (this.activeTab === 'archives' && Boolean(this.selectedArchiveSource));
       if (isXmb) {
         if (e.code === 'ArrowDown') {
           e.preventDefault();
-          this.moveFocus(1);
+          if (this.searchBarFocused) this.setSearchBarFocused(false);
+          else this.moveFocus(1);
         } else if (e.code === 'ArrowUp') {
           e.preventDefault();
-          this.moveFocus(-1);
+          if (inSearchTab && this.focusedIndex === 0) {
+            this.activateBpSearch(false);
+          } else {
+            this.moveFocus(-1);
+          }
         } else if (e.code === 'ArrowRight' || e.code === 'KeyE' || e.code === 'PageDown') {
           e.preventDefault();
           this.cycleTab(1);
@@ -793,10 +961,15 @@ export class BigPictureController {
         this.moveFocus(-1);
       } else if (e.code === 'ArrowDown') {
         e.preventDefault();
-        this.moveFocus(4);
+        if (this.searchBarFocused) this.setSearchBarFocused(false);
+        else this.moveFocus(4);
       } else if (e.code === 'ArrowUp') {
         e.preventDefault();
-        this.moveFocus(-4);
+        if (inSearchTab && this.focusedIndex < 4) {
+          this.activateBpSearch(false);
+        } else {
+          this.moveFocus(-4);
+        }
       } else if (e.code === 'KeyE' || e.code === 'PageDown') {
         e.preventDefault();
         this.cycleTab(1);
@@ -932,6 +1105,8 @@ export class BigPictureController {
 
   public exit(): void {
     if (!this.active) return;
+    if (bigPictureOsk.isOpen()) bigPictureOsk.close(false);
+    this.setSearchBarFocused(false);
     this.active = false;
     this.inGameOverlayOpen = false;
     this.detachEmbeddedSettings();
@@ -1265,7 +1440,50 @@ export class BigPictureController {
     }, 340);
   }
 
+  private setSearchBarFocused(on: boolean): void {
+    this.searchBarFocused = on;
+    const wrap = this.el('bp-search-wrap');
+    if (wrap) {
+      if (on) wrap.classList.remove('hidden');
+      wrap.classList.toggle('focused', on);
+    }
+    const cards = document.querySelectorAll<HTMLElement>('#bp-carousel .bp-card');
+    if (on) {
+      cards.forEach((c) => c.classList.remove('focused'));
+    } else if (cards[this.focusedIndex]) {
+      cards[this.focusedIndex].classList.add('focused');
+    }
+  }
+
+  private activateBpSearch(openOsk: boolean): void {
+    const lang = this.bridge.getSettings().lang;
+    if (this.activeTab === 'settings') {
+      const sInp = document.querySelector<HTMLInputElement>('#bp-settings-host #settings-search-input');
+      if (sInp) {
+        sInp.focus();
+        if (openOsk) {
+          bigPictureOsk.open(sInp, { title: tr(lang, 'bpSearchSettings') });
+        }
+      }
+      return;
+    }
+    const wrap = this.el('bp-search-wrap');
+    const sInp = this.el<HTMLInputElement>('bp-search-input');
+    if (wrap && sInp) {
+      wrap.classList.remove('hidden');
+      this.setSearchBarFocused(true);
+      sInp.focus();
+      if (openOsk) {
+        bigPictureOsk.open(sInp, {
+          title: tr(lang, this.activeTab === 'archives' ? 'bpSearchArchives' : 'bpSearchLibrary'),
+        });
+      }
+      this.playSfx('select');
+    }
+  }
+
   public setTab(tab: BpTabId): void {
+    this.setSearchBarFocused(false);
     this.activeTab = tab;
     const root = this.el('bp-root');
     if (root) root.dataset.bpTab = tab;
@@ -1317,6 +1535,7 @@ export class BigPictureController {
   }
 
   private closeEmbeddedArchive(): void {
+    this.setSearchBarFocused(false);
     this.selectedArchiveSource = null;
     this.archiveLetter = '';
     this.searchQuery = '';
@@ -1328,6 +1547,7 @@ export class BigPictureController {
   }
 
   private openEmbeddedArchive(source: string): void {
+    this.setSearchBarFocused(false);
     this.selectedArchiveSource = source;
     this.archiveLetter = '';
     this.archiveSteamLimit = 60;
@@ -1733,7 +1953,7 @@ export class BigPictureController {
           kind: 'console',
           id: 'sys-back-wheel',
           title: `← ${sysDef?.name || this.selectedSystemId.toUpperCase()}`,
-          subtitle: 'Return to Systems Wheel (Esc)',
+          subtitle: tr(this.bridge.getSettings().lang, 'bpSysReturnWheel'),
           badge: 'SYSTEMS',
           consoleKey: this.selectedSystemId,
           action: () => {
@@ -1836,8 +2056,8 @@ export class BigPictureController {
         list.push({
           kind: 'setting',
           id: 'sys-empty-setup',
-          title: 'Add ROM Folder / Scan Games',
-          subtitle: 'Open Station & Emulators settings to add your local game folder',
+          title: tr(this.bridge.getSettings().lang, 'bpAddRomFolderTitle'),
+          subtitle: tr(this.bridge.getSettings().lang, 'bpAddRomFolderSub'),
           badge: 'SCAN',
           consoleKey: this.selectedSystemId,
           action: () => this.bridge.openStationSettings(),
@@ -1971,8 +2191,8 @@ export class BigPictureController {
             {
               kind: 'archive',
               id: 'arch-steam-loading',
-              title: 'Loading Steam Library…',
-              subtitle: 'Reading local Steam appinfo & playtime metadata',
+              title: tr(this.bridge.getSettings().lang, 'bpHubLoading'),
+              subtitle: tr(this.bridge.getSettings().lang, 'bpSteamReadingMeta'),
               badge: 'STEAM',
               consoleKey: 'pc',
               action: () => {},
@@ -1988,7 +2208,7 @@ export class BigPictureController {
             {
               kind: 'archive',
               id: 'arch-steam-empty',
-              title: this.archiveSteamGames.length === 0 ? 'Steam Not Found' : 'No Matching Steam Games',
+              title: tr(this.bridge.getSettings().lang, this.archiveSteamGames.length === 0 ? 'bpSteamNotFound' : 'bpSteamNoMatch'),
               subtitle:
                 this.archiveSteamGames.length === 0
                   ? 'Install Steam on this PC to browse & 1-click download your library'
@@ -2120,8 +2340,8 @@ export class BigPictureController {
           list.push({
             kind: 'archive',
             id: 'arch-cat-empty',
-            title: 'No Games Found',
-            subtitle: 'Try another filter or press Esc to return to Archives',
+            title: tr(this.bridge.getSettings().lang, 'bpNoGamesFound'),
+            subtitle: tr(this.bridge.getSettings().lang, 'bpTryAnotherFilter'),
             badge: 'EMPTY',
             consoleKey: 'nes',
             action: () => this.closeEmbeddedArchive(),
@@ -2136,8 +2356,8 @@ export class BigPictureController {
             {
               kind: 'archive',
               id: `arch-${src}-loading`,
-              title: `Loading ${src.toUpperCase()} Archive…`,
-              subtitle: 'Fetching open-source archive catalog',
+              title: `${src.toUpperCase()} · ${tr(this.bridge.getSettings().lang, 'bpHubLoading')}`,
+              subtitle: tr(this.bridge.getSettings().lang, 'bpFetchingArchive'),
               badge: src.toUpperCase(),
               consoleKey: src,
               action: () => {},
@@ -2169,7 +2389,7 @@ export class BigPictureController {
           list.push({
             kind: 'archive',
             id: `arch-${src}-more`,
-            title: this.archiveRemoteLoading ? 'Loading More…' : 'Load More Games',
+            title: tr(this.bridge.getSettings().lang, this.archiveRemoteLoading ? 'bpLoadingMore' : 'bpLoadMoreGames'),
             subtitle: `${this.archiveRemoteItems.length} / ${this.archiveRemoteTotal || '?'} loaded`,
             badge: 'MORE',
             consoleKey: src,
@@ -2182,7 +2402,7 @@ export class BigPictureController {
           list.push({
             kind: 'archive',
             id: `arch-${src}-empty`,
-            title: 'No Results Found',
+            title: tr(this.bridge.getSettings().lang, 'bpNoResultsFound'),
             subtitle: 'Try another category, search term, or press Esc to go back',
             badge: src.toUpperCase(),
             consoleKey: src,
@@ -2383,10 +2603,13 @@ export class BigPictureController {
     const searchWrap = this.el('bp-search-wrap');
     const inEmbeddedArchive = this.activeTab === 'archives' && Boolean(this.selectedArchiveSource);
 
-    if (searchWrap && inEmbeddedArchive) {
+    if (searchWrap && (inEmbeddedArchive || this.activeTab === 'library')) {
       searchWrap.classList.remove('hidden');
-    } else if (searchWrap && !this.searchQuery && this.activeTab !== 'library' && this.activeTab !== 'home') {
+    } else if (searchWrap && this.activeTab === 'archives' && this.searchQuery) {
+      searchWrap.classList.remove('hidden');
+    } else if (searchWrap && !this.searchQuery && this.activeTab !== 'home') {
       searchWrap.classList.add('hidden');
+      this.setSearchBarFocused(false);
     }
 
     if (filterStrip) {
@@ -2428,13 +2651,23 @@ export class BigPictureController {
         });
         filterStrip.appendChild(backBtn);
 
+        const archSearchBtn = document.createElement('button');
+        archSearchBtn.type = 'button';
+        archSearchBtn.className = 'bp-filter-pill';
+        archSearchBtn.textContent = tr(this.bridge.getSettings().lang, 'bpSearchBtnY');
+        archSearchBtn.addEventListener('click', () => {
+          this.activateBpSearch(true);
+        });
+        filterStrip.appendChild(archSearchBtn);
+
+        const l = this.bridge.getSettings().lang;
         const catDefs: { id: string; label: string }[] =
           src === 'steam'
             ? [
                 { id: 'all', label: this.t().allFilter },
-                { id: 'not-installed', label: 'Not Installed' },
-                { id: 'installed', label: 'Installed' },
-                { id: 'most-played', label: 'Most Played' },
+                { id: 'not-installed', label: tr(l, 'bpFilterNotInstalled') },
+                { id: 'installed', label: tr(l, 'bpFilterInstalled') },
+                { id: 'most-played', label: tr(l, 'bpFilterMostPlayed') },
               ]
             : src === 'custom' || src.startsWith('key:')
               ? [
@@ -2449,12 +2682,12 @@ export class BigPictureController {
               : src === 'ps1'
                 ? [
                     { id: 'homebrew', label: 'Homebrew' },
-                    { id: 'netyaroze', label: 'Net Yaroze' },
-                    { id: 'demo', label: 'Demo Discs' },
+                    { id: 'netyaroze', label: tr(l, 'bpFilterNetYaroze') },
+                    { id: 'demo', label: tr(l, 'bpFilterDemoDiscs') },
                   ]
                 : src === 'flash'
                   ? [
-                      { id: 'popular-2p', label: 'Popular 2P' },
+                      { id: 'popular-2p', label: tr(l, 'bpFilterPopular2p') },
                       { id: 'action', label: 'Action' },
                       { id: 'fighting', label: 'Fighting' },
                       { id: 'puzzle', label: 'Puzzle' },
@@ -2815,6 +3048,18 @@ export class BigPictureController {
       if (badgeEl) badgeEl.textContent = entry.badge;
       if (vidTagEl) vidTagEl.classList.add('hidden');
       if (hostBtn) hostBtn.classList.toggle('hidden', !entry.hostAction);
+      const hubBtn = this.el('bp-hero-hub');
+      if (hubBtn) {
+        const showHub =
+          entry.id !== 'pick-rom' &&
+          (entry.kind === 'local' || entry.kind === 'server' || entry.kind === 'archive');
+        hubBtn.classList.toggle('hidden', !showHub);
+      }
+      if (this.bridge.getSettings().bpDynamicAccent && entry.coverUrl && backdrop) {
+        this.applyDynamicBoxArtTint(entry.coverUrl, backdrop);
+      } else if (backdrop) {
+        backdrop.style.removeProperty('--bp-dynamic-tint');
+      }
       if (favBtn) {
         favBtn.classList.toggle('hidden', !entry.hash);
         favBtn.innerHTML = svgIcon(entry.favorite ? 'star-fill' : 'star-outline');
@@ -2932,6 +3177,15 @@ export class BigPictureController {
           const pct = Math.round(bat.level * 100);
           const likelyDesktopNoBat = bat.charging && pct === 100 && bat.chargingTime === 0 && bat.dischargingTime === Infinity;
           renderBat(sysEl, !likelyDesktopNoBat, pct, Boolean(bat.charging), '');
+          sysHandled = true;
+        }
+      } catch {}
+    }
+    if (!sysHandled && isAndroidApk()) {
+      try {
+        const info = await getAndroidDeviceInfoV33();
+        if (info && typeof info.batteryPct === 'number' && info.batteryPct >= 0) {
+          renderBat(sysEl, true, info.batteryPct, Boolean(info.charging), '');
           sysHandled = true;
         }
       } catch {}
@@ -3783,7 +4037,7 @@ export class BigPictureController {
         padLabel.classList.add('pad-connected');
       }
       host.innerHTML =
-        `<span><kbd>${svgIcon('ps-cross', 'i', 12)}</kbd> ${t.promptSelect}</span><span><kbd>${svgIcon('ps-circle', 'i', 12)}</kbd> ${t.promptBack}</span><span><kbd>${svgIcon('ps-square', 'i', 12)}</kbd> ${t.promptHost}</span><span><kbd>L1/R1</kbd> ${t.promptTab}</span><span><kbd>L1+R1+Start</kbd> ${t.promptQuickMenu}</span><span class="bp-prompt-layout">${layoutTag}</span>`;
+        `<span><kbd>${svgIcon('ps-cross', 'i', 12)}</kbd> ${t.promptSelect}</span><span><kbd>${svgIcon('ps-circle', 'i', 12)}</kbd> ${t.promptBack}</span><span><kbd>${svgIcon('ps-square', 'i', 12)}</kbd> ${t.promptHost}</span><span><kbd>${svgIcon('ps-triangle', 'i', 12)}</kbd> Search</span><span><kbd>L1/R1</kbd> ${t.promptTab}</span><span><kbd>L1+R1+Start</kbd> ${t.promptQuickMenu}</span><span class="bp-prompt-layout">${layoutTag}</span>`;
     } else if (this.padStyle === 'xbox') {
       if (padLabel) {
         padLabel.innerHTML = padSvg;
@@ -3791,7 +4045,7 @@ export class BigPictureController {
         padLabel.classList.add('pad-connected');
       }
       host.innerHTML =
-        `<span><kbd>A</kbd> ${t.promptSelect}</span><span><kbd>B</kbd> ${t.promptBack}</span><span><kbd>X</kbd> ${t.promptHost}</span><span><kbd>LB/RB</kbd> ${t.promptTab}</span><span><kbd>LB+RB+Start</kbd> ${t.promptQuickMenu}</span><span class="bp-prompt-layout">${layoutTag}</span>`;
+        `<span><kbd>A</kbd> ${t.promptSelect}</span><span><kbd>B</kbd> ${t.promptBack}</span><span><kbd>X</kbd> ${t.promptHost}</span><span><kbd>Y</kbd> Search</span><span><kbd>LB/RB</kbd> ${t.promptTab}</span><span><kbd>LB+RB+Start</kbd> ${t.promptQuickMenu}</span><span class="bp-prompt-layout">${layoutTag}</span>`;
     } else {
       if (padLabel) {
         padLabel.innerHTML = kbSvg;
@@ -3799,7 +4053,7 @@ export class BigPictureController {
         padLabel.classList.remove('pad-connected');
       }
       host.innerHTML =
-        `<span><kbd>${this.getActiveLayout() === 'ps3-xmb' ? '↑ ↓' : '← →'}</kbd> ${t.promptNav}</span><span><kbd>Enter</kbd> ${t.promptSelect}</span><span><kbd>X</kbd> ${t.promptHost}</span><span><kbd>${this.getActiveLayout() === 'ps3-xmb' ? '← →' : 'Q / E'}</kbd> ${t.promptTab}</span><span><kbd>Shift+Tab</kbd> ${t.promptInGame}</span><span><kbd>Esc</kbd> Quick Actions</span><span class="bp-prompt-layout">${layoutTag}</span>`;
+        `<span><kbd>${this.getActiveLayout() === 'ps3-xmb' ? '↑ ↓' : '← →'}</kbd> ${t.promptNav}</span><span><kbd>Enter</kbd> ${t.promptSelect}</span><span><kbd>X</kbd> ${t.promptHost}</span><span><kbd>/</kbd> Search</span><span><kbd>${this.getActiveLayout() === 'ps3-xmb' ? '← →' : 'Q / E'}</kbd> ${t.promptTab}</span><span><kbd>Shift+Tab</kbd> ${t.promptInGame}</span><span><kbd>Esc</kbd> Quick Actions</span><span class="bp-prompt-layout">${layoutTag}</span>`;
     }
   }
 
@@ -3833,6 +4087,18 @@ export class BigPictureController {
       if (pad) {
         const down = (idx: number) => Boolean(pad!.buttons[idx]?.pressed);
         const justPressed = (idx: number) => down(idx) && !this.prevPadButtons.has(idx);
+
+        // Big Picture On-Screen Keyboard captures all gamepad input while open
+        if (bigPictureOsk.isOpen()) {
+          const oskRes = bigPictureOsk.stepGamepad(pad, this.prevPadButtons, now);
+          if (oskRes.sfx) this.playSfx(oskRes.sfx);
+          this.prevPadButtons.clear();
+          pad.buttons.forEach((b, idx) => {
+            if (b.pressed) this.prevPadButtons.add(idx);
+          });
+          this.padRaf = requestAnimationFrame(poll);
+          return;
+        }
 
         // L1 + R1 + Start toggles In-Game Quick Overlay during gameplay
         if (this.bridge.isPlayingView()) {
@@ -3915,56 +4181,100 @@ export class BigPictureController {
               }
             }
           } else {
-            if (this.getActiveLayout() === 'ps3-xmb') {
-              if (justPressed(13)) this.moveFocus(1);
-              if (justPressed(12)) this.moveFocus(-1);
-              if (justPressed(15) || justPressed(5)) this.cycleTab(1);
-              if (justPressed(14) || justPressed(4)) this.cycleTab(-1);
-            } else {
-              if (justPressed(15)) this.moveFocus(1);
-              if (justPressed(14)) this.moveFocus(-1);
-              if (justPressed(13)) this.moveFocus(4);
-              if (justPressed(12)) this.moveFocus(-4);
-              if (justPressed(5)) this.cycleTab(1);
-              if (justPressed(4)) this.cycleTab(-1);
-            }
-            if (justPressed(0)) {
-              const entry = this.visibleEntries[this.focusedIndex];
-              if (entry) this.triggerEntry(entry, false);
-            }
-            if (justPressed(2)) {
-              const entry = this.visibleEntries[this.focusedIndex];
-              if (entry?.hostAction) this.triggerEntry(entry, true);
-            }
-            if (justPressed(1)) {
-              this.playSfx('back');
-              if (this.activeTab === 'archives' && this.selectedArchiveSource) {
-                this.closeEmbeddedArchive();
-              } else if (this.activeTab === 'systems' && this.selectedSystemId) {
-                this.selectedSystemId = null;
-                this.focusedIndex = 0;
-                this.renderCurrentTab();
-              } else {
-                this.openPowerMenu();
-              }
-            }
-
-            // Left analog stick smooth repeat
+            const inSearchTab =
+              this.activeTab === 'library' || (this.activeTab === 'archives' && Boolean(this.selectedArchiveSource));
             const ax = pad.axes[0] || 0;
             const ay = pad.axes[1] || 0;
-            if (now - this.lastStickMoveMs > 190) {
-              if (ax > 0.55) {
-                this.moveFocus(1);
-                this.lastStickMoveMs = now;
-              } else if (ax < -0.55) {
-                this.moveFocus(-1);
-                this.lastStickMoveMs = now;
-              } else if (ay > 0.6) {
-                this.moveFocus(4);
-                this.lastStickMoveMs = now;
-              } else if (ay < -0.6) {
-                this.moveFocus(-4);
-                this.lastStickMoveMs = now;
+
+            if (this.searchBarFocused) {
+              if (justPressed(0) || justPressed(3)) {
+                this.activateBpSearch(true);
+              } else if (justPressed(1) || justPressed(13) || (ay > 0.6 && now - this.lastStickMoveMs > 190)) {
+                this.setSearchBarFocused(false);
+                this.playSfx('back');
+                if (ay > 0.6) this.lastStickMoveMs = now;
+              } else if (justPressed(4)) {
+                this.setSearchBarFocused(false);
+                this.cycleTab(-1);
+              } else if (justPressed(5)) {
+                this.setSearchBarFocused(false);
+                this.cycleTab(1);
+              }
+            } else {
+              if (this.getActiveLayout() === 'ps3-xmb') {
+                if (justPressed(13)) this.moveFocus(1);
+                if (justPressed(12)) {
+                  if (inSearchTab && this.focusedIndex === 0) {
+                    this.setSearchBarFocused(true);
+                    this.playSfx('move');
+                  } else {
+                    this.moveFocus(-1);
+                  }
+                }
+                if (justPressed(15) || justPressed(5)) this.cycleTab(1);
+                if (justPressed(14) || justPressed(4)) this.cycleTab(-1);
+              } else {
+                if (justPressed(15)) this.moveFocus(1);
+                if (justPressed(14)) this.moveFocus(-1);
+                if (justPressed(13)) this.moveFocus(4);
+                if (justPressed(12)) {
+                  if (inSearchTab && this.focusedIndex < 4) {
+                    this.setSearchBarFocused(true);
+                    this.playSfx('move');
+                  } else {
+                    this.moveFocus(-4);
+                  }
+                }
+                if (justPressed(5)) this.cycleTab(1);
+                if (justPressed(4)) this.cycleTab(-1);
+              }
+              if (justPressed(0)) {
+                const entry = this.visibleEntries[this.focusedIndex];
+                if (entry) this.triggerEntry(entry, false);
+              }
+              if (justPressed(2)) {
+                const entry = this.visibleEntries[this.focusedIndex];
+                if (entry?.hostAction) this.triggerEntry(entry, true);
+              }
+              if (
+                justPressed(3) &&
+                (this.activeTab === 'home' || this.activeTab === 'library' || this.activeTab === 'archives')
+              ) {
+                this.activateBpSearch(true);
+              }
+              if (justPressed(1)) {
+                this.playSfx('back');
+                if (this.activeTab === 'archives' && this.selectedArchiveSource) {
+                  this.closeEmbeddedArchive();
+                } else if (this.activeTab === 'systems' && this.selectedSystemId) {
+                  this.selectedSystemId = null;
+                  this.focusedIndex = 0;
+                  this.renderCurrentTab();
+                } else {
+                  this.openPowerMenu();
+                }
+              }
+
+              // Left analog stick smooth repeat
+              if (now - this.lastStickMoveMs > 190) {
+                if (ax > 0.55) {
+                  this.moveFocus(1);
+                  this.lastStickMoveMs = now;
+                } else if (ax < -0.55) {
+                  this.moveFocus(-1);
+                  this.lastStickMoveMs = now;
+                } else if (ay > 0.6) {
+                  this.moveFocus(4);
+                  this.lastStickMoveMs = now;
+                } else if (ay < -0.6) {
+                  if (inSearchTab && ((this.getActiveLayout() === 'ps3-xmb' && this.focusedIndex === 0) || (this.getActiveLayout() !== 'ps3-xmb' && this.focusedIndex < 4))) {
+                    this.setSearchBarFocused(true);
+                    this.playSfx('move');
+                  } else {
+                    this.moveFocus(-4);
+                  }
+                  this.lastStickMoveMs = now;
+                }
               }
             }
           }
@@ -4011,7 +4321,7 @@ export class BigPictureController {
 
     if (!res.ok) {
       this.externalRunning = false;
-      if (subEl) subEl.textContent = res.error || 'Launch failed';
+      if (subEl) subEl.textContent = res.error || tr(this.bridge.getSettings().lang, 'bpLaunchFailed');
       window.setTimeout(() => ov?.classList.add('hidden'), 2600);
     } else if (!this.externalRunning) {
       ov?.classList.add('hidden');
@@ -4051,47 +4361,6 @@ export class BigPictureController {
     if (!s.bpUiSfx || s.muted) return;
     const ctx = this.getSfxAudio();
     if (!ctx) return;
-    const now = ctx.currentTime;
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    const vol = Math.max(0.015, 0.05 * (s.volume / 100));
-
-    if (kind === 'move') {
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(420, now);
-      osc.frequency.exponentialRampToValueAtTime(520, now + 0.035);
-      gain.gain.setValueAtTime(vol * 0.6, now);
-      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.045);
-      osc.connect(gain).connect(ctx.destination);
-      osc.start(now);
-      osc.stop(now + 0.05);
-    } else if (kind === 'select') {
-      osc.type = 'triangle';
-      osc.frequency.setValueAtTime(520, now);
-      osc.frequency.exponentialRampToValueAtTime(780, now + 0.09);
-      gain.gain.setValueAtTime(vol, now);
-      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.12);
-      osc.connect(gain).connect(ctx.destination);
-      osc.start(now);
-      osc.stop(now + 0.13);
-    } else if (kind === 'tab') {
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(340, now);
-      osc.frequency.exponentialRampToValueAtTime(460, now + 0.055);
-      gain.gain.setValueAtTime(vol * 0.75, now);
-      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.07);
-      osc.connect(gain).connect(ctx.destination);
-      osc.start(now);
-      osc.stop(now + 0.08);
-    } else {
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(360, now);
-      osc.frequency.exponentialRampToValueAtTime(220, now + 0.08);
-      gain.gain.setValueAtTime(vol * 0.7, now);
-      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.095);
-      osc.connect(gain).connect(ctx.destination);
-      osc.start(now);
-      osc.stop(now + 0.1);
-    }
+    playUiSfx(ctx, kind, s.volume, s.uiSfxPack || 'console-glass');
   }
 }

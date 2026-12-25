@@ -61,12 +61,12 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: rust-desktop-beta
-          name: mrtcade Rust Desktop v3.3.0 (Tauri v2 Native EXE)
+          name: mrtcade Rust Desktop v3.4.0 (Tauri v2 Native EXE)
           prerelease: true
           make_latest: false
           body: |
-            ## mrtcade Rust Desktop v3.3.0 (Native Windows EXE)
+            ## mrtcade Rust Desktop v3.4.0 (Native Windows EXE)
             - **Pure Rust + Tauri v2:** Full UI embedded directly inside `.exe` with zero browser tab or local HTTP server.
-            - **Native v3.3.0 Features:** In-process PS2 core (`pcsx2_libretro.dll` / LRPS2 Early Beta), full-page workspace tabs, 4 Big Picture layouts, Windows System Tray minimize, Speedrun.com splits, and 9-language UI parity.
+            - **v3.4.0 Highlights:** Virtual L2 LAN Switch (`mrtcade_wpcap.dll`), 4-Player Netplay + Live Port Manager, Google Drive Cloud Saves (OAuth PKCE + optional AES-256), WebGL Shaders, Settings Search & Controller OSK, Community Workshop, 4 UI click sound styles, and complete 9-language parity.
             - **Dynamic XInput Loading:** Builds cleanly on both Windows MSVC and MinGW-w64 GNU toolchains with zero external driver prompts.
           files: mrtcade-rust-desktop.exe

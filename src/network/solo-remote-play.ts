@@ -27,8 +27,49 @@ export interface RemotePlayStreamOptions {
   audioEnabled?: boolean;
 }
 
+export interface RemotePlayRumblePacket {
+  kind: 'rumble';
+  strong: number;
+  weak: number;
+  durationMs: number;
+}
+
+/** Triggers dual-rumble feedback on connected Web/Desktop controllers (and Android helper if provided). */
+export function triggerClientControllerRumble(
+  strong = 0.7,
+  weak = 0.4,
+  durationMs = 120,
+  androidFallback?: (s: number, w: number, ms: number) => Promise<boolean>
+): void {
+  const s = Math.max(0, Math.min(1, strong));
+  const w = Math.max(0, Math.min(1, weak));
+  const ms = Math.max(15, Math.min(2000, Math.round(durationMs)));
+  let fired = false;
+  try {
+    const pads = typeof navigator?.getGamepads === 'function' ? navigator.getGamepads() : [];
+    for (const pad of pads) {
+      const act = (pad as any)?.vibrationActuator;
+      if (pad?.connected && act && typeof act.playEffect === 'function') {
+        void act.playEffect('dual-rumble', {
+          duration: ms,
+          strongMagnitude: s,
+          weakMagnitude: w,
+          startDelay: 0,
+        }).catch(() => {});
+        fired = true;
+      }
+    }
+  } catch {}
+  if (!fired && androidFallback) {
+    void androidFallback(s, w, ms).catch(() => {});
+  }
+}
+
 export interface RemotePlayInputPacket {
-  kind: 'key' | 'mouse' | 'scroll' | 'pad' | 'pad_unplug';
+  kind: 'key' | 'mouse' | 'scroll' | 'pad' | 'pad_unplug' | 'rumble';
+  strong?: number;
+  weak?: number;
+  durationMs?: number;
   padType?: 'xbox' | 'ds4' | 'dualsense';
   code?: string;
   vk?: number;

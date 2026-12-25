@@ -1,5 +1,6 @@
 import { nativeGetGamepads } from '../cores/libretro-wasm-core';
 import { normalizeGamepad } from './gamepad-normalizer';
+import { isRealPhysicalGamepad } from '../mobile/android-bridge-v33';
 
 interface NativePadBatteryDto {
   level?: number | null;
@@ -151,8 +152,7 @@ export function getPhysicalGamepads(): Gamepad[] {
   const browserPads: Gamepad[] = [];
   try {
     for (const p of nativeGetGamepads()) {
-      if (!p || !p.connected) continue;
-      if (p.id.includes('RetroP2P Virtual') || p.id.includes('Mrtcade Virtual')) continue;
+      if (!isRealPhysicalGamepad(p)) continue;
       browserPads.push(normalizeGamepad(p));
     }
   } catch {}

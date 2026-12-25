@@ -4,7 +4,7 @@
 
 <p align="center">
   <a href="https://mrtcade.online"><img src="https://img.shields.io/badge/website-mrtcade.online-ff6a2b?style=flat-square" alt="Website" /></a>
-  <a href="https://mrtcade.online/updates"><img src="https://img.shields.io/badge/release-v3.3.0-a3e36b?style=flat-square&labelColor=1e1d1b" alt="Release v3.3.0" /></a>
+  <a href="https://mrtcade.online/updates"><img src="https://img.shields.io/badge/release-v3.4.0-a3e36b?style=flat-square&labelColor=1e1d1b" alt="Release v3.4.0" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-1e1d1b?style=flat-square" alt="MIT License" /></a>
   <img src="https://img.shields.io/badge/platforms-Windows%20(Rust%20%2B%20EXE)%20%C2%B7%20Linux%20%C2%B7%20Android%20APK%20%C2%B7%20Web-1e1d1b?style=flat-square" alt="Platforms" />
   <img src="https://img.shields.io/badge/consoles-NES%20%C2%B7%20SNES%20%C2%B7%20GBA%20%C2%B7%20SEGA%20%C2%B7%20PS1%20%C2%B7%20PS2%20%C2%B7%20Xbox%20%C2%B7%20Flash-2b2926?style=flat-square" alt="Consoles" />
@@ -29,30 +29,29 @@
 
 ---
 
-## Current State (v3.3.0)
+## Current State (v3.4.0)
 
 | Build | Status | Runtime | Summary |
 | :--- | :--- | :--- | :--- |
-| **Portable Windows EXE** (`mrtcade.exe`) | **v3.3.0** | Lightweight C# Loopback Host | Single zero-install `.exe` with Station launcher, System Tray minimize, Big Picture, Discord RPC |
-| **Native Rust Desktop** (`mrtcade-rust.exe`) | **v3.3.0** | Rust + Tauri v2 + WebView2 | Native binary with in-process PS2 (`pcsx2_libretro.dll`), DXGI/WASAPI capture, System Tray minimize |
-| **Browser PWA** (`/play/`) | **v3.3.0** | Vite + Libretro WASM + Ruffle | Instant browser play for NES, SNES, GBA, Mega Drive, PS1, Flash & HTML5 |
-| **Linux Desktop** (`.AppImage` / `.deb`) | CI Build | Rust + Tauri v2 + WebKitGTK | Automated `x86_64` build workflow |
-| **Android APK** (`mrtcade.apk`) | Next Week | Capacitor Native Android | Current APK stays live; **new v3.3 Android APK build coming next week** |
-| **Self-Host Server GUI** (`mrtcade-server.exe`) | Open Source | Windows GUI + Node / Docker | Run your own signaling relay, library keys & friends hub |
+| **Portable Windows EXE** (`mrtcade.exe`) | **v3.4.0** | Lightweight C# Loopback Host | Zero-install `.exe` with Virtual L2 LAN Switch, 4P Netplay, Google Drive Cloud Saves, WebGL Shaders, Workshop, 4 UI click sound packs & Big Picture |
+| **Native Rust Desktop** (`mrtcade-rust.exe`) | **v3.4.0** | Rust + Tauri v2 + WebView2 | Native binary with in-process PS2 (`pcsx2_libretro.dll`), `mrtcade_wpcap.dll` L2 LAN shim, DXGI/WASAPI capture & System Tray minimize |
+| **Browser PWA** (`/play/`) | **v3.4.0** | Vite + Libretro WASM + Ruffle | Instant browser play with WebGL shaders, Settings Search, OSK & Google Drive OAuth callback |
+| **Linux Desktop** (`.AppImage` / `.deb`) | **v3.4.0** CI | Rust + Tauri v2 + WebKitGTK | Automated `x86_64` build workflow |
+| **Android APK** (`mrtcade.apk`) | **v3.4.0** CI | Capacitor Native Android | Touch Gamepad Layout Editor, dual analog sticks, Device Sync v2 & 9-language UI parity |
+| **Self-Host Server GUI** (`mrtcade-server.exe`) | **v3.4.0** | Windows GUI + Node / Docker | Host your own signaling relay, library keys, PS2/Xbox DNS presets & friends hub |
 
 ### What Works Today
-- **Emulators & Netplay:** NES, SNES, GBA, SEGA Mega Drive, and Flash (`.swf`) are **Stable**; PS1 is **Early Beta**; PC-only PS2 (native in-process `pcsx2_libretro.dll`) and Xbox are **Early Beta**.
-- **Desktop Workspace & Big Picture:** Full-page tabs for Library, Play Stage, Tournaments, Archives, Remote Play, My Devices (P2P cross-device games & save states), and Downloads (pause/cancel/speed limit), plus 4 Big Picture layouts (**Horizon**, **Wave**, **Ribbon**, **Blade**) and a Quick Actions / Power Menu with Windows System Tray minimize.
-- **Social & Tools:** Steam-style animated profiles, zero-storage P2P friend chat, 250 achievements, draggable Speedrun Timer with `speedrun.com` splits & WR lookup, and **9-language UI parity** (TR, EN, DE, ES, FR, RU, ZH, KO, JA).
+- **Emulators & Netplay:** NES, SNES, GBA, SEGA Mega Drive, and Flash (`.swf`) are **Stable**; PS1, PC-only PS2 (LRPS2 / PCSX2), and Xbox (Xemu) are **Early Beta** with **WAN Host-Stream**, **Virtual L2 LAN / System Link** (`mrtcade_wpcap.dll`, zero VPN), and **Experimental Lockstep Input-Sync**, plus **PS2 OpenSpy / PSRewired / Xbox Insignia** DNS presets. Opt-in **N64, PSP, and Dreamcast** are staged behind an off-by-default toggle.
+- **4-Player Netplay & Cloud Saves:** Up to 4 players with mid-session drop-in join and live **Port 1–4 / Spectator** manager, plus **Google Drive Cloud Saves** (`My Drive/mrtcade Saves/`, OAuth 2.0 PKCE + minimal `drive.file` scope + optional AES-256 `.mrtenc` encryption — see **[Quickstart & FAQ #11](https://mrtcade.online)** for Google OAuth setup).
+- **UI, Audio & Complete 9-Language Parity:** Full-page workspace tabs, 4 Big Picture layouts (**Horizon**, **Wave**, **Ribbon**, **Blade**), Quick Actions / System Tray minimize, Universal Settings Search (`Ctrl+F` / gamepad `Y`), Controller OSK, WebGL Shaders (*CRT Royale*, *xBRZ*, *LCD Grid*, *Sharp Bilinear*), Dynamic Box-Art Accent, Community Workshop, Touch Gamepad Editor, 4 tactile UI click sound styles, 250 achievements, draggable Speedrun Timer (`speedrun.com` splits & WR), and **complete 9-language parity** (TR, EN, DE, ES, FR, RU, ZH, KO, JA) with zero OS emojis.
 
 ---
 
-## Known Issues (v3.3.0)
+## Known Issues (v3.4.0)
 
-- **Live RAM Score Counters (NES Tetris & PS1 Metal Slug X):** Live in-game RAM score detection on Libretro WASM cores is still unreliable and may not update the score pill or profile Arcade High Scores yet (under active investigation).
 - **Steam First-Time Install Dialog:** Valve's Steam client still enforces its own one-time install/EULA confirmation dialog for brand-new uninstalled games (already-installed games launch directly).
-- **PS2 / Xbox WAN Netplay:** Currently transitioning to Host-Stream + Port 2/3/4 direct input for desync-free WAN sessions.
-- **Android APK:** Currently on the previous release; the new **v3.3 Android APK** build arrives **next week**.
+- **Google Drive Cloud Saves OAuth:** Uses your own free Google Cloud OAuth Client ID (step-by-step guide in **[Quickstart & FAQ #11](https://mrtcade.online)**).
+- **Experimental / Early Beta Systems:** PS1, PS2 (PC), Xbox (PC), Remote Play, and opt-in N64 / PSP / Dreamcast cores are actively polished; **WAN Host-Stream** is recommended for cross-platform desync-free PS2/Xbox play.
 
 ---
 

@@ -14,6 +14,26 @@ import { computeSha256Hex, shortHash } from './cores/hash';
 import { NesEmulatorCore } from './cores/nes-core';
 import { LibretroWasmCore } from './cores/libretro-wasm-core';
 import { Lrps2NativeCore } from './cores/lrps2-native-core';
+import { resetScoreFinder } from './speedrun/score-db';
+import { initSettingsSearch } from './ui/settings-search';
+import { bigPictureOsk } from './ui/big-picture-osk';
+import { VirtualLanBridge } from './network/virtual-lan';
+import { gdriveCloudSaves } from './storage/gdrive-cloud-saves';
+import { WebGlRetroShader } from './ui/webgl-shaders';
+import { openCommunityWorkshopModal, hydrateSavedWorkshopTheme } from './ui/workshop';
+import { openTouchGamepadEditor, applyTouchProfileToDom } from './ui/touch-gamepad-editor';
+import { MultiPeerRoomManager } from './network/multi-peer-transport';
+import { playGlobalUiSfx } from './ui/ui-sfx';
+import {
+  isAndroidApk,
+  applyAndroidScreenPrefsV33,
+  consumePendingAndroidStationReturn,
+  handleAndroidHardwareBack,
+  onAndroidDeepLink,
+  onAndroidStationReturnV33,
+  requestAndroidWebViewFocus,
+  setAndroidAudioFocus,
+} from './mobile/android-bridge-v33';
 import { Ps1LibretroCore } from './cores/ps1-libretro-core';
 import { WebGameCore } from './cores/web-game-core';
 import {
@@ -257,6 +277,12 @@ class Mrtcade {
   private padTestRaf: number | null = null;
   private controllerVisualizer: ControllerVisualizer | null = null;
   private pcCoreNetplay: PcCoreNetplaySession | null = null;
+  private vlanBridge = new VirtualLanBridge();
+  private webglShader: WebGlRetroShader | null = null;
+  private multiPeerRoom = new MultiPeerRoomManager({
+    onPortTableChanged: (table) => this.renderStagePortManager(table),
+    onVlanChannel: (dc) => this.vlanBridge.attachDataChannel(dc),
+  });
   private pcCoreEmbedTimer: number | null = null;
   private pcCoreEmbedObserver: MutationObserver | null = null;
   private pcCoreEmbedDocked = true;
@@ -826,6 +852,9 @@ class Mrtcade {
       ps1: 'PS1 · LIBRETRO',
       ps2: 'PS2 · PCSX2 (PC)',
       xbox: 'XBOX · XEMU (PC)',
+      n64: 'N64 · EXPERIMENTAL',
+      psp: 'PSP · EXPERIMENTAL',
+      dc: 'DREAMCAST · EXPERIMENTAL',
       flash: 'FLASH · RUFFLE',
       web: 'HTML5 · SANDBOX',
     };
@@ -1045,7 +1074,46 @@ class Mrtcade {
     this.remotePlayRafId = requestAnimationFrame(hostLoop);
   }
 
-  private enterRemotePlayAsGuest(payload: { romName: string; consoleType: ConsoleType; mouseAuthority: MouseAuthority }): void {
+  private async startPcCoreHostStream(rom: RomInfo): Promise<void> {
+    if (!this.connected || this.role !== 'host') return;
+    this.remotePlayMode = 'host';
+    this.transport.sendControl({
+      type: 'REMOTE_PLAY_START',
+      payload: {
+        romName: rom.name,
+        consoleType: rom.consoleType,
+        mouseAuthority: 'host',
+        port: 1, // Player 2 (0-indexed Libretro port 1; supports ports 1..3 = P2..P4)
+      },
+    });
+    this.setStatus(
+      `Starting ${rom.consoleType.toUpperCase()} WAN Host-Stream (60fps + Port 2/3/4 direct input)…`,
+      'info'
+    );
+    let stream: MediaStream | null = null;
+    if (this.core instanceof Lrps2NativeCore) {
+      stream = this.core.captureHostMediaStream(this.settings.rpFps || 60);
+    } else {
+      stream = await this.ensurePcCoreScreenShareStream(false);
+    }
+    if (stream && this.connected) {
+      await this.transport.publishHostStream(stream, {
+        maxBitrateMbps: Math.max(4, this.settings.rpBitrateMbps || 8),
+        maxFramerate: this.settings.rpFps || 60,
+      });
+      this.setStatus(
+        `${rom.name} (${rom.consoleType.toUpperCase()}) WAN Host-Stream live — 0% desync · Port 2/3/4 direct input!`,
+        'ok'
+      );
+    } else {
+      this.setStatus(
+        `${rom.name} connected (direct input active; Host video stream unavailable on this host).`,
+        'warn'
+      );
+    }
+  }
+
+  private enterRemotePlayAsGuest(payload: { romName: string; consoleType: ConsoleType; mouseAuthority: MouseAuthority; port?: number }): void {
     this.stopRemotePlay(false);
     this.engine?.stop();
     this.engine = null;
@@ -1055,7 +1123,9 @@ class Mrtcade {
     this.remotePlayMode = 'guest';
     this.mouseAuthority = payload.mouseAuthority === 'guest' ? 'guest' : 'host';
     this.consoleType = payload.consoleType || 'flash';
-    this.input.webGameMode = true;
+    const isPcHeavy = this.consoleType === 'ps2' || this.consoleType === 'xbox';
+    const assignedPort = Math.max(1, Math.min(3, Number(payload.port ?? 1) || 1));
+    this.input.webGameMode = !isPcHeavy;
     this.remotePlayFrameCount = 0;
     this.remotePlayFpsCounter = 0;
     this.remotePlayLastStatsMs = performance.now();
@@ -1065,8 +1135,8 @@ class Mrtcade {
 
     this.setConsole(this.consoleType);
     $('rom-name-label').textContent = (payload.romName || 'Canlı Oyun').replace(/\.[^.]+$/, '');
-    $('rom-size-label').textContent = 'Canlı Yayın';
-    $('rom-hash-label').textContent = 'REMOTE-PLAY';
+    $('rom-size-label').textContent = isPcHeavy ? `WAN Host-Stream · P${assignedPort + 1}` : 'Canlı Yayın';
+    $('rom-hash-label').textContent = isPcHeavy ? `PORT-${assignedPort + 1}` : 'REMOTE-PLAY';
 
     this.remoteVideo.classList.remove('hidden');
     this.remoteVideo.volume = this.effectiveVolume();
@@ -1074,28 +1144,90 @@ class Mrtcade {
     this.bindGuestVideoMouseCapture();
     this.updateWebMouseToolbar();
 
-    this.setStatus(`"${payload.romName}" Host yayınına bağlandı (%0 desync)!`, 'ok');
+    this.setStatus(
+      isPcHeavy
+        ? `"${payload.romName}" ${this.consoleType.toUpperCase()} WAN Host-Stream connected (Player ${assignedPort + 1} · 0% desync)!`
+        : `"${payload.romName}" Host yayınına bağlandı (%0 desync)!`,
+      'ok'
+    );
+
+    let lastPcSig = '';
+    let lastPcSentAt = 0;
+    const quantizeAxis = (v: number): number => {
+      if (!Number.isFinite(v) || Math.abs(v) < 0.12) return 0;
+      return Math.max(-32767, Math.min(32767, Math.round(v * 32767)));
+    };
 
     const guestLoop = (now: number) => {
       if (this.remotePlayMode !== 'guest' || !this.connected) return;
-      const mask = this.settings.webKeyLayout === 'split-shared'
-        ? this.input.sampleSplitKeyboardMasks().p2
-        : this.input.sampleWebLocalMask();
 
-      const hasMouseAuth = this.mouseAuthority === 'guest';
-      const mouseSnap: MouseFrameState = hasMouseAuth
-        ? {
-          nx: this.guestVideoMouse.nx,
-          ny: this.guestVideoMouse.ny,
-          buttons: (this.guestVideoHeldButtons | this.guestVideoLatchedButtons) & 0x07,
-          wheel: this.guestVideoMouse.wheel,
-          active: this.guestVideoMouse.active,
+      if (isPcHeavy) {
+        let mask = this.input.sampleLocalInput();
+        let lx = 0;
+        let ly = 0;
+        let rx = 0;
+        let ry = 0;
+        try {
+          const pads = typeof navigator.getGamepads === 'function' ? navigator.getGamepads() : null;
+          const gp = pads ? Array.from(pads).find((p): p is Gamepad => Boolean(p && p.connected)) : undefined;
+          if (gp) {
+            const pressed = (i: number) => Boolean(gp.buttons?.[i]?.pressed || (gp.buttons?.[i]?.value ?? 0) > 0.35);
+            let gpMask = 0;
+            if (pressed(0)) gpMask |= 1;
+            if (pressed(2)) gpMask |= 2;
+            if (pressed(8)) gpMask |= 4;
+            if (pressed(9)) gpMask |= 8;
+            if (pressed(12)) gpMask |= 16;
+            if (pressed(13)) gpMask |= 32;
+            if (pressed(14)) gpMask |= 64;
+            if (pressed(15)) gpMask |= 128;
+            if (pressed(1)) gpMask |= 256;
+            if (pressed(3)) gpMask |= 512;
+            if (pressed(4)) gpMask |= 1024;
+            if (pressed(5)) gpMask |= 2048;
+            if (pressed(6)) gpMask |= 4096;
+            if (pressed(7)) gpMask |= 8192;
+            if (pressed(10)) gpMask |= 16384;
+            if (pressed(11)) gpMask |= 32768;
+            mask |= gpMask;
+            if (gp.axes) {
+              lx = quantizeAxis(gp.axes[0] ?? 0);
+              ly = quantizeAxis(gp.axes[1] ?? 0);
+              rx = quantizeAxis(gp.axes[2] ?? 0);
+              ry = quantizeAxis(gp.axes[3] ?? 0);
+            }
+          }
+        } catch { }
+        const sig = `${mask}:${lx}:${ly}:${rx}:${ry}`;
+        if (sig !== lastPcSig || now - lastPcSentAt >= 65) {
+          lastPcSig = sig;
+          lastPcSentAt = now;
+          this.transport.sendControl({
+            type: 'PC_CORE_INPUT',
+            payload: { port: assignedPort, mask, lx, ly, rx, ry },
+          });
         }
-        : { ...EMPTY_MOUSE_STATE, active: false };
-      this.guestVideoLatchedButtons = 0;
-      this.guestVideoMouse.wheel = 0;
+      } else {
+        const mask = this.settings.webKeyLayout === 'split-shared'
+          ? this.input.sampleSplitKeyboardMasks().p2
+          : this.input.sampleWebLocalMask();
 
-      this.transport.sendRemotePlayInput(mask, mouseSnap);
+        const hasMouseAuth = this.mouseAuthority === 'guest';
+        const mouseSnap: MouseFrameState = hasMouseAuth
+          ? {
+            nx: this.guestVideoMouse.nx,
+            ny: this.guestVideoMouse.ny,
+            buttons: (this.guestVideoHeldButtons | this.guestVideoLatchedButtons) & 0x07,
+            wheel: this.guestVideoMouse.wheel,
+            active: this.guestVideoMouse.active,
+          }
+          : { ...EMPTY_MOUSE_STATE, active: false };
+        this.guestVideoLatchedButtons = 0;
+        this.guestVideoMouse.wheel = 0;
+
+        this.transport.sendRemotePlayInput(mask, mouseSnap);
+      }
+
       this.remotePlayFrameCount++;
       this.remotePlayFpsCounter++;
 
@@ -1639,41 +1771,9 @@ class Mrtcade {
       if (this.settings.speedrunTimer && this.core) {
         this.speedrun.onFrame(this.core, Boolean(this.engine?.isPaused()));
       }
-      if (frame >= 180 && frame % 60 === 0 && this.core && this.currentRom) {
-        const liveScore = readLiveGameScore(this.core, this.currentRom.name, this.currentRom.consoleType);
-        if (liveScore && liveScore > 0) {
-          const scorePill = document.getElementById('stage-score-pill');
-          const scoreVal = document.getElementById('stage-score-val');
-          if (scorePill && scoreVal) {
-            scorePill.classList.remove('hidden');
-            scoreVal.textContent = liveScore.toLocaleString();
-          }
-          this.recordLocalHighScore(this.currentRom.name.replace(/\.[^.]+$/, ''), this.currentRom.consoleType, liveScore);
-        }
-        // Live NES RAM stage/world progression achievements (Contra & Super Mario Bros.)
-        if (this.currentRom.consoleType === 'nes' && typeof this.core.readRamByte === 'function') {
-          const lowName = this.currentRom.name.toLowerCase();
-          if (lowName.includes('contra')) {
-            const stg = this.core.readRamByte(0x0030);
-            const demo = this.core.readRamByte(0x001c);
-            if (demo === 0 && stg !== null) {
-              if (stg >= 1) this.reportAchievementEvent('sk_contra_s2');
-              if (stg >= 2) this.reportAchievementEvent('sk_contra_s3');
-              if (stg >= 4) this.reportAchievementEvent('sk_contra_s5');
-              if (stg >= 7) this.reportAchievementEvent('sk_contra_s8');
-            }
-          } else if (lowName.includes('super mario') || lowName.includes('smb')) {
-            const w = this.core.readRamByte(0x075f);
-            if (w !== null && w < 8) {
-              if (w >= 1) this.reportAchievementEvent('sk_mario_w2');
-              if (w >= 3) this.reportAchievementEvent('sk_mario_w4');
-              if (w >= 7) this.reportAchievementEvent('sk_mario_w8');
-            }
-          }
-        }
-      }
     };
     this.engine.start(connected);
+    resetScoreFinder(rom.hash);
     this.speedrun.attachGame(rom.hash, rom.name, rom.consoleType, this.core.targetFps ?? 60);
     if (this.settings.speedrunTimer) {
       this.speedrun.start();
@@ -1741,7 +1841,7 @@ class Mrtcade {
     const syncPubBtn = () => {
       const b = document.getElementById('btn-toggle-room-public');
       if (!b) return;
-      b.textContent = this.settings.publicRoom ? 'Public Lobby: ON' : 'Public Lobby: OFF (Private)';
+      b.textContent = tr(this.settings.lang, this.settings.publicRoom ? 'btnPublicLobbyOn' : 'btnPublicLobbyOff');
       b.style.color = this.settings.publicRoom ? 'var(--phos)' : '#fbbf24';
     };
     syncPubBtn();
@@ -1763,7 +1863,7 @@ class Mrtcade {
       const b = document.getElementById('btn-toggle-room-spectate');
       if (!b) return;
       const on = this.settings.allowSpectators !== false;
-      b.textContent = on ? 'Spectators: ON' : 'Spectators: OFF';
+      b.textContent = tr(this.settings.lang, on ? 'btnSpectatorsOn' : 'btnSpectatorsOff');
       b.style.color = on ? 'var(--phos)' : 'var(--mute)';
     };
     syncSpecBtn();
@@ -1793,7 +1893,7 @@ class Mrtcade {
       if (res.ok) {
         this.pcCoreEmbedDocked = res.docked;
         const b = document.getElementById('btn-dock-pc-embed');
-        if (b) b.textContent = res.docked ? 'Pop Out' : 'Dock to Stage';
+        if (b) b.textContent = tr(this.settings.lang, res.docked ? 'btnPopOut' : 'btnDockStage');
         this.setStatus(
           res.docked
             ? 'PCSX2 / Xemu docked back onto Play Stage.'
@@ -1956,7 +2056,7 @@ class Mrtcade {
       saveSettings(this.settings);
       const pubBtn = document.getElementById('btn-toggle-room-public');
       if (pubBtn) {
-        pubBtn.textContent = 'Public Lobby: ON';
+        pubBtn.textContent = tr(this.settings.lang, 'btnPublicLobbyOn');
         pubBtn.style.color = 'var(--phos)';
       }
     }
@@ -2034,7 +2134,6 @@ class Mrtcade {
     } catch (err: any) {
       this.stopRoomHeartbeat();
       this.setStatus(`Oda hatası: ${err?.message ?? err}`, 'err');
-      this.setConnLed('', 'çevrimdışı');
       this.setConnLed('', tr(this.settings.lang, 'connOffline'));
       btn.disabled = false;
     }
@@ -2059,8 +2158,7 @@ class Mrtcade {
     btn.disabled = true;
     this.setRole('guest');
     this.transport.destroy();
-    this.setConnLed('wait', 'aranıyor');
-    this.setConnLed('wait', this.settings.lang === 'tr' ? 'aranıyor' : 'connecting…');
+    this.setConnLed('wait', tr(this.settings.lang, 'connSearching'));
     this.setStatus(`"${raw}" odasına bağlanılıyor…`);
 
     const sigUrl = this.resolveSignalingServerUrl();
@@ -2117,39 +2215,12 @@ class Mrtcade {
                 data: new Uint8Array(0),
               };
               $('rom-name-label').textContent = this.currentRom.name;
-              $('console-plate').textContent = `${core.toUpperCase()} · P2P NETPLAY (EARLY BETA)`;
-              if (!this.station.isDesktopHostAvailable()) {
-                this.setStatus(
-                  `${core.toUpperCase()} Netplay requires Windows desktop mrtcade (mrtcade.exe / mrtcade-rust.exe).`,
-                  'warn'
-                );
-              } else {
-                const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '');
-                const want = norm(offerPayload.romName || '');
-                const sysGames = this.station.state.games.filter(
-                  (g) => !g.remoteHostDeviceId && g.system === offerPayload.consoleType
-                );
-                let matchedPath =
-                  sysGames.find((g) => norm(g.title) === want)?.path ||
-                  sysGames.find((g) => want && (norm(g.title).includes(want) || want.includes(norm(g.title))))?.path ||
-                  '';
-                if (!matchedPath) {
-                  this.setStatus(
-                    `Select your local ${offerPayload.consoleType.toUpperCase()} ISO/CHD for "${offerPayload.romName}"…`,
-                    'ok'
-                  );
-                  matchedPath = (await this.station.pickFile(`Select ${offerPayload.romName}`, 'game')) || '';
-                }
-                if (matchedPath) {
-                  const res = await this.pcCoreNetplay?.start(core, matchedPath, 'guest', true);
-                  if (!res?.ok) {
-                    this.setStatus(res?.error || `Could not start ${core.toUpperCase()} as Guest.`, 'err');
-                  } else {
-                    this.startPcCoreEmbedSync();
-                    $<HTMLButtonElement>('btn-resync').disabled = false;
-                  }
-                }
-              }
+              $('console-plate').textContent = `${core.toUpperCase()} · WAN HOST-STREAM`;
+              // Desync-free WAN Host-Stream: Guest receives 60fps video+audio from Host and sends Port 2/3/4 controller input directly (zero local ISO or BIOS needed!)
+              this.setStatus(
+                `Joining "${this.currentRom.name}" (${core.toUpperCase()}) via WAN Host-Stream (no local ISO required)…`,
+                'ok'
+              );
             }
 
             return await this.transport.acceptHostOfferAndCreateAnswerPayload(
@@ -2164,7 +2235,6 @@ class Mrtcade {
       }
     } catch (err: any) {
       this.setStatus(`${err?.message ?? err}`, 'err');
-      this.setConnLed('', 'çevrimdışı');
       this.setConnLed('', tr(this.settings.lang, 'connOffline'));
     } finally {
       btn.disabled = false;
@@ -2174,17 +2244,17 @@ class Mrtcade {
   private async onPeerConnected(): Promise<void> {
     this.connected = true;
     this.mouseAuthority = 'host';
-    this.setConnLed('on', 'bağlı');
     this.setConnLed('on', tr(this.settings.lang, 'connConnected'));
     $<HTMLButtonElement>('btn-resync').disabled = false;
-    if (this.pcCoreNetplay?.isActive() && this.role === 'host') {
-      window.setTimeout(() => {
-        if (this.pcCoreNetplay?.isActive() && this.connected) {
-          void this.pcCoreNetplay.hostResyncPcsx2();
-        }
-      }, 1500);
+    const isPcHeavyHost =
+      this.role === 'host' &&
+      (this.core instanceof Lrps2NativeCore ||
+        this.pcCoreNetplay?.isActive() ||
+        this.consoleType === 'ps2' ||
+        this.consoleType === 'xbox');
+    if (!isPcHeavyHost) {
+      this.engine?.setPaused(true);
     }
-    this.engine?.setPaused(true);
     this.updateWebMouseToolbar();
 
     this.transport.sendControl({
@@ -2214,8 +2284,7 @@ class Mrtcade {
     this.roomSignaler.destroy();
     this.transport.destroy();
     if (!this.connected && !this.activeHostedRoomCode) {
-      this.setConnLed('err', 'bağlanamadı');
-      this.setConnLed('err', this.settings.lang === 'tr' ? 'bağlanamadı' : 'failed');
+      this.setConnLed('err', tr(this.settings.lang, 'connFailed'));
       this.setStatus(`${reason}. Yeni bir davet kodu oluşturup tekrar deneyin.`, 'err');
       this.updateStageStatusOverlay();
       return;
@@ -2227,6 +2296,10 @@ class Mrtcade {
     this.manualRomRequiredName = '';
     document.getElementById('sso-btn-pick-rom')?.classList.add('hidden');
     this.stopRemotePlay(false);
+    if (this.core instanceof Lrps2NativeCore) {
+      this.core.stopHostMediaStream();
+      for (const p of [1, 2, 3]) this.core.setRemotePortInput(p, 0, 0, 0, 0, 0);
+    }
     this.engine?.setConnected(false);
     this.engine?.setPaused(false);
     if (this.core instanceof WebGameCore) {
@@ -2234,19 +2307,14 @@ class Mrtcade {
       this.core.setRemotePlayHostMode(false);
       this.core.setMouseAuthority(true);
     }
-    this.setConnLed('err', 'bağlantı koptu');
-    this.setConnLed('err', this.settings.lang === 'tr' ? 'bağlantı koptu' : 'disconnected');
+    this.setConnLed('err', tr(this.settings.lang, 'connLost'));
     $<HTMLButtonElement>('btn-resync').disabled = true;
     this.updateWebMouseToolbar();
     this.updateStageStatusOverlay();
 
-    const isEn = this.settings.lang === 'en';
     if (hostLeft) {
       this.closeActiveGame();
-      this.setStatus(
-        isEn ? 'Host left the lobby — returning to Hub.' : 'Oda sahibi lobiden ayrıldı — ana menüye dönülüyor.',
-        'warn'
-      );
+      this.setStatus(tr(this.settings.lang, 'hostLeftLobby'), 'warn');
       if (this.bigPicture?.isActive()) {
         this.bigPicture.setTab('lobby');
       } else {
@@ -2256,10 +2324,7 @@ class Mrtcade {
       return;
     }
 
-    this.setStatus(
-      isEn ? 'Guest left the lobby — continuing solo.' : 'Misafir lobiden ayrıldı — tek kişilik devam ediliyor.',
-      'warn'
-    );
+    this.setStatus(tr(this.settings.lang, 'guestLeftLobby'), 'warn');
     if (this.currentRom) {
       const cleanName = this.currentRom.name.replace(/\.[^.]+$/, '');
       this.syncDiscordPresence(`Playing ${cleanName}`, `${this.currentRom.consoleType.toUpperCase()} · Solo`, false);
@@ -2279,10 +2344,20 @@ class Mrtcade {
         }
         if (this.role === 'host' && this.currentRom) {
           if (this.currentRom.consoleType === 'ps2' || this.currentRom.consoleType === 'xbox') {
-            this.setStatus(
-              `${this.currentRom.name} (${this.currentRom.consoleType.toUpperCase()}) P2P Netplay connected! Press F1 + Resync to sync savestate.`,
-              'ok'
-            );
+            const pcMode = this.settings.pcCoreNetplayMode || 'host-stream';
+            if (pcMode === 'experimental-input-sync') {
+              const core: 'pcsx2' | 'xemu' = this.currentRom.consoleType === 'xbox' ? 'xemu' : 'pcsx2';
+              this.transport.sendControl({
+                type: 'PC_CORE_SYNC_MODE',
+                payload: { mode: 'experimental-input-sync', core, romName: this.currentRom.name },
+              });
+              this.setStatus(
+                `${this.currentRom.name}: Experimental Lockstep Input-Sync active (both PCs run local ISO + BIOS).`,
+                'warn'
+              );
+            } else {
+              await this.startPcCoreHostStream(this.currentRom);
+            }
           } else if (this.shouldUseRemotePlay(this.currentRom.consoleType)) {
             if (this.currentRom.archiveSource) {
               this.pushArchiveLinkToPeer(this.currentRom, true);
@@ -2565,7 +2640,16 @@ class Mrtcade {
 
       case 'PC_CORE_INPUT': {
         const mask = Number(msg.payload?.mask || 0);
-        this.pcCoreNetplay?.handleRemoteInput(mask);
+        const port = Math.max(1, Math.min(3, Number(msg.payload?.port ?? 1) || 1));
+        const lx = Number(msg.payload?.lx || 0);
+        const ly = Number(msg.payload?.ly || 0);
+        const rx = Number(msg.payload?.rx || 0);
+        const ry = Number(msg.payload?.ry || 0);
+        if (this.core instanceof Lrps2NativeCore) {
+          this.core.setRemotePortInput(port, mask, lx, ly, rx, ry);
+        } else {
+          this.pcCoreNetplay?.handleRemoteInput(mask);
+        }
         break;
       }
 
@@ -2575,6 +2659,51 @@ class Mrtcade {
           void this.pcCoreNetplay?.guestApplyResync(b64).then((ok) => {
             if (ok) this.setStatus('PS2 save-state resynced from Host.', 'ok');
           });
+        }
+        break;
+      }
+
+      case 'PC_CORE_SYNC_MODE': {
+        const mode = String(msg.payload?.mode || 'host-stream');
+        const core: 'pcsx2' | 'xemu' = msg.payload?.core === 'xemu' ? 'xemu' : 'pcsx2';
+        const romName = String(msg.payload?.romName || '').trim();
+        if (mode === 'experimental-input-sync' && this.role === 'guest') {
+          const targetSys = core === 'xemu' ? 'xbox' : 'ps2';
+          const q = romName.toLowerCase().replace(/\.[^.]+$/, '').trim();
+          const games = this.station.state.games.filter((g) => g.system === targetSys);
+          const matched =
+            games.find((g) => g.title.toLowerCase().replace(/\.[^.]+$/, '').trim() === q) ||
+            games.find((g) => q.length >= 3 && g.title.toLowerCase().includes(q));
+          if (!matched) {
+            this.setStatus(
+              `Host selected Experimental Lockstep Input-Sync for "${romName}" (${core.toUpperCase()}), but no matching local ISO was found in Station. Switch Host to WAN Host-Stream to join without a local ISO.`,
+              'warn'
+            );
+            break;
+          }
+          if (!this.pcCoreNetplay?.isActive()) {
+            this.bigPicture?.pauseBackgroundMedia();
+            if (this.bigPicture?.isActive()) this.bigPicture.exit();
+            this.setView('play');
+            this.currentRom = {
+              name: matched.title,
+              size: matched.size || 0,
+              hash: `PC_CORE:${core}:${matched.id}`,
+              consoleType: targetSys,
+              data: new Uint8Array(0),
+            };
+            $('rom-name-label').textContent = matched.title;
+            $('console-plate').textContent = `${core.toUpperCase()} · EXPERIMENTAL INPUT-SYNC`;
+            void this.pushPcCoreEmbedBoundsNow().then(async () => {
+              const res = await this.pcCoreNetplay?.start(core, matched.path, 'guest', true);
+              if (!res?.ok) {
+                this.setStatus(res?.error || `Could not launch ${core.toUpperCase()} guest session.`, 'err');
+              } else {
+                this.startPcCoreEmbedSync();
+                this.setStatus(`Experimental Input-Sync joined "${matched.title}" (use Resync if drift occurs).`, 'warn');
+              }
+            });
+          }
         }
         break;
       }
@@ -4168,6 +4297,76 @@ class Mrtcade {
     $('btn-settings').addEventListener('click', () => this.openSettings());
     $('btn-open-controls').addEventListener('click', () => this.openSettings('keys'));
     $('btn-close-settings').addEventListener('click', () => this.dialog.close());
+    initSettingsSearch(this.psDlg, {
+      onOpenOsk: (el) => bigPictureOsk.open(el),
+      restoreActiveTab: () => {
+        const active = this.psDlg.querySelector<HTMLElement>('.ps-rail [data-tab].active')?.dataset.tab || 'display';
+        this.psDlg.querySelectorAll<HTMLElement>('[data-panel]').forEach((p) =>
+          p.classList.toggle('active', p.dataset.panel === active)
+        );
+      },
+    });
+    hydrateSavedWorkshopTheme();
+    document.getElementById('btn-open-workshop')?.addEventListener('click', () => {
+      void openCommunityWorkshopModal(this.settings.serverUrl || '');
+    });
+    document.getElementById('btn-open-touch-editor')?.addEventListener('click', () => {
+      const padRoot = document.getElementById('touch-gamepad');
+      openTouchGamepadEditor(this.consoleType || 'nes', padRoot);
+    });
+    applyTouchProfileToDom(document.getElementById('touch-gamepad'), this.consoleType || 'nes');
+    // Google Drive Cloud Saves (My Drive/mrtcade Saves/) bindings
+    const gdMsg = document.getElementById('gdrive-msg');
+    const gdBadge = document.getElementById('gdrive-status-badge');
+    const gdDis = document.getElementById('btn-gdrive-disconnect');
+    const refreshGdBadge = () => {
+      const ok = gdriveCloudSaves.isConnected();
+      const email = gdriveCloudSaves.getAccountEmail() || this.settings.gdriveEmail || '';
+      if (gdBadge) {
+        gdBadge.textContent = ok
+          ? `${tr(this.settings.lang, 'gdriveConnectedPrefix')} · ${email || 'Google Drive'}`
+          : tr(this.settings.lang, 'gdriveNotConnected');
+        gdBadge.style.color = ok ? 'var(--phos)' : 'var(--mute)';
+      }
+      gdDis?.classList.toggle('hidden', !ok);
+    };
+    refreshGdBadge();
+    document.getElementById('btn-gdrive-connect')?.addEventListener('click', async () => {
+      const cid = (document.getElementById('s-gdrive-client-id') as HTMLInputElement | null)?.value.trim() || this.settings.gdriveClientId;
+      if (gdMsg) gdMsg.textContent = 'Opening Google OAuth 2.0 PKCE sign-in...';
+      const res = await gdriveCloudSaves.connectWithPkce(cid);
+      if (res.ok) {
+        this.settings.gdriveEnabled = true;
+        this.settings.gdriveEmail = res.email || '';
+        saveSettings(this.settings);
+        if (gdMsg) gdMsg.textContent = `Connected to My Drive/mrtcade Saves/ (${res.email || 'ready'}).`;
+      } else if (gdMsg) {
+        gdMsg.textContent = res.error || 'Could not connect Google Drive.';
+      }
+      refreshGdBadge();
+    });
+    document.getElementById('btn-gdrive-disconnect')?.addEventListener('click', () => {
+      gdriveCloudSaves.disconnect();
+      this.settings.gdriveEnabled = false;
+      this.settings.gdriveEmail = '';
+      saveSettings(this.settings);
+      if (gdMsg) gdMsg.textContent = 'Disconnected from Google Drive.';
+      refreshGdBadge();
+    });
+    document.getElementById('btn-gdrive-sync')?.addEventListener('click', async () => {
+      if (!gdriveCloudSaves.isConnected()) {
+        if (gdMsg) gdMsg.textContent = 'Connect your Google Drive account first.';
+        return;
+      }
+      if (gdMsg) gdMsg.textContent = 'Syncing My Drive/mrtcade Saves/...';
+      try {
+        const manifest = await gdriveCloudSaves.readManifest();
+        await gdriveCloudSaves.writeManifest(manifest);
+        if (gdMsg) gdMsg.textContent = `Synced manifest (${Object.keys(manifest.entries || {}).length} cloud save entry/entries).`;
+      } catch (e: any) {
+        if (gdMsg) gdMsg.textContent = `Sync failed: ${e?.message || e}`;
+      }
+    });
 
     this.dialog.addEventListener('click', (e) => {
       if (e.target === this.dialog) this.dialog.close();
@@ -4182,6 +4381,62 @@ class Mrtcade {
     });
 
     $('btn-audio-test').addEventListener('click', () => this.playTestTone());
+    document.getElementById('btn-preview-click-sfx')?.addEventListener('click', () => {
+      const pack = this.settings.uiSfxPack || 'console-glass';
+      const seq: Array<'move' | 'select' | 'tab' | 'back'> = ['move', 'select', 'tab', 'back'];
+      seq.forEach((k, i) => {
+        window.setTimeout(() => {
+          playGlobalUiSfx(k, this.settings.volume, this.settings.muted, true, pack);
+        }, i * 115);
+      });
+    });
+    document.addEventListener(
+      'click',
+      (e) => {
+        if (this.bigPicture?.isActive()) return;
+        const t = e.target as HTMLElement | null;
+        if (!t || t.closest('#touch-gamepad, canvas, #btn-preview-click-sfx')) return;
+        const hit = t.closest<HTMLElement>('.nm-nav-item, .ps-rail [data-tab], .btn, .ws-device-pill, .bp-filter-pill');
+        if (!hit) return;
+        const isTab = Boolean(hit.matches('.nm-nav-item, .ps-rail [data-tab], .ws-device-pill, .bp-filter-pill'));
+        playGlobalUiSfx(
+          isTab ? 'tab' : 'select',
+          this.settings.volume,
+          this.settings.muted,
+          this.settings.bpUiSfx,
+          this.settings.uiSfxPack || 'console-glass'
+        );
+      },
+      { passive: true }
+    );
+    document.getElementById('btn-preview-click-sfx')?.addEventListener('click', () => {
+      const pack = this.settings.uiSfxPack || 'console-glass';
+      const seq: Array<'move' | 'select' | 'tab' | 'back'> = ['move', 'select', 'tab', 'back'];
+      seq.forEach((k, i) => {
+        window.setTimeout(() => {
+          playGlobalUiSfx(k, this.settings.volume, this.settings.muted, true, pack);
+        }, i * 115);
+      });
+    });
+    document.addEventListener(
+      'click',
+      (e) => {
+        if (this.bigPicture?.isActive()) return;
+        const t = e.target as HTMLElement | null;
+        if (!t || t.closest('#touch-gamepad, canvas, #btn-preview-click-sfx')) return;
+        const hit = t.closest<HTMLElement>('.nm-rail-btn, .nm-nav-item, .ps-rail [data-tab], .btn, .ws-device-pill, .bp-filter-pill');
+        if (!hit) return;
+        const isTab = Boolean(hit.matches('.nm-rail-btn, .nm-nav-item, .ps-rail [data-tab], .ws-device-pill, .bp-filter-pill'));
+        playGlobalUiSfx(
+          isTab ? 'tab' : 'select',
+          this.settings.volume,
+          this.settings.muted,
+          this.settings.bpUiSfx,
+          this.settings.uiSfxPack || 'console-glass'
+        );
+      },
+      { passive: true }
+    );
     $('btn-resync').addEventListener('click', () => void this.resync());
     $('btn-reset-keys').addEventListener('click', () => {
       this.input.resetKeys();
@@ -4860,24 +5115,26 @@ class Mrtcade {
       else if (value !== undefined) el.value = String(value);
     });
     if (this.consoleType !== 'nes') $<HTMLSelectElement>('s-netcode').value = 'lockstep';
+    document.getElementById('exp-cores-drawer')?.classList.toggle('hidden', !this.settings.experimentalCoresEnabled);
     this.refreshOutputs();
   }
 
   private refreshOutputs(): void {
     const s = this.settings;
-    const isEn = s.lang === 'en';
+    const isTr = s.lang === 'tr';
+    const pct = (v: number) => (isTr ? `%${v}` : `${v}%`);
     const text: Record<string, string> = {
-      volume: s.muted ? (isEn ? 'muted' : 'kapalı') : `${isEn ? '' : '%'}${s.volume}${isEn ? '%' : ''}`,
-      scanlineStrength: `${isEn ? '' : '%'}${s.scanlineStrength}${isEn ? '%' : ''}`,
-      brightness: `${s.brightness ?? 100}%`,
-      contrast: `${s.contrast ?? 100}%`,
-      saturation: `${s.saturation ?? 100}%`,
-      bpOverscan: `%${s.bpOverscan ?? 0}`,
-      bpBgVideoVolume: `%${s.bpBgVideoVolume ?? 30}`,
+      volume: s.muted ? tr(s.lang, 'outMuted') : pct(s.volume),
+      scanlineStrength: pct(s.scanlineStrength),
+      brightness: pct(s.brightness ?? 100),
+      contrast: pct(s.contrast ?? 100),
+      saturation: pct(s.saturation ?? 100),
+      bpOverscan: pct(s.bpOverscan ?? 0),
+      bpBgVideoVolume: pct(s.bpBgVideoVolume ?? 30),
       bpBgVideoBlur: `${s.bpBgVideoBlur ?? 8}px`,
-      touchOpacity: `%${s.touchOpacity ?? 72}`,
-      deadzone: `${isEn ? '' : '%'}${s.deadzone}${isEn ? '%' : ''}`,
-      frameDelay: `${s.frameDelay} ${isEn ? 'f' : 'kare'} · ${Math.round(s.frameDelay * 16.67)} ms`,
+      touchOpacity: pct(s.touchOpacity ?? 72),
+      deadzone: pct(s.deadzone),
+      frameDelay: `${s.frameDelay} ${tr(s.lang, 'outFrameShort')} · ${Math.round(s.frameDelay * 16.67)} ms`,
     };
     document.querySelectorAll<HTMLElement>('[data-out]').forEach((el) => {
       el.textContent = text[el.dataset.out!] ?? '';
@@ -4889,6 +5146,13 @@ class Mrtcade {
     switch (key) {
       case 'lang':
         this.applyLanguage();
+        break;
+      case 'experimentalCoresEnabled':
+        document.getElementById('exp-cores-drawer')?.classList.toggle('hidden', !s.experimentalCoresEnabled);
+        break;
+      case 'webglShader':
+        if (!this.webglShader) this.webglShader = new WebGlRetroShader(this.canvas);
+        this.webglShader.setPreset(s.webglShader || 'none');
         break;
       case 'theme':
         applyTheme(s.theme);
@@ -4921,6 +5185,9 @@ class Mrtcade {
       case 'contrast':
       case 'saturation':
       case 'cinemaFocus':
+      case 'uiSfxPack':
+        playGlobalUiSfx('select', s.volume, s.muted, true, s.uiSfxPack || 'console-glass');
+        break;
       case 'bpUiSfx':
       case 'bpAutoGamepad':
       case 'bpOverscan':
@@ -5010,10 +5277,7 @@ class Mrtcade {
     $('btn-clear-cache').addEventListener('click', async () => {
       await romCache.clear();
       await this.renderRecentShelf();
-      this.setStatus(
-        this.settings.lang === 'en' ? 'Local ROM cache cleared.' : 'Yerel oyun önbelleği temizlendi.',
-        'ok'
-      );
+      this.setStatus(tr(this.settings.lang, 'romCacheCleared'), 'ok');
     });
   }
 
@@ -5101,9 +5365,7 @@ class Mrtcade {
     await romCache.saveStateSlot(this.currentRom.hash, slot, bytes, thumb, frame);
     if (this.settings.rumble) this.input.triggerRumble(60, 0.2, 0.3);
     this.setStatus(
-      this.settings.lang === 'en'
-        ? `Saved to Slot #${slot} (${(bytes.byteLength / 1024).toFixed(0)} KB).`
-        : `Slot #${slot} kaydedildi (${(bytes.byteLength / 1024).toFixed(0)} KB).`,
+      `${tr(this.settings.lang, 'slotSavedMsg').replace('{n}', String(slot))} (${(bytes.byteLength / 1024).toFixed(0)} KB)`,
       'ok'
     );
     if (this.saveSlotsDialog.open) void this.renderSaveSlots();
@@ -5113,10 +5375,7 @@ class Mrtcade {
     if (!this.currentRom || !this.core || !this.engine || this.input.webGameMode) return;
     const rec = await romCache.loadStateSlot(this.currentRom.hash, slot);
     if (!rec) {
-      this.setStatus(
-        this.settings.lang === 'en' ? `Slot #${slot} is empty.` : `Slot #${slot} boş.`,
-        'warn'
-      );
+      this.setStatus(tr(this.settings.lang, 'slotEmptyMsg').replace('{n}', String(slot)), 'warn');
       return;
     }
     if (this.connected && this.role === 'guest') {
@@ -5133,12 +5392,7 @@ class Mrtcade {
       await this.transport.sendSaveState(rec.frame, rec.bytes, false);
     }
     if (this.settings.rumble) this.input.triggerRumble(80, 0.3, 0.45);
-    this.setStatus(
-      this.settings.lang === 'en'
-        ? `Loaded Slot #${slot}${this.connected ? ' and synced with peer!' : '.'}`
-        : `Slot #${slot} yüklendi${this.connected ? ' ve karşıya eşitlendi!' : '.'}`,
-      'ok'
-    );
+    this.setStatus(tr(this.settings.lang, 'slotLoadedMsg').replace('{n}', String(slot)), 'ok');
     if (this.saveSlotsDialog.open) this.saveSlotsDialog.close();
   }
 
@@ -5161,7 +5415,7 @@ class Mrtcade {
     }
     const existing = await romCache.listStateSlots(this.currentRom.hash);
     const bySlot = new Map(existing.map((s) => [s.slot, s]));
-    const isEn = !isTr;
+    const lang = this.settings.lang;
 
     for (let slot = 1; slot <= 5; slot++) {
       const meta = bySlot.get(slot);
@@ -5181,13 +5435,11 @@ class Mrtcade {
       const info = document.createElement('div');
       info.className = 'save-slot-info';
       const title = document.createElement('strong');
-      title.textContent = `Slot #${slot}${slot === 1 ? (isEn ? ' (Quick)' : ' (Hızlı)') : ''}`;
+      title.textContent = `Slot #${slot}${slot === 1 ? tr(lang, 'slotQuickTag') : ''}`;
       const sub = document.createElement('small');
       sub.textContent = meta
         ? `${new Date(meta.savedAt).toLocaleTimeString()} · ${(meta.size / 1024).toFixed(0)} KB`
-        : isEn
-          ? 'Empty'
-          : 'Boş';
+        : tr(lang, 'slotSaveEmpty');
       info.append(title, sub);
 
       const btns = document.createElement('div');
@@ -5195,7 +5447,7 @@ class Mrtcade {
       const saveBtn = document.createElement('button');
       saveBtn.type = 'button';
       saveBtn.className = 'btn btn-sm btn-accent';
-      saveBtn.textContent = isEn ? 'Save' : 'Kaydet';
+      saveBtn.textContent = tr(lang, 'btnSave');
       saveBtn.addEventListener('click', () => void this.saveToSlot(slot));
       btns.appendChild(saveBtn);
 
@@ -5203,7 +5455,7 @@ class Mrtcade {
         const loadBtn = document.createElement('button');
         loadBtn.type = 'button';
         loadBtn.className = 'btn btn-sm';
-        loadBtn.textContent = isEn ? 'Load' : 'Yükle';
+        loadBtn.textContent = tr(lang, 'btnLoad');
         loadBtn.addEventListener('click', () => void this.loadFromSlot(slot));
         const delBtn = document.createElement('button');
         delBtn.type = 'button';
@@ -5249,10 +5501,7 @@ class Mrtcade {
         a.download = `${base}-${Date.now()}.png`;
         a.click();
         setTimeout(() => URL.revokeObjectURL(url), 1500);
-        this.setStatus(
-          this.settings.lang === 'en' ? 'Screenshot saved (PNG)!' : 'Ekran görüntüsü kaydedildi (PNG)!',
-          'ok'
-        );
+        this.setStatus(tr(this.settings.lang, 'toastScreenshotSaved'), 'ok');
       }, 'image/png');
     } catch {
       this.setStatus('Ekran görüntüsü alınamadı.', 'warn');
@@ -5299,18 +5548,12 @@ class Mrtcade {
         a.download = `mrtcade-clip-${Date.now()}.webm`;
         a.click();
         setTimeout(() => URL.revokeObjectURL(url), 2000);
-        this.setStatus(
-          this.settings.lang === 'en' ? 'Video clip saved (.webm)!' : 'Video klibi indirildi (.webm)!',
-          'ok'
-        );
+        this.setStatus(tr(this.settings.lang, 'toastClipSaved'), 'ok');
       };
       rec.start(250);
       this.mediaRecorder = rec;
       btn.classList.add('recording');
-      this.setStatus(
-        this.settings.lang === 'en' ? 'Recording clip… Click ● again to stop.' : 'Klip kaydı başladı… Durdurmak için tekrar ● tıkla.',
-        'ok'
-      );
+      this.setStatus(tr(this.settings.lang, 'toastClipRecording'), 'ok');
     } catch {
       this.setStatus('Video kaydı başlatılamadı.', 'warn');
     }
@@ -5728,7 +5971,7 @@ class Mrtcade {
     this.canvas.classList.add('hidden');
     const ssoTitle = document.getElementById('sso-title');
     if (ssoTitle) {
-      ssoTitle.textContent = this.settings.lang === 'en' ? 'Syncing live game state…' : 'Canlı oyun durumu senkronize ediliyor…';
+      ssoTitle.textContent = tr(this.settings.lang, 'syncLiveGameState');
     }
     this.updateStageStatusOverlay(true);
 
@@ -5771,10 +6014,7 @@ class Mrtcade {
         };
         pc.oniceconnectionstatechange = () => {
           if (pc.iceConnectionState === 'failed' || pc.iceConnectionState === 'closed') {
-            this.setStatus(
-              this.settings.lang === 'en' ? 'Live stream disconnected.' : 'Canlı yayın bağlantısı kesildi.',
-              'warn'
-            );
+            this.setStatus(tr(this.settings.lang, 'liveStreamDisconnected'), 'warn');
             this.stopSpectating();
             this.setView('hub');
           }
@@ -5952,10 +6192,7 @@ class Mrtcade {
         try { await this.spectatingPc.addIceCandidate(candidate); } catch { }
       },
       () => {
-        this.setStatus(
-          this.settings.lang === 'en' ? 'Match ended — Host left the lobby.' : 'Maç sona erdi — oda sahibi ayrıldı.',
-          'warn'
-        );
+        this.setStatus(tr(this.settings.lang, 'matchEndedHostLeft'), 'warn');
         this.stopSpectating();
         this.setView('hub');
       }
@@ -6367,12 +6604,35 @@ class Mrtcade {
           ? `${this.customServerGames.length} · ${tr(lang, 'hubArchCustomSub')}`
           : tr(lang, 'hubArchCustomSub');
     }
+    const activePsTab = this.psDlg.querySelector<HTMLElement>('[data-tab].active');
+    const activeCatLbl = document.getElementById('ps-active-cat-label');
+    if (activePsTab && activeCatLbl) {
+      activeCatLbl.textContent = activePsTab.textContent?.trim() || activePsTab.dataset.tab || '';
+    }
+    const pubBtn = document.getElementById('btn-toggle-room-public');
+    if (pubBtn) {
+      pubBtn.textContent = tr(lang, this.settings.publicRoom ? 'btnPublicLobbyOn' : 'btnPublicLobbyOff');
+    }
+    const specBtn = document.getElementById('btn-toggle-room-spectate');
+    if (specBtn) {
+      const specOn = this.settings.allowSpectators !== false;
+      specBtn.textContent = tr(lang, specOn ? 'btnSpectatorsOn' : 'btnSpectatorsOff');
+    }
+    const gdBadge = document.getElementById('gdrive-status-badge');
+    if (gdBadge) {
+      const ok = gdriveCloudSaves.isConnected();
+      const email = gdriveCloudSaves.getAccountEmail() || this.settings.gdriveEmail || '';
+      gdBadge.textContent = ok
+        ? `${tr(lang, 'gdriveConnectedPrefix')} · ${email || 'Google Drive'}`
+        : tr(lang, 'gdriveNotConnected');
+    }
+    this.updateProfileBadge();
     if (this.dialog.open) this.populatePadSelect();
   }
 
   private updateProfileBadge(): void {
     const label = $('top-nick-label');
-    const nick = this.settings.nick.trim() || (this.settings.lang === 'en' ? 'Player' : 'Oyuncu');
+    const nick = this.settings.nick.trim() || tr(this.settings.lang, 'defaultPlayerName');
     label.textContent = nick;
     const av = AVATARS.find((a) => a.id === this.settings.avatarId) || AVATARS[0];
     const rawPp = this.accountUser?.avatarDataUrl || this.settings.profilePhoto || '';
@@ -6616,7 +6876,7 @@ class Mrtcade {
       delBtn.type = 'button';
       delBtn.className = 'remap-del';
       delBtn.textContent = '×';
-      delBtn.title = lang === 'en' ? 'Remove rule' : 'Kuralı sil';
+      delBtn.title = tr(lang, 'titleRemoveRule');
       delBtn.addEventListener('click', () => {
         this.settings.webKeyRemaps.splice(idx, 1);
         syncRemaps();
@@ -6674,7 +6934,7 @@ class Mrtcade {
         clr.type = 'button';
         clr.className = 'slot-clear';
         clr.textContent = '×';
-        clr.title = lang === 'en' ? 'Clear key' : 'Tuşu temizle';
+        clr.title = tr(lang, 'titleClearKey');
         clr.addEventListener('click', (e) => {
           e.stopPropagation();
           this.settings.hotkeys[def.key] = '';
@@ -6777,7 +7037,7 @@ class Mrtcade {
       clr.type = 'button';
       clr.className = 'slot-clear';
       clr.textContent = '×';
-      clr.title = lang === 'en' ? 'Clear key' : 'Tuşu temizle';
+      clr.title = tr(lang, 'titleClearKey');
       clr.addEventListener('click', (e) => {
         e.stopPropagation();
         this.input.unbindKey(code);
@@ -6817,7 +7077,6 @@ class Mrtcade {
 
   private renderKeyLegend(): void {
     const lang = this.settings.lang;
-    const isEn = lang === 'en';
     const kbd = (labels: string[]) => labels.map((l) => `<kbd>${l}</kbd>`).join('');
     if (this.consoleType === 'web' || this.consoleType === 'flash') {
       if (this.settings.webKeyLayout === 'full-passthrough') {
@@ -6827,24 +7086,24 @@ class Mrtcade {
             ? activeRemaps
               .slice(0, 3)
               .map((r) => `${formatCodeLabel(r.from, lang)}→${formatCodeLabel(r.to, lang)}`)
-            : [isEn ? '1:1 All Keys' : '1:1 Tüm Tuşlar'];
+            : [tr(lang, 'legendAllKeys')];
         const rows: [string, string[]][] = [
-          [isEn ? 'Keyboard' : 'Klavye', [isEn ? 'Full 100+ Keys' : 'Tam Klavye (100+ Tuş)']],
-          [isEn ? 'Custom Remaps' : 'Özel Eşleme', remapSummary],
-          [isEn ? 'Mouse & UI' : 'Fare & Arayüz', [isEn ? 'Single Authority (Host Toggle)' : 'Tek Yetkili (Host Devreder)']],
+          [tr(lang, 'legendKeyboard'), [tr(lang, 'legendFullKeys')]],
+          [tr(lang, 'legendCustomRemaps'), remapSummary],
+          [tr(lang, 'legendMouseUi'), [tr(lang, 'legendSingleAuthority')]],
         ];
         $('key-legend').innerHTML = rows.map(([k, v]) => `<dt>${k}</dt><dd>${kbd(v)}</dd>`).join('');
         return;
       }
 
       const p1First = this.settings.webKeyLayout !== 'auto-p1-arrows';
-      const spaceLbl = isEn ? 'Space' : 'Boşluk';
+      const spaceLbl = tr(lang, 'keySpace');
       const rows: [string, string[]][] = [
-        [isEn ? 'P1 (Move)' : '1. Oyuncu (Yön)', p1First ? ['W', 'A', 'S', 'D'] : ['↑', '←', '↓', '→']],
-        [isEn ? 'P1 (Action)' : '1. Oyuncu (Eylem)', p1First ? [spaceLbl, 'F', 'G'] : ['Enter', 'K', 'L']],
-        [isEn ? 'P2 (Move)' : '2. Oyuncu (Yön)', p1First ? ['↑', '←', '↓', '→'] : ['W', 'A', 'S', 'D']],
-        [isEn ? 'P2 (Action)' : '2. Oyuncu (Eylem)', p1First ? ['Enter', 'K', 'L'] : [spaceLbl, 'F', 'G']],
-        [isEn ? 'Mouse & UI' : 'Fare & Arayüz', [isEn ? 'Single Authority (Host Toggle)' : 'Tek Yetkili (Host Devreder)']],
+        [tr(lang, 'legendP1Move'), p1First ? ['W', 'A', 'S', 'D'] : ['↑', '←', '↓', '→']],
+        [tr(lang, 'legendP1Action'), p1First ? [spaceLbl, 'F', 'G'] : ['Enter', 'K', 'L']],
+        [tr(lang, 'legendP2Move'), p1First ? ['↑', '←', '↓', '→'] : ['W', 'A', 'S', 'D']],
+        [tr(lang, 'legendP2Action'), p1First ? ['Enter', 'K', 'L'] : [spaceLbl, 'F', 'G']],
+        [tr(lang, 'legendMouseUi'), [tr(lang, 'legendSingleAuthority')]],
       ];
       $('key-legend').innerHTML = rows.map(([k, v]) => `<dt>${k}</dt><dd>${kbd(v)}</dd>`).join('');
       return;
@@ -6855,12 +7114,12 @@ class Mrtcade {
       return codes[0] ? formatCodeLabel(codes[0], lang) : '—';
     };
     const rows: [string, string[]][] = [
-      [isEn ? 'D-Pad' : 'Yön', [first(RETRO_BUTTON.UP), first(RETRO_BUTTON.LEFT), first(RETRO_BUTTON.DOWN), first(RETRO_BUTTON.RIGHT)]],
+      [tr(lang, 'legendDpad'), [first(RETRO_BUTTON.UP), first(RETRO_BUTTON.LEFT), first(RETRO_BUTTON.DOWN), first(RETRO_BUTTON.RIGHT)]],
       ['A / B', [first(RETRO_BUTTON.A), first(RETRO_BUTTON.B)]],
       ['X / Y', [first(RETRO_BUTTON.X), first(RETRO_BUTTON.Y)]],
       ['L1 / R1', [first(RETRO_BUTTON.L1), first(RETRO_BUTTON.R1)]],
       ['Start / Select', [first(RETRO_BUTTON.START), first(RETRO_BUTTON.SELECT)]],
-      [isEn ? 'Mouse' : 'Fare', [formatCodeLabel('Mouse0', lang), formatCodeLabel('Mouse2', lang)]],
+      [tr(lang, 'legendMouse'), [formatCodeLabel('Mouse0', lang), formatCodeLabel('Mouse2', lang)]],
     ];
     $('key-legend').innerHTML = rows.map(([k, v]) => `<dt>${k}</dt><dd>${kbd(v)}</dd>`).join('');
   }
@@ -6868,14 +7127,14 @@ class Mrtcade {
   private populatePadSelect(): void {
     const sel = $<HTMLSelectElement>('s-padindex');
     const pads = this.input.getConnectedPads();
-    const isEn = this.settings.lang === 'en';
+    const lang = this.settings.lang;
     sel.innerHTML = '';
-    sel.add(new Option(isEn ? 'All connected gamepads' : 'Bağlı olan tüm kollar', '-1'));
+    sel.add(new Option(tr(lang, 'padAllConnected'), '-1'));
     for (const p of pads) {
       sel.add(new Option(`${p.index + 1}. ${p.id.split('(')[0].trim()}`, String(p.index)));
     }
     if (this.settings.padIndex >= 0 && !pads.some((p) => p.index === this.settings.padIndex)) {
-      sel.add(new Option(isEn ? `Gamepad ${this.settings.padIndex + 1} (disconnected)` : `${this.settings.padIndex + 1}. kol (bağlı değil)`, String(this.settings.padIndex)));
+      sel.add(new Option(tr(lang, 'padDisconnectedFmt').replace('{n}', String(this.settings.padIndex + 1)), String(this.settings.padIndex)));
     }
     sel.value = String(this.settings.padIndex);
   }
@@ -6936,7 +7195,30 @@ class Mrtcade {
         const needPad = this.activeView === 'play' && this.consoleType === 'ps2' && pads.length === 0;
         ps2Banner.classList.toggle('hidden', !needPad);
       }
-      if (this.dialog.open) this.populatePadSelect();
+      const activePsTab = this.psDlg.querySelector<HTMLElement>('[data-tab].active');
+    const activeCatLbl = document.getElementById('ps-active-cat-label');
+    if (activePsTab && activeCatLbl) {
+      activeCatLbl.textContent = activePsTab.textContent?.trim() || activePsTab.dataset.tab || '';
+    }
+    const pubBtn = document.getElementById('btn-toggle-room-public');
+    if (pubBtn) {
+      pubBtn.textContent = tr(lang, this.settings.publicRoom ? 'btnPublicLobbyOn' : 'btnPublicLobbyOff');
+    }
+    const specBtn = document.getElementById('btn-toggle-room-spectate');
+    if (specBtn) {
+      const specOn = this.settings.allowSpectators !== false;
+      specBtn.textContent = tr(lang, specOn ? 'btnSpectatorsOn' : 'btnSpectatorsOff');
+    }
+    const gdBadge = document.getElementById('gdrive-status-badge');
+    if (gdBadge) {
+      const ok = gdriveCloudSaves.isConnected();
+      const email = gdriveCloudSaves.getAccountEmail() || this.settings.gdriveEmail || '';
+      gdBadge.textContent = ok
+        ? `${tr(lang, 'gdriveConnectedPrefix')} · ${email || 'Google Drive'}`
+        : tr(lang, 'gdriveNotConnected');
+    }
+    this.updateProfileBadge();
+    if (this.dialog.open) this.populatePadSelect();
     };
     window.addEventListener('gamepadconnected', update);
     window.addEventListener('gamepaddisconnected', update);
@@ -6996,14 +7278,10 @@ class Mrtcade {
     const ssoText = document.getElementById('sso-text');
     const ssoTitle = document.getElementById('sso-title');
     if (ssoText) ssoText.textContent = text;
-    if (ssoTitle && tone === 'err') ssoTitle.textContent = 'Bağlantı Hatası';
-    else if (ssoTitle && tone === 'ok') ssoTitle.textContent = 'Eşitleniyor…';
-    else if (ssoTitle && !this.currentRom && this.remotePlayMode === 'none') ssoTitle.textContent = 'Odaya Bağlanılıyor…';
-    const isTr = this.settings.lang === 'tr';
-    if (ssoTitle && tone === 'err') ssoTitle.textContent = isTr ? 'Bağlantı Hatası' : 'Connection Error';
-    else if (ssoTitle && tone === 'ok') ssoTitle.textContent = isTr ? 'Eşitleniyor…' : 'Syncing…';
+    if (ssoTitle && tone === 'err') ssoTitle.textContent = tr(this.settings.lang, 'ssoConnError');
+    else if (ssoTitle && tone === 'ok') ssoTitle.textContent = tr(this.settings.lang, 'ssoSyncing');
     else if (ssoTitle && !this.currentRom && this.remotePlayMode === 'none') {
-      ssoTitle.textContent = isTr ? 'Odaya Bağlanılıyor…' : 'Connecting to Room…';
+      ssoTitle.textContent = tr(this.settings.lang, 'ssoConnecting');
     }
     this.updateStageStatusOverlay();
   }
@@ -7257,8 +7535,22 @@ class Mrtcade {
     document.getElementById('nm-nav-tournaments')?.classList.toggle('active', view === 'tournaments');
     document.getElementById('nm-nav-remote')?.classList.toggle('active', view === 'remote');
     document.getElementById('nm-nav-downloads')?.classList.toggle('active', view === 'downloads');
+    if (view !== 'hub') {
+      document.body.classList.remove('mob-tab-lobby');
+      document.getElementById('mb-tab-lobby')?.classList.remove('active');
+    }
     document.getElementById('mb-tab-hub')?.classList.toggle('active', view === 'hub' && !document.body.classList.contains('mob-tab-lobby'));
+    document.getElementById('mb-tab-archives')?.classList.toggle('active', view === 'archives');
     document.getElementById('mb-tab-play')?.classList.toggle('active', view === 'play');
+    if (isAndroidApk()) {
+      void setAndroidAudioFocus(view === 'play');
+      void applyAndroidScreenPrefsV33({
+        orientationMode: view === 'play' ? this.settings.androidOrientation : 'sensor',
+        keepScreenOn: this.settings.androidKeepAwake,
+        immersiveBars: view === 'play' ? this.settings.androidImmersive : false,
+      });
+      if (view === 'play') void requestAndroidWebViewFocus();
+    }
     if (view === 'play' && document.body.classList.contains('is-mobile')) {
       this.settings.cinemaFocus = true;
       this.applyDisplay();
@@ -8768,11 +9060,10 @@ class Mrtcade {
                 bar.id = 'sw-update-toast';
                 bar.className = 'sw-update-toast';
                 const txt = document.createElement('span');
-                txt.textContent =
-                  this.settings.lang === 'tr' ? 'Yeni web sürümü hazır' : 'New web version ready';
+                txt.textContent = tr(this.settings.lang, 'newWebVerReady');
                 const btn = document.createElement('button');
                 btn.type = 'button';
-                btn.textContent = this.settings.lang === 'tr' ? 'Yenile' : 'Reload';
+                btn.textContent = tr(this.settings.lang, 'btnReload');
                 btn.addEventListener('click', () => {
                   next.postMessage({ type: 'SKIP_WAITING' });
                   window.location.reload();
@@ -9228,7 +9519,7 @@ class Mrtcade {
           }
         }
         if (histDirty) {
-          try { localStorage.setItem(histKey, JSON.stringify(hist.slice(0, 50))); } catch {}
+          try { localStorage.setItem(histKey, JSON.stringify(hist.slice(0, 50))); } catch { }
         }
         const histEl = document.getElementById('tourn-history-list');
         if (histEl) {
@@ -9782,13 +10073,14 @@ class Mrtcade {
       if (Date.now() - this.liveScoreBootAt < 2500) return;
       polling = true;
       try {
-        // Skip periodic save-state snapshots once heap-pointer calibration has live RAM!
-        if (!this.connected && this.core instanceof LibretroWasmCore && !this.core.hasLiveRam()) {
-          const snapEveryMs = this.currentRom.consoleType === 'ps1' ? 8000 : 3000;
+        // Skip periodic snapshots once heap-pointer calibration has live RAM!
+        // Uses zero-hitch READ_CORE_MEMORY first (safe even online); savestate fallback only when solo.
+        if (this.core instanceof LibretroWasmCore && !this.core.hasLiveRam()) {
+          const snapEveryMs = this.currentRom.consoleType === 'ps1' ? 6000 : 2000;
           const nowMs = Date.now();
           if (this.lastRamSnapAt === 0 || nowMs - this.lastRamSnapAt >= snapEveryMs) {
             this.lastRamSnapAt = nowMs;
-            await this.core.refreshRamSnapshot();
+            await this.core.refreshRamSnapshot(!this.connected);
           }
         }
         const liveScore = readLiveGameScore(
@@ -10039,16 +10331,16 @@ class Mrtcade {
       },
       body: JSON.stringify({ highScores: rows }),
       signal: ctrl.signal,
-    }).then(() => {}).catch(() => {}).finally(() => clearTimeout(t));
+    }).then(() => { }).catch(() => { }).finally(() => clearTimeout(t));
   }
 
   private async captureAndFlushFinalScore(): Promise<void> {
     try {
       if (this.core && this.currentRom) {
-        if (!this.connected && this.core instanceof LibretroWasmCore) {
-          await this.core.refreshRamSnapshot();
+        if (this.core instanceof LibretroWasmCore && !this.core.hasLiveRam()) {
+          await this.core.refreshRamSnapshot(!this.connected);
         }
-        const s = readLiveGameScore(this.core, this.currentRom.name, this.currentRom.consoleType);
+        const s = readLiveGameScore(this.core, this.currentRom.name, this.currentRom.consoleType, this.currentRom.hash);
         if (s && s > 0) {
           this.recordLocalHighScore(this.currentRom.name.replace(/\.[^.]+$/, ''), this.currentRom.consoleType, s);
         }
@@ -10071,7 +10363,7 @@ class Mrtcade {
     const prev = w.onYouTubeIframeAPIReady;
     w.onYouTubeIframeAPIReady = () => {
       if (typeof prev === 'function') {
-        try { prev(); } catch {}
+        try { prev(); } catch { }
       }
       cb();
     };
@@ -10089,13 +10381,13 @@ class Mrtcade {
       this.hpdYtRevealTimer = null;
     }
     if (this.hpdYtPlayer) {
-      try { this.hpdYtPlayer.stopVideo?.(); } catch {}
-      try { this.hpdYtPlayer.destroy?.(); } catch {}
+      try { this.hpdYtPlayer.stopVideo?.(); } catch { }
+      try { this.hpdYtPlayer.destroy?.(); } catch { }
       this.hpdYtPlayer = null;
     }
     if (this.hpdOstPlayer) {
-      try { this.hpdOstPlayer.stopVideo?.(); } catch {}
-      try { this.hpdOstPlayer.destroy?.(); } catch {}
+      try { this.hpdOstPlayer.stopVideo?.(); } catch { }
+      try { this.hpdOstPlayer.destroy?.(); } catch { }
       this.hpdOstPlayer = null;
     }
     const ytMount = document.getElementById('hpd-yt-mount');
@@ -10132,7 +10424,7 @@ class Mrtcade {
         } else {
           this.hpdYtPlayer.mute?.();
         }
-      } catch {}
+      } catch { }
     }
     if (this.hpdOstPlayer) {
       try {
@@ -10142,10 +10434,10 @@ class Mrtcade {
         } else {
           this.hpdOstPlayer.mute?.();
         }
-      } catch {}
+      } catch { }
     }
     const b = document.getElementById('btn-hpd-mute');
-    if (b) b.textContent = wantSound ? 'Sound' : 'Muted';
+    if (b) b.textContent = tr(this.settings.lang, wantSound ? 'hpdSound' : 'hpdMuted');
   }
 
   private closeHubPreviewDrawer(): void {
@@ -10312,7 +10604,7 @@ class Mrtcade {
             events: {
               onReady: (ev: any) => {
                 if (seq !== this.previewDrawerSeq) {
-                  try { ev.target.destroy(); } catch {}
+                  try { ev.target.destroy(); } catch { }
                   return;
                 }
                 try {
@@ -10325,7 +10617,7 @@ class Mrtcade {
                     if (m) ev.target.mute?.(); else ev.target.unMute?.();
                   }
                   ev.target.playVideo?.();
-                } catch {}
+                } catch { }
               },
               onStateChange: (ev: any) => {
                 if (seq !== this.previewDrawerSeq) return;
@@ -10341,14 +10633,14 @@ class Mrtcade {
                   try {
                     ev.target.seekTo?.(Math.max(0, Math.round(startSec || 0)), true);
                     ev.target.playVideo?.();
-                  } catch {}
+                  } catch { }
                 }
               },
             },
           });
           if (isTrailer) this.hpdYtPlayer = p;
           else this.hpdOstPlayer = p;
-        } catch {}
+        } catch { }
       });
     };
 
@@ -10419,6 +10711,7 @@ class Mrtcade {
     document.getElementById('nm-nav-hub')?.addEventListener('click', () => this.setView('hub'));
     document.getElementById('nm-nav-play')?.addEventListener('click', () => this.setView('play'));
     document.getElementById('nm-nav-devices')?.addEventListener('click', () => this.setView('devices'));
+    document.getElementById('btn-devices-top')?.addEventListener('click', () => this.setView('devices'));
     document.getElementById('btn-hub-devices')?.addEventListener('click', () => this.setView('devices'));
     document.getElementById('nm-nav-tournaments')?.addEventListener('click', () => this.openTournamentsPageFn?.());
     document.getElementById('nm-nav-archives')?.addEventListener('click', () => this.openArchiveLibrary(this.flibMode || 'custom'));
@@ -10535,36 +10828,55 @@ class Mrtcade {
   }
 
   private bindAndroidErgonomics(): void {
-    // Track playtime when returning from an external Android emulator
-    onAndroidStationReturn(({ gameId, elapsedSec }) => {
-      if (gameId && elapsedSec > 0) {
-        this.station.recordExternalPlaytime(gameId, elapsedSec);
+    // Track playtime when returning from an external Android emulator (including after process kill!)
+    const applyAndroidReturn = (ev: { gameId: string; elapsedSec: number } | null) => {
+      if (ev && ev.gameId && ev.elapsedSec > 0) {
+        this.station.recordExternalPlaytime(ev.gameId, ev.elapsedSec);
         this.renderHubGrid();
+      }
+    };
+    onAndroidStationReturn(applyAndroidReturn);
+    onAndroidStationReturnV33(applyAndroidReturn);
+    void consumePendingAndroidStationReturn().then(applyAndroidReturn);
+
+    // Handle v3.3.0 Android deep links (mrtcade://join, device-sync, remote-play, tournaments, https://mrtcade.online/play)
+    onAndroidDeepLink((link) => {
+      if (link.joinCode) {
+        this.setView('play');
+        const guestInput = document.getElementById('guest-code') as HTMLInputElement | null;
+        if (guestInput) guestInput.value = link.joinCode;
+        void this.joinWithCode();
+      } else if (link.view === 'devices') {
+        this.setView('devices');
+      } else if (link.view === 'remote') {
+        this.openRemotePlayPageFn?.();
+      } else if (link.view === 'tournaments') {
+        this.openTournamentsPageFn?.();
       }
     });
 
-    // Android Back gesture / button routing
+    // Exhaustive v3.3.0 Android hardware/gesture Back routing across modals, overlays, Big Picture & all workspace views
     window.addEventListener('mrtcade-android-back', () => {
-      const sheet = document.getElementById('mobile-game-sheet');
-      if (sheet && !sheet.classList.contains('hidden')) {
-        sheet.classList.add('hidden');
-        return;
-      }
-      if (this.dialog.open) {
-        this.dialog.close();
-        return;
-      }
-      if (this.activeView === 'play' && this.settings.androidBackOpensQuickMenu) {
-        this.bigPicture?.toggleInGameOverlayFromExternal();
-        return;
-      }
-      if (this.bigPicture?.isActive()) {
-        this.bigPicture.exit();
-        return;
-      }
-      if (this.activeView === 'play') {
-        this.setView('hub');
-      }
+      handleAndroidHardwareBack({
+        activeView: this.activeView,
+        setView: (v) => this.setView(v),
+        isBigPictureActive: () => Boolean(this.bigPicture?.isActive()),
+        exitBigPicture: () => this.bigPicture?.exit(),
+        toggleQuickMenu: () => this.bigPicture?.toggleInGameOverlayFromExternal(),
+        androidBackOpensQuickMenu: Boolean(this.settings.androidBackOpensQuickMenu),
+        isPlayDrawerOpen: () => document.body.classList.contains('mob-drawer-open'),
+        closePlayDrawer: () => document.body.classList.remove('mob-drawer-open'),
+        closeRemotePlayViewer: () => {
+          const viewer = document.getElementById('rp-viewer');
+          if (viewer && !viewer.classList.contains('hidden')) {
+            document.getElementById('btn-rp-disconnect')?.click();
+            return true;
+          }
+          return false;
+        },
+        settingsDialog: this.dialog,
+        onShowExitToast: (msg) => this.setStatus(msg, 'info'),
+      });
     });
 
     // Top-center downward swipe in-game opens the Quick Menu (Android Shift+Tab alternative)
@@ -11177,7 +11489,10 @@ class Mrtcade {
     this.p2pChat.sendInstantRoomInvite(friend.id, code, game, con);
     void this.p2pChat.sendRoomInvite(friend.id, friend.username, friend.avatarDataUrl || '', code, game);
     this.setStatus(
-      isTr ? `${friend.username} oyuna davet edildi (${game} · ${code})!` : `Invited ${friend.username} to ${game} (${code})!`,
+      tr(this.settings.lang, 'invitedFriendFmt')
+        .replace('{user}', friend.username)
+        .replace('{game}', game)
+        .replace('{code}', code),
       'ok'
     );
   }
@@ -11190,7 +11505,7 @@ class Mrtcade {
     game: string;
     consoleType: string;
   }): void {
-    const isTr = this.settings.lang === 'tr';
+    const lang = this.settings.lang;
     document.getElementById('mrt-friend-invite-toast')?.remove();
     const toast = document.createElement('div');
     toast.id = 'mrt-friend-invite-toast';
@@ -11203,7 +11518,7 @@ class Mrtcade {
     const body = document.createElement('div');
     body.className = 'mrt-invite-toast-body';
     const title = document.createElement('strong');
-    title.textContent = isTr ? `${inv.fromUsername} seni oyuna davet etti` : `${inv.fromUsername} invited you to play`;
+    title.textContent = tr(lang, 'friendInvitedYouFmt').replace('{user}', inv.fromUsername);
     const sub = document.createElement('small');
     sub.textContent = `${inv.game} · ${(inv.consoleType || 'NES').toUpperCase()} · ${inv.roomCode}`;
     body.append(title, sub);
@@ -11213,7 +11528,7 @@ class Mrtcade {
     const joinBtn = document.createElement('button');
     joinBtn.type = 'button';
     joinBtn.className = 'btn btn-sm btn-accent';
-    joinBtn.textContent = isTr ? 'Katıl' : 'Join';
+    joinBtn.textContent = tr(lang, 'btnJoin');
     joinBtn.addEventListener('click', () => {
       toast.remove();
       document.getElementById('friends-drawer-wrap')?.classList.add('hidden');
@@ -11226,7 +11541,7 @@ class Mrtcade {
     const dismissBtn = document.createElement('button');
     dismissBtn.type = 'button';
     dismissBtn.className = 'btn btn-sm';
-    dismissBtn.textContent = isTr ? 'Reddet' : 'Decline';
+    dismissBtn.textContent = tr(lang, 'btnDecline');
     dismissBtn.addEventListener('click', () => toast.remove());
     acts.append(joinBtn, dismissBtn);
 
@@ -11724,7 +12039,7 @@ class Mrtcade {
             const invBtn = document.createElement('button');
             invBtn.type = 'button';
             invBtn.className = 'btn btn-sm btn-accent';
-            invBtn.textContent = lang === 'tr' ? 'Davet Et' : 'Invite';
+            invBtn.textContent = tr(lang, 'btnInvite');
             invBtn.addEventListener('click', () => {
               void this.inviteFriendToPlay(f);
             });
@@ -13158,6 +13473,102 @@ class Mrtcade {
     hookInstall('btn-pcc-xemu-install', 'xemu', 'Xemu (Xbox)');
     hookBios('btn-pcc-pcsx2-bios', 'pcsx2', 'PS2');
     hookBios('btn-pcc-xemu-bios', 'xemu', 'Xbox');
+
+    // Console Online DNS & Network Presets (PS2 DEV9 / Xbox Xemu / Self-Host Server Sync)
+    const dnsStatus = document.getElementById('pcc-dns-status');
+    const setDnsStatus = (txt: string, color = 'var(--mute)') => {
+      if (!dnsStatus) return;
+      dnsStatus.textContent = txt;
+      dnsStatus.style.color = color;
+    };
+    const presetDefaults: Record<string, { primary: string; secondary: string }> = {
+      off: { primary: '', secondary: '' },
+      'ps2-openspy': { primary: '45.7.228.197', secondary: '0.0.0.0' },
+      'ps2-psrewired': { primary: '67.222.156.250', secondary: '0.0.0.0' },
+      'xbox-insignia': { primary: '46.101.64.175', secondary: '1.1.1.1' },
+    };
+    const ps2PresetSel = document.getElementById('s-ps2-dns-preset') as HTMLSelectElement | null;
+    const ps2PriInp = document.getElementById('s-ps2-dns-primary') as HTMLInputElement | null;
+    const ps2SecInp = document.getElementById('s-ps2-dns-secondary') as HTMLInputElement | null;
+    const xboxPresetSel = document.getElementById('s-xbox-dns-preset') as HTMLSelectElement | null;
+    const xboxLanSel = document.getElementById('s-xbox-lan-mode') as HTMLSelectElement | null;
+    const xboxPriInp = document.getElementById('s-xbox-dns-primary') as HTMLInputElement | null;
+    const xboxSecInp = document.getElementById('s-xbox-dns-secondary') as HTMLInputElement | null;
+
+    ps2PresetSel?.addEventListener('change', () => {
+      const def = presetDefaults[ps2PresetSel.value];
+      if (def && ps2PriInp && ps2SecInp) {
+        ps2PriInp.value = def.primary;
+        ps2SecInp.value = def.secondary;
+        this.settings.ps2DnsPrimary = def.primary;
+        this.settings.ps2DnsSecondary = def.secondary;
+        saveSettings(this.settings);
+      }
+    });
+    xboxPresetSel?.addEventListener('change', () => {
+      const def = presetDefaults[xboxPresetSel.value];
+      if (def && xboxPriInp && xboxSecInp) {
+        xboxPriInp.value = def.primary;
+        xboxSecInp.value = def.secondary;
+        this.settings.xboxDnsPrimary = def.primary;
+        this.settings.xboxDnsSecondary = def.secondary;
+        saveSettings(this.settings);
+      }
+    });
+
+    document.getElementById('btn-ps2-dns-apply')?.addEventListener('click', async () => {
+      const res = await this.station.applyPcCoreNetworkConfig({
+        core: 'pcsx2',
+        dnsPreset: ps2PresetSel?.value || this.settings.ps2DnsPreset || 'off',
+        dnsPrimary: ps2PriInp?.value.trim() || '',
+        dnsSecondary: ps2SecInp?.value.trim() || '',
+      });
+      setDnsStatus(res.ok ? res.detail || 'PS2 network config applied.' : `PS2 network error: ${res.error || 'Failed'}`, res.ok ? 'var(--phos)' : 'var(--hot)');
+    });
+    document.getElementById('btn-xbox-dns-apply')?.addEventListener('click', async () => {
+      const lanMode = (xboxLanSel?.value === 'udp-vlan' ? 'udp-vlan' : 'nat') as 'nat' | 'udp-vlan';
+      const res = await this.station.applyPcCoreNetworkConfig({
+        core: 'xemu',
+        dnsPreset: xboxPresetSel?.value || this.settings.xboxDnsPreset || 'off',
+        dnsPrimary: xboxPriInp?.value.trim() || '',
+        dnsSecondary: xboxSecInp?.value.trim() || '',
+        lanMode,
+      });
+      setDnsStatus(res.ok ? res.detail || 'Xbox network config applied.' : `Xbox network error: ${res.error || 'Failed'}`, res.ok ? 'var(--phos)' : 'var(--hot)');
+    });
+    document.getElementById('btn-fetch-server-dns')?.addEventListener('click', async () => {
+      const rawBase = (this.settings.serverUrl || '').trim().replace(/\/+$/, '');
+      const origin = rawBase && /^https?:\/\//i.test(rawBase) ? rawBase : 'https://mrtcade.online';
+      setDnsStatus(`Fetching DNS presets from ${origin}...`, 'var(--signal)');
+      try {
+        const resp = await fetch(`${origin}/api/network-presets`, { cache: 'no-store' });
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const data = await resp.json();
+        const presets = Array.isArray(data?.presets) ? data.presets : [];
+        let added = 0;
+        for (const p of presets) {
+          const id = String(p?.id || '').trim();
+          const name = String(p?.name || id).trim();
+          const con = String(p?.consoleType || '').toLowerCase();
+          const pri = String(p?.primaryDns || '').trim();
+          const sec = String(p?.secondaryDns || '').trim();
+          if (!id || !pri) continue;
+          presetDefaults[id] = { primary: pri, secondary: sec };
+          const sel = con === 'xbox' ? xboxPresetSel : con === 'ps2' ? ps2PresetSel : null;
+          if (sel && !Array.from(sel.options).some((o) => o.value === id)) {
+            const opt = document.createElement('option');
+            opt.value = id;
+            opt.textContent = `${name} (${pri})`;
+            const customOpt = Array.from(sel.options).find((o) => o.value === 'custom');
+            sel.insertBefore(opt, customOpt || null);
+            added++;
+          }
+        }
+        setDnsStatus(`Synced ${presets.length} DNS preset(s) from ${data?.serverName || origin} (${added} new).`, 'var(--phos)');
+      } catch (e: any) {
+        setDnsStatus(`Could not sync DNS presets: ${e?.message || e}`, 'var(--hot)');
+      }
+    });
     void this.refreshPcCoreStatusUi();
   }
 
@@ -13182,7 +13593,7 @@ class Mrtcade {
     this.pcCoreEmbedDocked = true;
     const dockBtn = document.getElementById('btn-dock-pc-embed');
     if (dockBtn) {
-      dockBtn.textContent = 'Pop Out';
+      dockBtn.textContent = tr(this.settings.lang, 'btnPopOut');
       dockBtn.classList.remove('hidden');
     }
     document.getElementById('btn-stop-pc-embed')?.classList.remove('hidden');
@@ -13363,6 +13774,44 @@ class Mrtcade {
     this.setStatus(`${game.title} running on Play Stage! Click Share Screen to watch from Tablet.`, 'ok');
   }
 
+  private renderStagePortManager(table: Array<{ peerId: string; nick: string; port: 0 | 1 | 2 | 3 | 'spectator'; rttMs: number }>): void {
+    const listEl = document.getElementById('stage-port-list');
+    const cntEl = document.getElementById('stage-port-count');
+    if (!listEl) return;
+    const activePlayers = 1 + table.filter((t) => t.port !== 'spectator').length;
+    if (cntEl) cntEl.textContent = `${Math.min(4, activePlayers)}/4`;
+    listEl.innerHTML = '';
+    const hostRow = document.createElement('div');
+    hostRow.textContent = `${this.settings.nick || tr(this.settings.lang, 'defaultPlayerName')} · ${tr(this.settings.lang, 'portHostLabel')}`;
+    listEl.appendChild(hostRow);
+    for (const p of table) {
+      const row = document.createElement('div');
+      row.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:6px;';
+      const lbl = document.createElement('span');
+      lbl.textContent = `${p.nick}${p.rttMs ? ` (${p.rttMs}ms)` : ''}`;
+      const sel = document.createElement('select');
+      sel.style.cssText = 'font-size:11px;padding:2px 4px;';
+      for (const opt of [
+        { v: '1', t: tr(this.settings.lang, 'portLabel2') },
+        { v: '2', t: tr(this.settings.lang, 'portLabel3') },
+        { v: '3', t: tr(this.settings.lang, 'portLabel4') },
+        { v: 'spectator', t: tr(this.settings.lang, 'portSpectator') },
+      ]) {
+        const o = document.createElement('option');
+        o.value = opt.v;
+        o.textContent = opt.t;
+        if (String(p.port) === opt.v) o.selected = true;
+        sel.appendChild(o);
+      }
+      sel.onchange = () => {
+        const val = sel.value === 'spectator' ? 'spectator' : (Number(sel.value) as 1 | 2 | 3);
+        this.multiPeerRoom.assignPort(p.peerId, val);
+      };
+      row.append(lbl, sel);
+      listEl.appendChild(row);
+    }
+  }
+
   private async hostPcCoreNetplay(game: StationScannedGame): Promise<void> {
     const core: 'pcsx2' | 'xemu' = game.system === 'xbox' ? 'xemu' : 'pcsx2';
     const conType: ConsoleType = core === 'xemu' ? 'xbox' : 'ps2';
@@ -13381,15 +13830,67 @@ class Mrtcade {
       data: new Uint8Array(0),
     };
     $('rom-name-label').textContent = game.title;
-    $('console-plate').textContent = `${core.toUpperCase()} · P2P NETPLAY (EMBEDDED)`;
+    $('console-plate').textContent = `${core.toUpperCase()} · WAN HOST-STREAM (P1–P4)`;
 
     const preset = this.settings.roomConnChoice === 'relay' ? 'relay' : 'direct-p2p';
-    // Register the lobby FIRST & force Public so friends and Tablet always see it in Live Rooms!
+    // Register the lobby FIRST & force Public so friends and Android/Web guests always see it in Live Rooms!
     void this.createOffer(preset, { forcePublic: true });
     window.setTimeout(() => {
       void this.refreshHubLobby();
       void this.fetchInAppLobby();
     }, 1200);
+
+    // Prefer native in-process LRPS2 for PS2 on mrtcade-rust.exe (unless user opted into Virtual LAN or Experimental Lockstep Input-Sync!)
+    const pcMode = this.settings.pcCoreNetplayMode || 'host-stream';
+    const hasTauri = typeof (window as any).__TAURI_INTERNALS__?.invoke === 'function';
+    if (pcMode === 'virtual-lan') {
+      const vRes = await this.vlanBridge.start(0, core);
+      $('console-plate').textContent = `${core.toUpperCase()} · VIRTUAL LAN (${vRes.assignedIp || '10.64.0.10'})`;
+      this.setStatus(
+        vRes.ok
+          ? `Virtual L2 LAN active (${vRes.assignedIp} / ${vRes.assignedMac}). Launch game on both PCs with zero VPN!`
+          : `Virtual LAN error: ${vRes.error || 'Failed'}`,
+        vRes.ok ? 'ok' : 'err'
+      );
+    } else if (pcMode === 'experimental-input-sync') {
+      $('console-plate').textContent = `${core.toUpperCase()} · EXPERIMENTAL INPUT-SYNC`;
+    } else if (core === 'pcsx2' && hasTauri) {
+      const inst = await Lrps2NativeCore.ensureInstalled((msg) => this.setStatus(msg, 'ok'));
+      if (inst.ok) {
+        try {
+          if (this.engine) { this.engine.stop(); this.engine = null; }
+          if (this.core) { this.core.destroy(); this.core = null; }
+          this.resetStageCanvas();
+          this.canvas.classList.remove('hidden');
+          const lrCore = new Lrps2NativeCore();
+          lrCore.setRomPath(game.path);
+          lrCore.setVolume(this.effectiveVolume());
+          await lrCore.init(this.canvas);
+          await lrCore.loadRom(this.currentRom);
+          this.core = lrCore;
+          this.engine = new NetplayEngine({
+            core: lrCore,
+            transport: this.transport,
+            role: 'host',
+            mode: 'lockstep',
+            frameDelay: this.settings.frameDelay,
+            autoDelay: this.settings.autoDelay,
+            mouseAuthority: this.mouseAuthority,
+            sampleLocalInput: () => this.input.sampleLocalInput(),
+            onStatsUpdate: (stats) => this.renderStats(stats),
+          });
+          this.engine.start(false);
+          $('console-plate').textContent = 'PS2 · NATIVE LRPS2 · WAN HOST-STREAM';
+          $('btn-save-slots').classList.remove('hidden');
+          $<HTMLButtonElement>('btn-resync').disabled = false;
+          this.updateStageStatusOverlay(false);
+          this.setStatus(`${game.title} hosting live (WAN Host-Stream + Port 2/3/4 direct input)!`, 'ok');
+          return;
+        } catch (err: any) {
+          this.setStatus(`In-process LRPS2 unavailable (${err?.message || err}) — falling back to PCSX2…`, 'warn');
+        }
+      }
+    }
 
     await this.pushPcCoreEmbedBoundsNow();
     const res = await this.pcCoreNetplay?.start(core, game.path, 'host', true);
@@ -14100,19 +14601,7 @@ class Mrtcade {
       const poll = () => {
         if (viewer.classList.contains('hidden')) return;
         // Smart Android/Desktop gamepad picker: ignore virtual sensor/fingerprint devices!
-        const allPads = navigator.getGamepads
-          ? Array.from(navigator.getGamepads()).filter(
-            (g): g is Gamepad =>
-              Boolean(
-                g &&
-                g.connected &&
-                g.buttons.length >= 8 &&
-                g.axes.length >= 2 &&
-                !/fingerprint|sensor|gpio|touch|uinput|accel/i.test(g.id || '')
-              )
-          )
-          : [];
-        allPads.sort((a, b) => b.buttons.length - a.buttons.length);
+        const allPads = getPhysicalGamepads();
         const pad = allPads[0] || null;
         if (pad) {
           const b = (i: number) => Boolean(pad.buttons[i]?.pressed || (pad.buttons[i]?.value ?? 0) > 0.35);

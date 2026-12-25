@@ -1,5 +1,6 @@
 import type { EmulatorCore } from '../types';
 import { ScoreFinder, type ScoreFinderCandidate } from './score-finder';
+import { EXTENDED_SCORE_RULES } from './score-db-extended';
 
 export type ScoreEncoding =
   | 'bcd-le'
@@ -19,11 +20,12 @@ export interface ScoreAddressSpec {
   divisibleBy?: number;
   maxScore?: number;
   allowTopHexOverflow?: boolean;
+  guard?: (core: EmulatorCore) => boolean;
 }
 
 export interface ScoreGameRule {
   id: string;
-  consoleType: 'nes' | 'snes' | 'gba' | 'sega' | 'ps1' | 'ps2';
+  consoleType: 'nes' | 'snes' | 'gba' | 'sega' | 'ps1' | 'ps2' | 'n64';
   matches: string[];
   candidates: ScoreAddressSpec[];
   pick?: 'first' | 'max';
@@ -39,6 +41,7 @@ export const isBcdByte = (x: number, allowHighHex = false): boolean => {
 const bcdVal = (x: number): number => ((x >> 4) & 0x0f) * 10 + (x & 0x0f);
 
 export function evalSpec(core: EmulatorCore, spec: ScoreAddressSpec): number | null {
+  if (spec.guard && !spec.guard(core)) return null;
   const rb = core.readRamByte;
   if (typeof rb !== 'function') return null;
   const raw: number[] = [];
@@ -150,13 +153,23 @@ export const SCORE_RULES: ScoreGameRule[] = [
     consoleType: 'nes',
     matches: ['tetris'],
     pick: 'max',
-    guard: (c) => {
-      const mode = c.readRamByte?.(0x00c0);
-      return mode !== 5; // skip demo mode
-    },
     candidates: [
-      { addr: 0x0053, bytes: 3, encoding: 'bcd-le', allowTopHexOverflow: true, maxScore: 9_999_999 }, // Nintendo NES working score copy
-      { addr: 0x0073, bytes: 3, encoding: 'bcd-le', allowTopHexOverflow: true, maxScore: 9_999_999 }, // Nintendo NES P1 score copy
+      {
+        addr: 0x0053,
+        bytes: 3,
+        encoding: 'bcd-le',
+        allowTopHexOverflow: true,
+        maxScore: 9_999_999,
+        guard: (c) => c.readRamByte?.(0x00c0) !== 5,
+      }, // Nintendo NES working score copy
+      {
+        addr: 0x0073,
+        bytes: 3,
+        encoding: 'bcd-le',
+        allowTopHexOverflow: true,
+        maxScore: 9_999_999,
+        guard: (c) => c.readRamByte?.(0x00c0) !== 5,
+      }, // Nintendo NES P1 score copy
       { addr: 0x0600, bytes: 6, encoding: 'digits', maxScore: 999_999 }, // BPS Tetris
       { addr: 0x0070, bytes: 3, encoding: 'bcd-le', maxScore: 999_999 }, // Tengen fallback
     ],
@@ -498,14 +511,17 @@ export const SCORE_RULES: ScoreGameRule[] = [
     matches: ['aria of sorrow'],
     candidates: [{ addr: 0x0132e8, bytes: 4, encoding: 'u32-le', maxScore: 99_999_999 }],
   },
+  ...EXTENDED_SCORE_RULES,
 ];
 
 const sharedScoreFinder = new ScoreFinder();
 let lastFinderGameKey = '';
+const ps1DbTracker = new Map<string, { first: number; last: number; ups: number; dead: boolean }>();
 
 export function resetScoreFinder(romHash = ''): void {
   lastFinderGameKey = romHash;
   sharedScoreFinder.reset(romHash);
+  ps1DbTracker.clear();
 }
 
 function updateScoreDebugOverlay(debugObj: Record<string, any>): void {
@@ -550,6 +566,12 @@ export function readScoreFromDb(
   if (!core || typeof core.readRamByte !== 'function') return null;
   const low = String(romName || '').toLowerCase();
   const con = String(consoleType || '').toLowerCase();
+  const gameKey = romHash || `${con}:${low}`;
+  if (gameKey !== lastFinderGameKey) {
+    lastFinderGameKey = gameKey;
+    sharedScoreFinder.reset(gameKey);
+    ps1DbTracker.clear();
+  }
   const rule = SCORE_RULES.find(
     (r) => r.consoleType === con && r.matches.some((m) => low.includes(m))
   );
@@ -558,11 +580,55 @@ export function readScoreFromDb(
   let score: number | null = null;
   let activeAddress: number | null = null;
   let sampleBytes: string[] = [];
+  let ps1DbVerifiedRising = false;
 
   if (rule) {
     const guardedOk = rule.guard ? Boolean(rule.guard(core)) : true;
     if (guardedOk) {
-      if (rule.pick === 'max') {
+      if (con === 'ps1') {
+        // Validate PS1 DB candidates so wrong-region static garbage pointers never block ScoreFinder
+        for (const spec of rule.candidates) {
+          const trackKey = `${rule.id}:${spec.addr}`;
+          let trk = ps1DbTracker.get(trackKey);
+          const s = evalSpec(core, spec);
+          if (s === null) {
+            if (!trk) ps1DbTracker.set(trackKey, { first: 0, last: 0, ups: 0, dead: false });
+            else trk.last = 0;
+            continue;
+          }
+          if (!trk) {
+            // A brand-new boot reading > 500,000 before any gameplay is almost certainly a wrong-region pointer
+            const bogusBoot = s > 500_000;
+            trk = { first: s, last: s, ups: bogusBoot ? 0 : 0, dead: bogusBoot };
+            ps1DbTracker.set(trackKey, trk);
+          } else if (!trk.dead) {
+            if (s < trk.last) {
+              trk.dead = true; // non-zero decrease -> not score
+            } else if (s > trk.last) {
+              const delta = s - trk.last;
+              if (delta <= 250_000) {
+                trk.ups++;
+                trk.last = s;
+              } else {
+                trk.dead = true;
+              }
+            }
+          }
+          if (!trk.dead) {
+            // Prefer verified rising candidate immediately; allow clean low initial score if not dead
+            if (trk.ups >= 1) {
+              score = s;
+              activeAddress = spec.addr;
+              ps1DbVerifiedRising = true;
+              break;
+            }
+            if (score === null && s <= 500_000) {
+              score = s;
+              activeAddress = spec.addr;
+            }
+          }
+        }
+      } else if (rule.pick === 'max') {
         for (const spec of rule.candidates) {
           const s = evalSpec(core, spec);
           if (s !== null && (score === null || s > score)) {
@@ -591,14 +657,11 @@ export function readScoreFromDb(
     }
   }
 
-  // Step 3: Region-independent ScoreFinder fallback (primarily PS1 / unknown dumps)
+  // Step 3: Region-independent ScoreFinder (runs whenever no score yet, OR in parallel on PS1 until a DB address is proven rising!)
   let finderTop3: ScoreFinderCandidate[] = [];
-  if (score === null && typeof (core as any).getLiveRamView === 'function') {
-    const gameKey = romHash || `${con}:${low}`;
-    if (gameKey !== lastFinderGameKey) {
-      lastFinderGameKey = gameKey;
-      sharedScoreFinder.reset(gameKey);
-    }
+  const shouldRunFinder = (score === null || (con === 'ps1' && !ps1DbVerifiedRising)) &&
+    typeof (core as any).getLiveRamView === 'function';
+  if (shouldRunFinder) {
     const u8: Uint8Array | null = (core as any).getLiveRamView();
     if (u8 && u8.byteLength >= 4096) {
       // Ensure 4-byte alignment for Uint32Array view
@@ -610,7 +673,7 @@ export function readScoreFromDb(
         score = persistedHit.score;
         activeAddress = persistedHit.addr;
       } else {
-        sharedScoreFinder.feedSample(aligned, 8);
+        sharedScoreFinder.feedSample(aligned, 25);
         const best = sharedScoreFinder.getBest(aligned);
         if (best) {
           score = best.score;

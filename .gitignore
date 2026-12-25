@@ -29,6 +29,7 @@ android/capacitor-cordova-android-plugins/
 
 # Native Rust Tauri build cache
 src-tauri/target/
+src-tauri/wpcap-shim/target/
 src-tauri/gen/
 
 # Custom Ruffle upstream source clone & Rust build cache

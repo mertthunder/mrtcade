@@ -12,6 +12,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{Manager, Window};
 
 mod lrps2_host;
+mod vlan_switch;
 
 const DISCORD_APP_ID: &str = "1581706896971145269";
 #[cfg(windows)]
@@ -2500,17 +2501,65 @@ fn station_launch(
         } else {
             format!("steam://rungameid/{steam_id}")
         };
-        let prog_x86 =
-            std::env::var("ProgramFiles(x86)").unwrap_or_else(|_| r"C:\Program Files (x86)".to_string());
-        let steam_root = PathBuf::from(format!(r"{prog_x86}\Steam"));
-        let steam_exe = steam_root.join("steam.exe");
+        // Extract numeric appId from steam://install/<id> or steam://rungameid/<id> when steamAppId wasn't passed
+        let resolved_steam_id: String = if !steam_id.is_empty() {
+            steam_id.to_string()
+        } else {
+            uri.split('/')
+                .last()
+                .unwrap_or("")
+                .chars()
+                .take_while(|c| c.is_ascii_digit())
+                .collect()
+        };
         let is_install_uri = uri.to_lowercase().starts_with("steam://install/");
-        if is_install_uri && !steam_id.is_empty() {
-            // If already fully installed (StateFlags == 4), jump straight to rungameid with zero install dialog
-            let acf = steam_root.join("steamapps").join(format!("appmanifest_{steam_id}.acf"));
-            if let Ok(raw) = fs::read_to_string(&acf) {
-                if raw.contains("\"StateFlags\"\t\t\"4\"") || raw.contains("\"StateFlags\" \"4\"") {
-                    uri = format!("steam://rungameid/{steam_id}");
+        let mut already_queued = false;
+        let mut needs_confirm = is_install_uri;
+
+        #[cfg(windows)]
+        let steam_root = {
+            let prog_x86 =
+                std::env::var("ProgramFiles(x86)").unwrap_or_else(|_| r"C:\Program Files (x86)".to_string());
+            PathBuf::from(format!(r"{prog_x86}\Steam"))
+        };
+        #[cfg(not(windows))]
+        let steam_root = {
+            let home = std::env::var("HOME").unwrap_or_default();
+            let p1 = PathBuf::from(&home).join(".local/share/Steam");
+            if p1.is_dir() { p1 } else { PathBuf::from(&home).join(".steam/steam") }
+        };
+
+        // Check ALL Steam library folders from libraryfolders.vdf (C:, D:, E:, etc.)!
+        if is_install_uri && !resolved_steam_id.is_empty() {
+            let mut libs = vec![steam_root.clone()];
+            if let Ok(vdf) = fs::read_to_string(steam_root.join("steamapps").join("libraryfolders.vdf")) {
+                for line in vdf.lines() {
+                    if line.contains("\"path\"") {
+                        let parts: Vec<&str> = line.split('"').collect();
+                        if parts.len() >= 4 {
+                            let lp = parts[3].replace("\\\\", "\\");
+                            let p = PathBuf::from(lp);
+                            if p.is_dir() && !libs.contains(&p) {
+                                libs.push(p);
+                            }
+                        }
+                    }
+                }
+            }
+            for lib in libs {
+                let acf = lib.join("steamapps").join(format!("appmanifest_{resolved_steam_id}.acf"));
+                if let Ok(raw) = fs::read_to_string(&acf) {
+                    if raw.contains("\"StateFlags\"\t\t\"4\"") || raw.contains("\"StateFlags\" \"4\"") {
+                        // Already fully installed on this drive -> launch directly with zero install dialog!
+                        uri = format!("steam://rungameid/{resolved_steam_id}");
+                        needs_confirm = false;
+                        break;
+                    } else {
+                        // Already downloading/queued/staging in Steam -> avoid popping a duplicate install prompt!
+                        already_queued = true;
+                        needs_confirm = false;
+                        break;
+                    }
                 }
             }
         }
@@ -2519,26 +2568,44 @@ fn station_launch(
             g.title = title.clone();
             g.system = system.clone();
             g.exe_dir = String::new();
-            g.steam_app_id = steam_id.to_string();
+            g.steam_app_id = resolved_steam_id.clone();
             g.start_epoch = unix_now_secs();
         }
-        // Fast direct handoff to steam.exe; use -silent for installs so Steam doesn't hijack focus
-        if steam_exe.is_file() {
-            let mut cmd = Command::new(&steam_exe);
-            if uri.to_lowercase().starts_with("steam://install/") {
-                cmd.arg("-silent");
+        if !already_queued {
+            #[cfg(windows)]
+            {
+                let steam_exe = steam_root.join("steam.exe");
+                if steam_exe.is_file() {
+                    let mut cmd = Command::new(&steam_exe);
+                    if uri.to_lowercase().starts_with("steam://install/") {
+                        cmd.arg("-silent");
+                    }
+                    let _ = cmd.arg(&uri).no_window().spawn();
+                } else {
+                    let _ = Command::new("cmd")
+                        .args(["/C", "start", "", &uri])
+                        .no_window()
+                        .spawn();
+                }
             }
-            let _ = cmd.arg(&uri).no_window().spawn();
-        } else {
-            let _ = Command::new("cmd")
-                .args(["/C", "start", "", &uri])
-                .no_window()
-                .spawn();
+            #[cfg(not(windows))]
+            {
+                let launched = Command::new("steam").arg(&uri).spawn().is_ok();
+                if !launched {
+                    let _ = Command::new("xdg-open").arg(&uri).spawn();
+                }
+            }
         }
         if !title.is_empty() {
             send_discord_activity(&rpc, &format!("Playing {title}"), "Steam · mrtcade Station", unix_now_secs());
         }
-        return serde_json::json!({ "ok": true, "detached": true });
+        return serde_json::json!({
+            "ok": true,
+            "detached": true,
+            "alreadyQueued": already_queued,
+            "needsSteamConfirm": needs_confirm,
+            "steamAppId": resolved_steam_id,
+        });
     }
 
     let rom = rom.as_str();
@@ -3864,7 +3931,19 @@ fn remote_capture_frame(w: Option<u32>, h: Option<u32>, q: Option<u32>) -> tauri
     }
     #[cfg(not(windows))]
     {
-        let _ = (w, h, q);
+        let tw = w.unwrap_or(1280).clamp(320, 1920);
+        let th = h.unwrap_or(720).clamp(180, 1080);
+        let _ = q;
+        // Linux Wayland/X11 capture fallback via grim (Wayland) or import/ImageMagick (X11)
+        let tmp = format!("/tmp/mrtcade-cap-{}.jpg", std::process::id());
+        let ok = Command::new("grim").args(["-t", "jpeg", "-q", "72", &tmp]).status().map(|s| s.success()).unwrap_or(false)
+            || Command::new("import").args(["-window", "root", "-resize", &format!("{tw}x{th}!"), &tmp]).status().map(|s| s.success()).unwrap_or(false);
+        if ok {
+            if let Ok(bytes) = fs::read(&tmp) {
+                let _ = fs::remove_file(&tmp);
+                return tauri::ipc::Response::new(bytes);
+            }
+        }
         tauri::ipc::Response::new(Vec::new())
     }
 }
@@ -4212,6 +4291,146 @@ fn ensure_xemu_toml_rs(xemu_dir: &Path, mcpx: &str, flash: &str) {
     }
     body.push_str("\n[display.quality]\nsurface_scale = 1\n\n[input.bindings]\nport1 = 'keyboard'\n");
     let _ = fs::write(xemu_dir.join("xemu.toml"), body);
+}
+
+#[tauri::command]
+fn gdrive_oauth_wait(port: u16) -> serde_json::Value {
+    let listener = match std::net::TcpListener::bind(format!("127.0.0.1:{port}")) {
+        Ok(l) => l,
+        Err(e) => return serde_json::json!({ "ok": false, "error": format!("OAuth bind failed: {e}") }),
+    };
+    let _ = listener.set_nonblocking(false);
+    let started = std::time::Instant::now();
+    for stream in listener.incoming() {
+        if started.elapsed() > std::time::Duration::from_secs(120) {
+            break;
+        }
+        if let Ok(mut st) = stream {
+            let mut buf = [0u8; 4096];
+            let n = st.read(&mut buf).unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]);
+            let first_line = req.lines().next().unwrap_or("");
+            let path = first_line.split_whitespace().nth(1).unwrap_or("");
+            let mut code = String::new();
+            if let Some(q) = path.split('?').nth(1) {
+                for pair in q.split('&') {
+                    let mut kv = pair.splitn(2, '=');
+                    if kv.next() == Some("code") {
+                        code = kv.next().unwrap_or("").to_string();
+                    }
+                }
+            }
+            let body = if !code.is_empty() {
+                "<html><body style='background:#121110;color:#efe9dc;font-family:sans-serif;padding:40px;text-align:center'><h2>Google Drive connected to mrtcade</h2><p>You can close this browser tab and return to mrtcade.</p></body></html>"
+            } else {
+                "<html><body style='background:#121110;color:#f87171;font-family:sans-serif;padding:40px;text-align:center'><h2>Sign-in cancelled</h2></body></html>"
+            };
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = st.write_all(resp.as_bytes());
+            let _ = st.flush();
+            if !code.is_empty() {
+                return serde_json::json!({ "ok": true, "code": code });
+            }
+            break;
+        }
+    }
+    serde_json::json!({ "ok": false, "error": "OAuth timed out." })
+}
+
+#[tauri::command]
+fn pc_cores_apply_network(
+    core: String,
+    dns_preset: String,
+    dns_primary: String,
+    dns_secondary: String,
+    lan_mode: Option<String>,
+) -> serde_json::Value {
+    let c = core.to_lowercase();
+    let preset = dns_preset.trim().to_lowercase();
+    let p_dns = dns_primary.trim();
+    let s_dns = dns_secondary.trim();
+    let lan = lan_mode.unwrap_or_else(|| "nat".to_string()).to_lowercase();
+    let root = pc_cores_root_rs();
+
+    if c == "pcsx2" {
+        let pcsx2_dir = root.join("pcsx2");
+        let bios_dir = pcsx2_dir.join("bios");
+        let ini_path = pcsx2_dir.join("inis").join("PCSX2.ini");
+        ensure_pcsx2_ini_rs(&pcsx2_dir, &bios_dir, false);
+        let Ok(mut cur) = fs::read_to_string(&ini_path) else {
+            return serde_json::json!({ "ok": false, "error": "Could not read PCSX2.ini." });
+        };
+        if preset == "off" && p_dns.is_empty() && lan != "udp-vlan" {
+            cur = ini_set_key_rs(&cur, "DEV9/Eth", "EthEnable", "false");
+        } else {
+            cur = ini_set_key_rs(&cur, "DEV9/Eth", "EthEnable", "true");
+            cur = ini_set_key_rs(&cur, "DEV9/Eth", "EthApi", "Sockets");
+            cur = ini_set_key_rs(&cur, "DEV9/Eth", "InterceptDHCP", "true");
+            cur = ini_set_key_rs(&cur, "DEV9/Eth", "AutoDNS1", if p_dns.is_empty() { "true" } else { "false" });
+            cur = ini_set_key_rs(&cur, "DEV9/Eth", "DNS1", p_dns);
+            cur = ini_set_key_rs(&cur, "DEV9/Eth", "AutoDNS2", if s_dns.is_empty() { "true" } else { "false" });
+            cur = ini_set_key_rs(&cur, "DEV9/Eth", "DNS2", s_dns);
+        }
+        return match fs::write(&ini_path, cur) {
+            Ok(_) => serde_json::json!({
+                "ok": true,
+                "detail": if preset == "off" && p_dns.is_empty() { "PS2 DEV9 disabled (Local mode)." } else { "PS2 DEV9 Sockets & DNS saved to PCSX2.ini." }
+            }),
+            Err(e) => serde_json::json!({ "ok": false, "error": format!("Failed writing PCSX2.ini: {e}") }),
+        };
+    }
+
+    if c == "xemu" {
+        let xemu_dir = root.join("xemu");
+        let bios_dir = xemu_dir.join("bios");
+        let _ = fs::create_dir_all(&xemu_dir);
+        let mcpx = find_file_by_ext_rs(&bios_dir, &[".bin"], &["mcpx"], 0);
+        let flash = find_file_by_ext_rs(&bios_dir, &[".bin"], &["complex", "flash", "4627", "bios"], 0);
+        let toml_path = xemu_dir.join("xemu.toml");
+        if !toml_path.exists() {
+            ensure_xemu_toml_rs(&xemu_dir, &mcpx, &flash);
+        }
+        let existing = fs::read_to_string(&toml_path).unwrap_or_default();
+        let backend = if lan == "udp-vlan" { "udp" } else { "user" };
+        // Preserve everything outside [net] section and rewrite [net] cleanly
+        let mut kept: Vec<String> = Vec::new();
+        let mut in_net = false;
+        for line in existing.lines() {
+            let trimmed = line.trim();
+            if trimmed.starts_with('[') && trimmed.ends_with(']') {
+                in_net = trimmed.eq_ignore_ascii_case("[net]");
+                if in_net { continue; }
+            }
+            if !in_net {
+                kept.push(line.to_string());
+            }
+        }
+        while kept.last().map(|l| l.trim().is_empty()).unwrap_or(false) {
+            kept.pop();
+        }
+        kept.push(String::new());
+        kept.push("[net]".to_string());
+        kept.push("enable = true".to_string());
+        kept.push(format!("backend = '{backend}'"));
+        let toml_out = kept.join("\n") + "\n";
+        let _ = fs::write(&toml_path, toml_out);
+        let meta = serde_json::json!({
+            "dnsPreset": preset,
+            "dnsPrimary": p_dns,
+            "dnsSecondary": s_dns,
+            "lanMode": lan,
+        });
+        let _ = fs::write(xemu_dir.join("xemu-net.json"), meta.to_string());
+        return serde_json::json!({
+            "ok": true,
+            "detail": format!("Xbox Xemu network saved (backend = {backend}).")
+        });
+    }
+
+    serde_json::json!({ "ok": false, "error": "Unsupported core." })
 }
 
 #[tauri::command]
@@ -5728,6 +5947,7 @@ fn main() {
             remote_capture_audio,
             remote_pad_status,
             pc_cores_status,
+            pc_cores_apply_network,
             pc_cores_install,
             pc_cores_import_bios,
             pc_cores_launch,
@@ -5743,11 +5963,21 @@ fn main() {
             lrps2_host::lrps2_stop,
             lrps2_host::lrps2_poll_frame,
             lrps2_host::lrps2_set_input,
+            lrps2_host::lrps2_set_port_input,
+            lrps2_host::lrps2_set_stream_audio,
+            lrps2_host::lrps2_poll_audio,
+            lrps2_host::lrps2_read_ram,
             lrps2_host::lrps2_set_volume,
             lrps2_host::lrps2_set_paused,
             lrps2_host::lrps2_reset,
             lrps2_host::lrps2_save_state,
-            lrps2_host::lrps2_load_state
+            lrps2_host::lrps2_load_state,
+            vlan_switch::vlan_start,
+            vlan_switch::vlan_stop,
+            vlan_switch::vlan_poll_tx,
+            vlan_switch::vlan_inject_rx,
+            vlan_switch::vlan_status,
+            gdrive_oauth_wait
         ])
         .run(tauri::generate_context!())
         .expect("mrtcade Rust masaüstü uygulaması başlatılamadı");
