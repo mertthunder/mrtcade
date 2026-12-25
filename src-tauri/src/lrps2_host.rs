@@ -5,10 +5,13 @@
 //! - Direct Libretro input_state_t (P1/P2 + analog sticks, zero fake keyboard injection)
 //! - Zero external window, zero memory-card lock popups, native CRT/overlay/capture support
 
+#[cfg(windows)]
 use std::collections::HashMap;
+#[cfg(windows)]
 use std::ffi::{CStr, CString};
 use std::fs;
-use std::os::raw::{c_char, c_double, c_float, c_int, c_uint, c_void};
+#[cfg(windows)]
+use std::os::raw::{c_char, c_int, c_uint, c_void};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -19,46 +22,155 @@ use std::os::windows::process::CommandExt;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 
+#[cfg(windows)]
 const LRPS2_DLL_URL: &str =
     "https://buildbot.libretro.com/nightly/windows/x86_64/latest/pcsx2_libretro.dll.zip";
 
-const RETRO_MEMORY_SYSTEM_RAM: c_uint = 2;
-const RETRO_HW_FRAME_BUFFER_VALID: *const c_void = (-1isize) as *const c_void;
-const RETRO_PIXEL_FORMAT_RGB565: c_uint = 2;
-const RETRO_PIXEL_FORMAT_XRGB8888: c_uint = 1;
-const RETRO_HW_CONTEXT_OPENGL: c_uint = 1;
-const RETRO_HW_CONTEXT_OPENGL_CORE: c_uint = 3;
-const RETRO_DEVICE_JOYPAD: c_uint = 1;
-const RETRO_DEVICE_ANALOG: c_uint = 5;
+#[cfg(windows)]
+mod lrps2_abi {
+    use std::os::raw::{c_char, c_double, c_float, c_int, c_uint, c_void};
 
-const RETRO_ENV_SET_ROTATION: c_uint = 1;
-const RETRO_ENV_GET_OVERSCAN: c_uint = 2;
-const RETRO_ENV_GET_CAN_DUPE: c_uint = 3;
-const RETRO_ENV_GET_SYSTEM_DIRECTORY: c_uint = 9;
-const RETRO_ENV_SET_PIXEL_FORMAT: c_uint = 10;
-const RETRO_ENV_SET_INPUT_DESCRIPTORS: c_uint = 11;
-const RETRO_ENV_SET_HW_RENDER: c_uint = 14;
-const RETRO_ENV_GET_VARIABLE: c_uint = 15;
-const RETRO_ENV_SET_VARIABLES: c_uint = 16;
-const RETRO_ENV_GET_VARIABLE_UPDATE: c_uint = 17;
-const RETRO_ENV_SET_SUPPORT_NO_GAME: c_uint = 18;
-const RETRO_ENV_GET_INPUT_DEVICE_CAPABILITIES: c_uint = 24;
-const RETRO_ENV_GET_LOG_INTERFACE: c_uint = 27;
-const RETRO_ENV_GET_SAVE_DIRECTORY: c_uint = 31;
-const RETRO_ENV_SET_SYSTEM_AV_INFO: c_uint = 32;
-const RETRO_ENV_SET_CONTROLLER_INFO: c_uint = 35;
-const RETRO_ENV_SET_GEOMETRY: c_uint = 37;
-const RETRO_ENV_GET_LANGUAGE: c_uint = 39;
-const RETRO_ENV_GET_CORE_OPTIONS_VERSION: c_uint = 52;
-const RETRO_ENV_SET_CORE_OPTIONS: c_uint = 53;
-const RETRO_ENV_SET_CORE_OPTIONS_DISPLAY: c_uint = 55;
-const RETRO_ENV_GET_PREFERRED_HW_RENDER: c_uint = 56;
-const RETRO_ENV_SET_CORE_OPTIONS_V2: c_uint = 67;
-const RETRO_ENV_SET_CORE_OPTIONS_V2_INTL: c_uint = 68;
-const RETRO_ENV_SET_CORE_OPTIONS_INTL: c_uint = 54;
-const RETRO_ENV_SET_SERIALIZATION_QUIRKS: c_uint = 44;
+    pub const RETRO_MEMORY_SYSTEM_RAM: c_uint = 2;
+    pub const RETRO_HW_FRAME_BUFFER_VALID: *const c_void = (-1isize) as *const c_void;
+    pub const RETRO_PIXEL_FORMAT_RGB565: c_uint = 2;
+    pub const RETRO_PIXEL_FORMAT_XRGB8888: c_uint = 1;
+    pub const RETRO_HW_CONTEXT_OPENGL: c_uint = 1;
+    pub const RETRO_HW_CONTEXT_OPENGL_CORE: c_uint = 3;
+    pub const RETRO_DEVICE_JOYPAD: c_uint = 1;
+    pub const RETRO_DEVICE_ANALOG: c_uint = 5;
 
-const RETRO_ENV_EXPERIMENTAL: c_uint = 0x10000;
+    pub const RETRO_ENV_SET_ROTATION: c_uint = 1;
+    pub const RETRO_ENV_GET_OVERSCAN: c_uint = 2;
+    pub const RETRO_ENV_GET_CAN_DUPE: c_uint = 3;
+    pub const RETRO_ENV_GET_SYSTEM_DIRECTORY: c_uint = 9;
+    pub const RETRO_ENV_SET_PIXEL_FORMAT: c_uint = 10;
+    pub const RETRO_ENV_SET_INPUT_DESCRIPTORS: c_uint = 11;
+    pub const RETRO_ENV_SET_HW_RENDER: c_uint = 14;
+    pub const RETRO_ENV_GET_VARIABLE: c_uint = 15;
+    pub const RETRO_ENV_SET_VARIABLES: c_uint = 16;
+    pub const RETRO_ENV_GET_VARIABLE_UPDATE: c_uint = 17;
+    pub const RETRO_ENV_SET_SUPPORT_NO_GAME: c_uint = 18;
+    pub const RETRO_ENV_GET_INPUT_DEVICE_CAPABILITIES: c_uint = 24;
+    pub const RETRO_ENV_GET_LOG_INTERFACE: c_uint = 27;
+    pub const RETRO_ENV_GET_SAVE_DIRECTORY: c_uint = 31;
+    pub const RETRO_ENV_SET_SYSTEM_AV_INFO: c_uint = 32;
+    pub const RETRO_ENV_SET_CONTROLLER_INFO: c_uint = 35;
+    pub const RETRO_ENV_SET_GEOMETRY: c_uint = 37;
+    pub const RETRO_ENV_GET_LANGUAGE: c_uint = 39;
+    pub const RETRO_ENV_GET_CORE_OPTIONS_VERSION: c_uint = 52;
+    pub const RETRO_ENV_SET_CORE_OPTIONS: c_uint = 53;
+    pub const RETRO_ENV_SET_CORE_OPTIONS_DISPLAY: c_uint = 55;
+    pub const RETRO_ENV_GET_PREFERRED_HW_RENDER: c_uint = 56;
+    pub const RETRO_ENV_SET_CORE_OPTIONS_V2: c_uint = 67;
+    pub const RETRO_ENV_SET_CORE_OPTIONS_V2_INTL: c_uint = 68;
+    pub const RETRO_ENV_SET_CORE_OPTIONS_INTL: c_uint = 54;
+    pub const RETRO_ENV_SET_SERIALIZATION_QUIRKS: c_uint = 44;
+
+    pub const RETRO_ENV_EXPERIMENTAL: c_uint = 0x10000;
+
+    #[repr(C)]
+    pub struct RetroGameInfo {
+        pub path: *const c_char,
+        pub data: *const c_void,
+        pub size: usize,
+        pub meta: *const c_char,
+    }
+
+    #[repr(C)]
+    pub struct RetroGameGeometry {
+        pub base_width: c_uint,
+        pub base_height: c_uint,
+        pub max_width: c_uint,
+        pub max_height: c_uint,
+        pub aspect_ratio: c_float,
+    }
+
+    #[repr(C)]
+    pub struct RetroSystemTiming {
+        pub fps: c_double,
+        pub sample_rate: c_double,
+    }
+
+    #[repr(C)]
+    pub struct RetroSystemAvInfo {
+        pub geometry: RetroGameGeometry,
+        pub timing: RetroSystemTiming,
+    }
+
+    #[repr(C)]
+    pub struct RetroVariable {
+        pub key: *const c_char,
+        pub value: *const c_char,
+    }
+
+    #[repr(C)]
+    pub struct RetroCoreOptionValue {
+        pub value: *const c_char,
+        pub label: *const c_char,
+    }
+
+    #[repr(C)]
+    pub struct RetroCoreOptionDefinition {
+        pub key: *const c_char,
+        pub desc: *const c_char,
+        pub info: *const c_char,
+        pub values: [RetroCoreOptionValue; 128],
+        pub default_value: *const c_char,
+    }
+
+    #[repr(C)]
+    pub struct RetroCoreOptionV2Definition {
+        pub key: *const c_char,
+        pub desc: *const c_char,
+        pub desc_categorized: *const c_char,
+        pub info: *const c_char,
+        pub info_categorized: *const c_char,
+        pub category_key: *const c_char,
+        pub values: [RetroCoreOptionValue; 128],
+        pub default_value: *const c_char,
+    }
+
+    #[repr(C)]
+    pub struct RetroCoreOptionsV2 {
+        pub categories: *const c_void,
+        pub definitions: *const RetroCoreOptionV2Definition,
+    }
+
+    #[repr(C)]
+    pub struct RetroLogCallback {
+        pub log: extern "C" fn(level: c_int, fmt: *const c_char),
+    }
+
+    pub type HwContextResetFn = Option<extern "C" fn()>;
+    pub type HwGetCurrentFbFn = Option<extern "C" fn() -> usize>;
+    pub type HwGetProcAddrFn = Option<extern "C" fn(*const c_char) -> *mut c_void>;
+
+    #[repr(C)]
+    pub struct RetroHwRenderCallback {
+        pub context_type: c_uint,
+        pub context_reset: HwContextResetFn,
+        pub get_current_framebuffer: HwGetCurrentFbFn,
+        pub get_proc_address: HwGetProcAddrFn,
+        pub depth: bool,
+        pub stencil: bool,
+        pub bottom_left_origin: bool,
+        pub version_major: c_uint,
+        pub version_minor: c_uint,
+        pub cache_context: bool,
+        pub context_destroy: HwContextResetFn,
+        pub debug_context: bool,
+    }
+
+    pub type EnvCb = extern "C" fn(cmd: c_uint, data: *mut c_void) -> bool;
+    pub type VideoCb = extern "C" fn(data: *const c_void, width: c_uint, height: c_uint, pitch: usize);
+    pub type AudioSampleCb = extern "C" fn(left: i16, right: i16);
+    pub type AudioBatchCb = extern "C" fn(data: *const i16, frames: usize) -> usize;
+    pub type InputPollCb = extern "C" fn();
+    pub type InputStateCb = extern "C" fn(port: c_uint, device: c_uint, index: c_uint, id: c_uint) -> i16;
+}
+
+#[cfg(windows)]
+use lrps2_abi::*;
 
 fn lrps2_cores_root() -> PathBuf {
     let base = std::env::var("LOCALAPPDATA")
@@ -108,109 +220,7 @@ fn find_ps2_bios_name() -> Option<String> {
     None
 }
 
-// =========================================================================
-// Libretro C ABI Structs & Types
-// =========================================================================
-
-#[repr(C)]
-struct RetroGameInfo {
-    path: *const c_char,
-    data: *const c_void,
-    size: usize,
-    meta: *const c_char,
-}
-
-#[repr(C)]
-struct RetroGameGeometry {
-    base_width: c_uint,
-    base_height: c_uint,
-    max_width: c_uint,
-    max_height: c_uint,
-    aspect_ratio: c_float,
-}
-
-#[repr(C)]
-struct RetroSystemTiming {
-    fps: c_double,
-    sample_rate: c_double,
-}
-
-#[repr(C)]
-struct RetroSystemAvInfo {
-    geometry: RetroGameGeometry,
-    timing: RetroSystemTiming,
-}
-
-#[repr(C)]
-struct RetroVariable {
-    key: *const c_char,
-    value: *const c_char,
-}
-
-#[repr(C)]
-struct RetroCoreOptionValue {
-    value: *const c_char,
-    label: *const c_char,
-}
-
-#[repr(C)]
-struct RetroCoreOptionDefinition {
-    key: *const c_char,
-    desc: *const c_char,
-    info: *const c_char,
-    values: [RetroCoreOptionValue; 128],
-    default_value: *const c_char,
-}
-
-#[repr(C)]
-struct RetroCoreOptionV2Definition {
-    key: *const c_char,
-    desc: *const c_char,
-    desc_categorized: *const c_char,
-    info: *const c_char,
-    info_categorized: *const c_char,
-    category_key: *const c_char,
-    values: [RetroCoreOptionValue; 128],
-    default_value: *const c_char,
-}
-
-#[repr(C)]
-struct RetroCoreOptionsV2 {
-    categories: *const c_void,
-    definitions: *const RetroCoreOptionV2Definition,
-}
-
-#[repr(C)]
-struct RetroLogCallback {
-    log: extern "C" fn(level: c_int, fmt: *const c_char),
-}
-
-type HwContextResetFn = Option<extern "C" fn()>;
-type HwGetCurrentFbFn = Option<extern "C" fn() -> usize>;
-type HwGetProcAddrFn = Option<extern "C" fn(*const c_char) -> *mut c_void>;
-
-#[repr(C)]
-struct RetroHwRenderCallback {
-    context_type: c_uint,
-    context_reset: HwContextResetFn,
-    get_current_framebuffer: HwGetCurrentFbFn,
-    get_proc_address: HwGetProcAddrFn,
-    depth: bool,
-    stencil: bool,
-    bottom_left_origin: bool,
-    version_major: c_uint,
-    version_minor: c_uint,
-    cache_context: bool,
-    context_destroy: HwContextResetFn,
-    debug_context: bool,
-}
-
-type EnvCb = extern "C" fn(cmd: c_uint, data: *mut c_void) -> bool;
-type VideoCb = extern "C" fn(data: *const c_void, width: c_uint, height: c_uint, pitch: usize);
-type AudioSampleCb = extern "C" fn(left: i16, right: i16);
-type AudioBatchCb = extern "C" fn(data: *const i16, frames: usize) -> usize;
-type InputPollCb = extern "C" fn();
-type InputStateCb = extern "C" fn(port: c_uint, device: c_uint, index: c_uint, id: c_uint) -> i16;
+// Libretro C ABI Structs & Types are scoped inside `lrps2_abi` above on Windows.
 
 // =========================================================================
 // Shared Runtime State

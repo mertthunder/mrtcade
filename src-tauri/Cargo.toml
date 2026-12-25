@@ -1,7 +1,7 @@
 [package]
 name = "mrtcade-desktop"
 version = "3.4.0"
-description = "mrtcade — Native Rust Retro & Flash Netplay Desktop Application"
+description = "mrtcade - Native Rust Retro & Flash Netplay Desktop Application"
 authors = ["mertthunder"]
 edition = "2021"
 

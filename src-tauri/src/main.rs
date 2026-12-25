@@ -1533,12 +1533,14 @@ fn ensure_sony_hid_reader_started() {
     });
 }
 
+#[cfg(windows)]
 fn norm_u16_axis(val: u32, min: u32, max: u32) -> f32 {
     let span = if max > min { (max - min) as f32 } else { 65535.0 };
     let v = ((val as f32 - min as f32) / span) * 2.0 - 1.0;
     v.clamp(-1.0, 1.0)
 }
 
+#[cfg(windows)]
 fn decode_pov_deg(pov: u32) -> (bool, bool, bool, bool) {
     if pov >= 65535 || pov > 36000 {
         return (false, false, false, false);
@@ -2438,6 +2440,31 @@ fn resolve_ps2_rom_path_rs(raw: &str) -> String {
     cur
 }
 
+#[cfg(not(windows))]
+fn split_cmdline_args(input: &str) -> Vec<String> {
+    let mut args = Vec::new();
+    let mut cur = String::new();
+    let mut quote: Option<char> = None;
+    let mut chars = input.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match quote {
+            Some(q) if ch == q => quote = None,
+            Some(_) => cur.push(ch),
+            None if ch == '"' || ch == '\'' => quote = Some(ch),
+            None if ch.is_whitespace() => {
+                if !cur.is_empty() {
+                    args.push(std::mem::take(&mut cur));
+                }
+            }
+            None => cur.push(ch),
+        }
+    }
+    if !cur.is_empty() {
+        args.push(cur);
+    }
+    args
+}
+
 #[tauri::command]
 fn station_launch(
     st: tauri::State<'_, StationRuntimeState>,
@@ -2638,7 +2665,16 @@ fn station_launch(
                 .replace("{core}", core)
         };
         let mut cmd = Command::new(&exe);
-        cmd.raw_arg(&final_args);
+        #[cfg(windows)]
+        {
+            cmd.raw_arg(&final_args);
+        }
+        #[cfg(not(windows))]
+        {
+            for arg in split_cmdline_args(&final_args) {
+                cmd.arg(arg);
+            }
+        }
         if let Some(dir) = Path::new(&exe).parent() {
             cmd.current_dir(dir);
         }
@@ -2727,9 +2763,9 @@ fn station_kill(st: tauri::State<'_, StationRuntimeState>) -> bool {
     };
     let mut killed = false;
     if let Some(mut c) = child_opt.take() {
-        let pid = c.id();
         #[cfg(windows)]
         {
+            let pid = c.id();
             let _ = Command::new("taskkill")
                 .args(["/T", "/F", "/PID", &pid.to_string()])
                 .no_window()
@@ -2739,6 +2775,8 @@ fn station_kill(st: tauri::State<'_, StationRuntimeState>) -> bool {
             killed = true;
         }
     }
+    #[cfg(not(windows))]
+    let _ = (&exe_dir, &steam_id);
     #[cfg(windows)]
     {
         let mut target_dirs: Vec<String> = Vec::new();
@@ -4134,6 +4172,7 @@ pub(crate) fn b64_encode_rs(input: &[u8]) -> String {
     out
 }
 
+#[cfg(windows)]
 fn b64_decode_rs(input: &str) -> Vec<u8> {
     let val = |c: u8| -> Option<u32> {
         match c {
@@ -4577,6 +4616,7 @@ extern "system" {
     fn ShowWindow(hwnd: *mut std::ffi::c_void, n_cmd_show: i32) -> i32;
 }
 
+#[allow(dead_code)]
 #[derive(Default, Clone)]
 struct EmbeddedCoreState {
     pid: u32,
@@ -4981,6 +5021,8 @@ fn encode_hbitmap_to_jpeg_rs(hbm: *mut std::ffi::c_void, quality: u32) -> Vec<u8
 /// Zero-permission native capture of ONLY the embedded PCSX2 / Xemu game window (NEVER full desktop!).
 #[tauri::command]
 fn pc_core_capture_frame(max_width: Option<u32>, quality: Option<u8>) -> serde_json::Value {
+    #[cfg(not(windows))]
+    let _ = (max_width, quality);
     #[cfg(windows)]
     {
         let mut hwnd_val = embedded_core_lock().lock().ok().map(|s| s.child_hwnd).unwrap_or(0);
@@ -5081,6 +5123,8 @@ fn pc_cores_launch(
     embed: Option<bool>,
 ) -> serde_json::Value {
     let _ = netplay_role;
+    #[cfg(not(windows))]
+    let _ = &window;
     let do_embed = embed.unwrap_or(true);
     let c = core.to_lowercase();
     let root = pc_cores_root_rs();
