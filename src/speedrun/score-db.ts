@@ -29,6 +29,7 @@ export interface ScoreGameRule {
   matches: string[];
   candidates: ScoreAddressSpec[];
   pick?: 'first' | 'max';
+  verifyRising?: boolean;
   guard?: (core: EmulatorCore) => boolean;
 }
 
@@ -149,10 +150,18 @@ export const SCORE_RULES: ScoreGameRule[] = [
     ],
   },
   {
+    id: 'nes-tetris-bps',
+    consoleType: 'nes',
+    matches: ['bullet-proof', 'bps tetris', 'tetris (japan)'],
+    candidates: [{ addr: 0x0600, bytes: 6, encoding: 'digits', maxScore: 999_999 }],
+  },
+  {
     id: 'nes-tetris',
     consoleType: 'nes',
     matches: ['tetris'],
     pick: 'max',
+    // Strictly require active gameplay mode ($00C0 === 4); blocks title/menu/level-select (0..3) and demo (5)
+    guard: (c) => c.readRamByte?.(0x00c0) === 4,
     candidates: [
       {
         addr: 0x0053,
@@ -160,7 +169,6 @@ export const SCORE_RULES: ScoreGameRule[] = [
         encoding: 'bcd-le',
         allowTopHexOverflow: true,
         maxScore: 9_999_999,
-        guard: (c) => c.readRamByte?.(0x00c0) !== 5,
       }, // Nintendo NES working score copy
       {
         addr: 0x0073,
@@ -168,10 +176,7 @@ export const SCORE_RULES: ScoreGameRule[] = [
         encoding: 'bcd-le',
         allowTopHexOverflow: true,
         maxScore: 9_999_999,
-        guard: (c) => c.readRamByte?.(0x00c0) !== 5,
       }, // Nintendo NES P1 score copy
-      { addr: 0x0600, bytes: 6, encoding: 'digits', maxScore: 999_999 }, // BPS Tetris
-      { addr: 0x0070, bytes: 3, encoding: 'bcd-le', maxScore: 999_999 }, // Tengen fallback
     ],
   },
   {
@@ -442,17 +447,13 @@ export const SCORE_RULES: ScoreGameRule[] = [
 
   // ======================== PS1 ========================
   {
-    id: 'ps1-metal-slug',
+    id: 'ps1-metal-slug-x',
     consoleType: 'ps1',
-    matches: ['metal slug'],
+    matches: ['metal slug x'],
+    verifyRising: true,
     candidates: [
-      { addr: 0x0ee318, bytes: 4, encoding: 'u32-le', divisibleBy: 10, maxScore: 99_999_999 },
-      { addr: 0x0ee320, bytes: 4, encoding: 'u32-le', divisibleBy: 10, maxScore: 99_999_999 },
-      { addr: 0x0ee290, bytes: 4, encoding: 'u32-le', divisibleBy: 10, maxScore: 99_999_999 },
-      { addr: 0x0931b8, bytes: 4, encoding: 'u32-le', divisibleBy: 10, maxScore: 99_999_999 },
-      { addr: 0x0931bc, bytes: 4, encoding: 'u32-le', divisibleBy: 10, maxScore: 99_999_999 },
-      { addr: 0x1c6e38, bytes: 4, encoding: 'u32-le', divisibleBy: 10, maxScore: 99_999_999 },
-      { addr: 0x1c6e20, bytes: 4, encoding: 'u32-le', divisibleBy: 10, maxScore: 99_999_999 },
+      { addr: 0x0ee318, bytes: 4, encoding: 'u32-le', divisibleBy: 10, maxScore: 99_999_990 },
+      { addr: 0x0ee290, bytes: 4, encoding: 'u32-le', divisibleBy: 10, maxScore: 99_999_990 },
     ],
   },
   {
@@ -514,14 +515,24 @@ export const SCORE_RULES: ScoreGameRule[] = [
   ...EXTENDED_SCORE_RULES,
 ];
 
+interface DbTrackEntry {
+  last: number;
+  ups: number;
+  idleSeen: number;
+  consecUps: number;
+  lastDelta: number;
+  jitterStreak: number;
+  dead: boolean;
+}
+
 const sharedScoreFinder = new ScoreFinder();
 let lastFinderGameKey = '';
-const ps1DbTracker = new Map<string, { first: number; last: number; ups: number; dead: boolean }>();
+const verifiedDbTracker = new Map<string, DbTrackEntry>();
 
 export function resetScoreFinder(romHash = ''): void {
   lastFinderGameKey = romHash;
   sharedScoreFinder.reset(romHash);
-  ps1DbTracker.clear();
+  verifiedDbTracker.clear();
 }
 
 function updateScoreDebugOverlay(debugObj: Record<string, any>): void {
@@ -570,7 +581,7 @@ export function readScoreFromDb(
   if (gameKey !== lastFinderGameKey) {
     lastFinderGameKey = gameKey;
     sharedScoreFinder.reset(gameKey);
-    ps1DbTracker.clear();
+    verifiedDbTracker.clear();
   }
   const rule = SCORE_RULES.find(
     (r) => r.consoleType === con && r.matches.some((m) => low.includes(m))
@@ -580,49 +591,104 @@ export function readScoreFromDb(
   let score: number | null = null;
   let activeAddress: number | null = null;
   let sampleBytes: string[] = [];
-  let ps1DbVerifiedRising = false;
+  let dbVerifiedRising = false;
+  const needsVerification = Boolean(rule && (con === 'ps1' || rule.verifyRising));
 
   if (rule) {
     const guardedOk = rule.guard ? Boolean(rule.guard(core)) : true;
     if (guardedOk) {
-      if (con === 'ps1') {
-        // Validate PS1 DB candidates so wrong-region static garbage pointers never block ScoreFinder
+      if (needsVerification) {
+        const isExtendedUnverified = rule.verifyRising && rule.id !== 'ps1-metal-slug-x';
+        // Validate PS1 and unverified/extended DB candidates against ticking counters and garbage pointers
         for (const spec of rule.candidates) {
           const trackKey = `${rule.id}:${spec.addr}`;
-          let trk = ps1DbTracker.get(trackKey);
+          let trk = verifiedDbTracker.get(trackKey);
           const s = evalSpec(core, spec);
           if (s === null) {
-            if (!trk) ps1DbTracker.set(trackKey, { first: 0, last: 0, ups: 0, dead: false });
-            else trk.last = 0;
+            if (!trk) {
+              verifiedDbTracker.set(trackKey, {
+                last: 0,
+                ups: 0,
+                idleSeen: 0,
+                consecUps: 0,
+                lastDelta: 0,
+                jitterStreak: 0,
+                dead: false,
+              });
+            } else {
+              trk.last = 0;
+              trk.consecUps = 0;
+              trk.jitterStreak = 0;
+            }
             continue;
           }
           if (!trk) {
-            // A brand-new boot reading > 500,000 before any gameplay is almost certainly a wrong-region pointer
-            const bogusBoot = s > 500_000;
-            trk = { first: s, last: s, ups: bogusBoot ? 0 : 0, dead: bogusBoot };
-            ps1DbTracker.set(trackKey, trk);
+            // A brand-new boot reading > 50,000 before gameplay is almost certainly a wrong-region pointer or garbage
+            const bogusBoot = s > 50_000;
+            trk = {
+              last: s,
+              ups: 0,
+              idleSeen: 0,
+              consecUps: 0,
+              lastDelta: 0,
+              jitterStreak: 0,
+              dead: bogusBoot,
+            };
+            verifiedDbTracker.set(trackKey, trk);
           } else if (!trk.dead) {
-            if (s < trk.last) {
-              trk.dead = true; // non-zero decrease -> not score
-            } else if (s > trk.last) {
-              const delta = s - trk.last;
-              if (delta <= 250_000) {
-                trk.ups++;
-                trk.last = s;
+            if (s === trk.last) {
+              trk.consecUps = 0;
+              trk.jitterStreak = 0;
+              if (trk.ups > 0) trk.idleSeen++;
+            } else if (s < trk.last) {
+              if (s === 0) {
+                trk.last = 0;
+                trk.consecUps = 0;
+                trk.jitterStreak = 0;
               } else {
+                trk.dead = true; // non-zero decrease -> not score
+              }
+            } else {
+              const delta = s - trk.last;
+              if (delta > 100_000) {
                 trk.dead = true;
+              } else {
+                trk.ups++;
+                trk.consecUps++;
+                if (
+                  trk.lastDelta > 0 &&
+                  Math.abs(delta - trk.lastDelta) <= Math.max(20, Math.floor(trk.lastDelta * 0.15))
+                ) {
+                  trk.jitterStreak++;
+                } else {
+                  trk.jitterStreak = 1;
+                }
+                trk.lastDelta = delta;
+                if (trk.consecUps >= 6 || trk.jitterStreak >= 4) {
+                  trk.dead = true;
+                } else {
+                  trk.last = s;
+                }
               }
             }
           }
           if (!trk.dead) {
-            // Prefer verified rising candidate immediately; allow clean low initial score if not dead
-            if (trk.ups >= 1) {
+            const accepted = isExtendedUnverified
+              ? trk.ups >= 2 && trk.idleSeen >= 1
+              : trk.ups >= 1;
+            if (accepted) {
               score = s;
               activeAddress = spec.addr;
-              ps1DbVerifiedRising = true;
+              dbVerifiedRising = true;
               break;
             }
-            if (score === null && s <= 500_000) {
+            if (
+              !isExtendedUnverified &&
+              rule.id === 'ps1-metal-slug-x' &&
+              score === null &&
+              s <= 50_000 &&
+              s % 100 === 0
+            ) {
               score = s;
               activeAddress = spec.addr;
             }
@@ -657,9 +723,13 @@ export function readScoreFromDb(
     }
   }
 
-  // Step 3: Region-independent ScoreFinder (runs whenever no score yet, OR in parallel on PS1 until a DB address is proven rising!)
+  // Step 3: Region-independent ScoreFinder (runs whenever no score yet, OR in parallel until a PS1/unverified DB address is proven rising!)
+  // Do NOT fall back to ScoreFinder for Nintendo NES Tetris (it has an exact verified rule gated by gameplay mode $00C0 === 4).
   let finderTop3: ScoreFinderCandidate[] = [];
-  const shouldRunFinder = (score === null || (con === 'ps1' && !ps1DbVerifiedRising)) &&
+  const skipFinder = rule?.id === 'nes-tetris';
+  const shouldRunFinder =
+    !skipFinder &&
+    (score === null || (needsVerification && !dbVerifiedRising)) &&
     typeof (core as any).getLiveRamView === 'function';
   if (shouldRunFinder) {
     const u8: Uint8Array | null = (core as any).getLiveRamView();

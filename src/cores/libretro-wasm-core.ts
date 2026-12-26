@@ -117,6 +117,9 @@ export class LibretroWasmCore implements EmulatorCore {
   private ramCmdBaseAddr: number | null = null;
   private ramCmdUnsupported = false;
   private ramCalibSource: 'none' | 'direct' | 'cmd' | 'savestate' = 'none';
+  private ramCalibAttempts = 0;
+  private readonly maxRamCalibAttempts = 3;
+  private ramCalibNextTryAt = 0;
 
   private static activeInstance: LibretroWasmCore | null = null;
   private static virtualPadsInstalled = false;
@@ -628,6 +631,12 @@ export class LibretroWasmCore implements EmulatorCore {
     return false;
   }
 
+  public canRetryRamCalibration(): boolean {
+    if (this.destroyed || this.hasLiveRam() || this.heapCalibState === 'running') return false;
+    if (this.ramCalibAttempts >= this.maxRamCalibAttempts) return false;
+    return Date.now() >= this.ramCalibNextTryAt;
+  }
+
   public getLiveRamView(): Uint8Array | null {
     const m = this.emscriptenModule;
     if (m && m.HEAPU8) {
@@ -702,7 +711,7 @@ export class LibretroWasmCore implements EmulatorCore {
     }
   }
 
-  private async sendReadCoreMemoryOnce(absAddr: number, length: number, timeoutMs = 450): Promise<Uint8Array | null> {
+  private async sendReadCoreMemoryOnce(absAddr: number, length: number, timeoutMs = 220): Promise<Uint8Array | null> {
     const m = this.emscriptenModule;
     if (!m || typeof m.EmscriptenSendCommand !== 'function' || typeof m.EmscriptenReceiveCommandReply !== 'function') {
       return null;
@@ -764,13 +773,15 @@ export class LibretroWasmCore implements EmulatorCore {
         return res;
       }
     }
+    this.ramCmdUnsupported = true;
     return null;
   }
 
   private async locateProbesInHeap(
     probes: Array<{ offset: number; bytes: Uint8Array }>,
     ramLen: number,
-    fullRam?: Uint8Array
+    fullRam?: Uint8Array,
+    volatileCheck?: { prevRam: Uint8Array; offsets: number[] }
   ): Promise<boolean> {
     if (this.heapCalibState === 'running' || this.heapRamPtr > 0 || this.destroyed) return this.heapRamPtr > 0;
     const m = this.emscriptenModule;
@@ -787,8 +798,14 @@ export class LibretroWasmCore implements EmulatorCore {
       const w0 = (b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)) >>> 0;
       const minMatchedProbes = probes.length >= 3 ? Math.min(3, probes.length) : probes.length;
 
-      let bestBase = -1;
-      let bestRatio = 0;
+      const MAX_CANDS = 6;
+      const candidates: Array<{ base: number; ratio: number }> = [];
+      const addCandidate = (candBase: number, ratio: number) => {
+        if (candidates.some((c) => c.base === candBase)) return;
+        candidates.push({ base: candBase, ratio });
+        candidates.sort((a, b) => b.ratio - a.ratio);
+        if (candidates.length > MAX_CANDS) candidates.length = MAX_CANDS;
+      };
 
       const evalCandidate = (heapU8: Uint8Array, candBase: number): number => {
         if (candBase <= 0 || candBase + ramLen > heapU8.length) return -1;
@@ -825,7 +842,7 @@ export class LibretroWasmCore implements EmulatorCore {
       };
 
       // Pass 1: Fast 4-byte aligned HEAPU32 scan
-      const CHUNK_WORDS = 4_000_000;
+      const CHUNK_WORDS = 2_000_000;
       let wordIdx = 0;
       while (!this.destroyed) {
         const heapU8: Uint8Array | undefined = this.emscriptenModule?.HEAPU8;
@@ -838,20 +855,20 @@ export class LibretroWasmCore implements EmulatorCore {
           if (heapU32[wi] !== w0) continue;
           const candBase = wi * 4 - p0.offset;
           const ratio = evalCandidate(heapU8, candBase);
-          if (ratio > bestRatio) {
-            bestRatio = ratio;
-            bestBase = candBase;
-            if (ratio >= 0.995) break;
+          if (ratio > 0) {
+            addCandidate(candBase, ratio);
+            if (!volatileCheck && ratio >= 0.995 && candidates.length >= 2) break;
           }
         }
-        if (bestBase > 0 && bestRatio >= 0.995) break;
+        if (!volatileCheck && candidates.length > 0 && candidates[0].ratio >= 0.995) break;
+        if (candidates.length >= MAX_CANDS) break;
         wordIdx = endWord;
         if (wordIdx < totalWords) await new Promise<void>((r) => setTimeout(r, 0));
       }
 
       // Pass 2: Byte-aligned fallback scan via native SIMD indexOf (catches unaligned NES RAM[2048] buffers!)
-      if (bestBase <= 0 && !this.destroyed) {
-        const CHUNK_BYTES = 8_000_000;
+      if (candidates.length === 0 && !this.destroyed) {
+        const CHUNK_BYTES = 4_000_000;
         let scanPos = Math.max(0, p0.offset);
         while (!this.destroyed) {
           const heapU8: Uint8Array | undefined = this.emscriptenModule?.HEAPU8;
@@ -864,25 +881,77 @@ export class LibretroWasmCore implements EmulatorCore {
             if (heapU8[idx + 1] === b1 && heapU8[idx + 2] === b2 && heapU8[idx + 3] === b3) {
               const candBase = idx - p0.offset;
               const ratio = evalCandidate(heapU8, candBase);
-              if (ratio > bestRatio) {
-                bestRatio = ratio;
-                bestBase = candBase;
-                if (ratio >= 0.995) break;
+              if (ratio > 0) {
+                addCandidate(candBase, ratio);
+                if (candidates.length >= MAX_CANDS) break;
               }
             }
             idx = heapU8.indexOf(b0, idx + 1);
           }
-          if (bestBase > 0 && bestRatio >= 0.995) break;
+          if (!volatileCheck && candidates.length > 0 && candidates[0].ratio >= 0.995) break;
+          if (candidates.length >= MAX_CANDS) break;
           scanPos = chunkEnd;
           if (scanPos < maxPos) await new Promise<void>((r) => setTimeout(r, 0));
         }
       }
 
-      if (bestBase > 0 && !this.destroyed) {
-        this.heapRamPtr = bestBase;
+      let chosen: { base: number; ratio: number } | null = null;
+      if (candidates.length > 0 && !this.destroyed) {
+        if (volatileCheck && (candidates.length > 1 || volatileCheck.offsets.length > 0)) {
+          // Wait briefly so LIVE emulator RAM mutates while stale savestate copies stay frozen
+          await new Promise<void>((r) => setTimeout(r, 250));
+          const heapU8: Uint8Array | undefined = this.emscriptenModule?.HEAPU8;
+          if (heapU8 && !this.destroyed) {
+            let bestLive: { base: number; ratio: number; mutated: number; notPrevCopy: boolean } | null = null;
+            for (const cand of candidates) {
+              if (cand.base <= 0 || cand.base + ramLen > heapU8.length) continue;
+              // Re-verify stable probes (>= 85% match)
+              let totalB = 0;
+              let matchedB = 0;
+              for (const pr of probes) {
+                for (let j = 0; j < pr.bytes.length; j++) {
+                  totalB++;
+                  if (heapU8[cand.base + pr.offset + j] === pr.bytes[j]) matchedB++;
+                }
+              }
+              if (totalB > 0 && matchedB / totalB < 0.85) continue;
+
+              // Check how many volatile bytes mutated away from snapshot B (proves live RAM!)
+              let mutated = 0;
+              let exactPrevMatches = 0;
+              for (const vo of volatileCheck.offsets) {
+                const hv = heapU8[cand.base + vo];
+                if (fullRam && hv !== fullRam[vo]) mutated++;
+                if (hv === volatileCheck.prevRam[vo]) exactPrevMatches++;
+              }
+              const notPrevCopy = volatileCheck.offsets.length === 0 || exactPrevMatches < volatileCheck.offsets.length;
+              if (
+                !bestLive ||
+                (mutated > 0 && bestLive.mutated === 0) ||
+                (mutated === bestLive.mutated && notPrevCopy && !bestLive.notPrevCopy) ||
+                (mutated === bestLive.mutated && notPrevCopy === bestLive.notPrevCopy && cand.base < bestLive.base)
+              ) {
+                bestLive = { base: cand.base, ratio: cand.ratio, mutated, notPrevCopy };
+              }
+            }
+            if (bestLive) {
+              // If we have volatile offsets and only a single candidate stayed frozen identically to snapshot B/A, reject stale copy when another wait can't prove liveness
+              if (candidates.length > 1 || bestLive.mutated > 0 || volatileCheck.offsets.length === 0 || bestLive.notPrevCopy) {
+                chosen = { base: bestLive.base, ratio: bestLive.ratio };
+              }
+            }
+          }
+        } else {
+          chosen = candidates[0];
+        }
+      }
+
+      if (chosen && chosen.base > 0 && !this.destroyed) {
+        this.heapRamPtr = chosen.base;
         this.cachedRamLen = ramLen;
-        this.heapCalibMatchRatio = Number(bestRatio.toFixed(4));
+        this.heapCalibMatchRatio = Number(chosen.ratio.toFixed(4));
         this.heapCalibState = 'ok';
+        this.ramCalibAttempts = 0;
         this.lastHeapVerifyAt = Date.now();
         this.heapVerifyProbes = probes.slice(0, 2);
         return true;
@@ -978,12 +1047,13 @@ export class LibretroWasmCore implements EmulatorCore {
     return false;
   }
 
-  private async locateRamInHeap(ram: Uint8Array): Promise<void> {
+  private async locateRamInHeap(ram: Uint8Array, stableRamA?: Uint8Array): Promise<void> {
     if (this.heapCalibState === 'running' || this.heapRamPtr > 0 || this.destroyed) return;
     const m = this.emscriptenModule;
     if (!m || !m.HEAPU8 || ram.length < 256) return;
 
     const PROBE_LEN = 32;
+    const hasRef = Boolean(stableRamA && stableRamA.length === ram.length);
     const isTrivial = (off: number): boolean => {
       const first = ram[off];
       let same = true;
@@ -992,14 +1062,21 @@ export class LibretroWasmCore implements EmulatorCore {
       }
       return same;
     };
+    const isStableMatch = (off: number): boolean => {
+      if (!hasRef || !stableRamA) return true;
+      for (let i = 0; i < PROBE_LEN; i++) {
+        if (ram[off + i] !== stableRamA[off + i]) return false;
+      }
+      return true;
+    };
 
     const probes: Array<{ offset: number; bytes: Uint8Array }> = [];
-    const addProbeNear = (targetOff: number) => {
+    const addProbeNear = (targetOff: number, requireStable = true) => {
       const aligned = targetOff & ~3;
       const maxOff = ram.length - PROBE_LEN;
-      for (let delta = 0; delta <= Math.min(4096, maxOff); delta += 32) {
+      for (let delta = 0; delta <= Math.min(8192, maxOff); delta += 32) {
         const cand = aligned + delta;
-        if (cand >= 0 && cand <= maxOff && !isTrivial(cand)) {
+        if (cand >= 0 && cand <= maxOff && !isTrivial(cand) && (!requireStable || isStableMatch(cand))) {
           if (!probes.some((p) => Math.abs(p.offset - cand) < PROBE_LEN)) {
             probes.push({ offset: cand, bytes: ram.slice(cand, cand + PROBE_LEN) });
             return;
@@ -1009,22 +1086,45 @@ export class LibretroWasmCore implements EmulatorCore {
     };
 
     if (this.consoleType === 'ps1') {
-      addProbeNear(0x00a0);
-      addProbeNear(Math.floor(ram.length * 0.12));
-      addProbeNear(Math.floor(ram.length * 0.42));
-      addProbeNear(Math.floor(ram.length * 0.72));
+      addProbeNear(0x00a0, true);
+      addProbeNear(Math.floor(ram.length * 0.12), true);
+      addProbeNear(Math.floor(ram.length * 0.42), true);
+      addProbeNear(Math.floor(ram.length * 0.72), true);
+    } else if (this.consoleType === 'nes') {
+      // Skip volatile zero-page $0000..$00FF for stable probes so active gameplay vars don't break locks
+      addProbeNear(0x0100, true);
+      addProbeNear(0x0300, true);
+      addProbeNear(0x0500, true);
+      addProbeNear(0x0680, true);
+      if (probes.length < 2) {
+        addProbeNear(0x0100, false);
+        addProbeNear(0x0400, false);
+      }
     } else {
-      addProbeNear(0x0040);
-      addProbeNear(Math.floor(ram.length * 0.2));
-      addProbeNear(Math.floor(ram.length * 0.5));
-      addProbeNear(Math.floor(ram.length * 0.78));
+      addProbeNear(0x0040, true);
+      addProbeNear(Math.floor(ram.length * 0.2), true);
+      addProbeNear(Math.floor(ram.length * 0.5), true);
+      addProbeNear(Math.floor(ram.length * 0.78), true);
     }
 
+    if (probes.length < 2) {
+      addProbeNear(Math.floor(ram.length * 0.25), false);
+      addProbeNear(Math.floor(ram.length * 0.6), false);
+    }
     if (probes.length < 2) {
       this.heapCalibState = 'failed';
       return;
     }
-    await this.locateProbesInHeap(probes, ram.length, ram);
+
+    let volatileCheck: { prevRam: Uint8Array; offsets: number[] } | undefined;
+    if (hasRef && stableRamA) {
+      const offsets: number[] = [];
+      for (let i = 0; i < ram.length && offsets.length < 8; i++) {
+        if (ram[i] !== stableRamA[i]) offsets.push(i);
+      }
+      volatileCheck = { prevRam: stableRamA, offsets };
+    }
+    await this.locateProbesInHeap(probes, ram.length, ram, volatileCheck);
   }
 
   public readRamByte(addr: number): number | null {
@@ -1076,6 +1176,121 @@ export class LibretroWasmCore implements EmulatorCore {
     };
   }
 
+  private async extractRamFromState(bytes: Uint8Array): Promise<Uint8Array | null> {
+    if (bytes.byteLength < 256) return null;
+    let raw = bytes;
+    if (raw[0] === 0x1f && raw[1] === 0x8b && typeof DecompressionStream === 'function') {
+      const ds = new DecompressionStream('gzip');
+      const buf = await new Response(new Blob([raw as any]).stream().pipeThrough(ds)).arrayBuffer();
+      raw = new Uint8Array(buf);
+    } else if (raw[0] === 0x78 && typeof DecompressionStream === 'function') {
+      try {
+        const ds = new DecompressionStream('deflate');
+        const buf = await new Response(new Blob([raw as any]).stream().pipeThrough(ds)).arrayBuffer();
+        raw = new Uint8Array(buf);
+      } catch {}
+    }
+    if (this.consoleType === 'nes') {
+      // FCEUmm FCS chunk: "RAM\0" + LE32(2048) = [0x52,0x41,0x4D,0x00,0x00,0x08,0x00,0x00]
+      const sig = [0x52, 0x41, 0x4d, 0x00, 0x00, 0x08, 0x00, 0x00];
+      for (let i = 0; i <= raw.length - 8 - 2048; i++) {
+        if (
+          raw[i] === sig[0] &&
+          raw[i + 1] === sig[1] &&
+          raw[i + 2] === sig[2] &&
+          raw[i + 3] === sig[3] &&
+          raw[i + 4] === sig[4] &&
+          raw[i + 5] === sig[5] &&
+          raw[i + 6] === sig[6] &&
+          raw[i + 7] === sig[7]
+        ) {
+          this.cachedRamOffset = i + 8;
+          return raw.slice(i + 8, i + 8 + 2048);
+        }
+      }
+      return null;
+    }
+    if (this.consoleType === 'ps1') {
+      // Exact PS1 psxM (2MB RAM) locator: scan 0..0x20000 for PS1 BIOS kernel stubs at 0xA0/0xB0/0xC0!
+      const ramLen = 0x200000;
+      const readU32 = (off: number) =>
+        (raw[off] | (raw[off + 1] << 8) | (raw[off + 2] << 16) | (raw[off + 3] << 24)) >>> 0;
+      const maxScan = Math.min(0x20000, raw.length - ramLen);
+      let bestOff = -1;
+      let bestScore = 0;
+
+      for (let off = 0; off <= maxScan; off += 4) {
+        let score = 0;
+        if (readU32(off + 0x00a8) === 0x01000008) score += 5;
+        if (readU32(off + 0x00b8) === 0x01000008) score += 5;
+        if (readU32(off + 0x00c8) === 0x01000008) score += 5;
+        if (score >= 10) {
+          for (const vec of [0x00a0, 0x00b0, 0x00c0]) {
+            const w = readU32(off + vec);
+            const hi = (w >>> 16) & 0xffff;
+            if (hi === 0x3c08 || hi === 0x3c1a || (w >>> 26) === 0x02) score += 2;
+            if (readU32(off + vec + 12) === 0) score += 1;
+          }
+          if (score > bestScore) {
+            bestScore = score;
+            bestOff = off;
+          }
+        }
+      }
+
+      if (bestOff < 0) {
+        for (let off = 0; off <= Math.min(0x10000, maxScan); off++) {
+          let score = 0;
+          for (const vec of [0x00a0, 0x00b0, 0x00c0]) {
+            const w = readU32(off + vec);
+            const hi = (w >>> 16) & 0xffff;
+            if (hi === 0x3c08 || (w >>> 26) === 0x02) score += 3;
+          }
+          if (score >= 9 && readU32(off + 0x00ac) === 0 && readU32(off + 0x00bc) === 0) {
+            bestOff = off;
+            break;
+          }
+        }
+      }
+
+      if (bestOff >= 0) {
+        this.cachedRamOffset = bestOff;
+        return raw.slice(bestOff, bestOff + ramLen);
+      }
+      return null;
+    }
+    if (this.consoleType === 'snes') {
+      const target = [0x52, 0x41, 0x4d, 0x3a, 0x31, 0x33, 0x31, 0x30, 0x37, 0x32, 0x3a];
+      const ramLen = 131072;
+      for (let i = 0; i <= raw.length - target.length - ramLen; i++) {
+        let ok = true;
+        for (let j = 0; j < target.length; j++) {
+          if (raw[i + j] !== target[j]) { ok = false; break; }
+        }
+        if (ok) {
+          this.cachedRamOffset = i + target.length;
+          return raw.slice(i + target.length, i + target.length + ramLen);
+        }
+      }
+      return null;
+    }
+    if (this.consoleType === 'sega') {
+      const ramLen = 0x10000;
+      const gpgx = raw[0] === 0x47 && raw[1] === 0x50 && raw[2] === 0x47 && raw[3] === 0x58;
+      const off = gpgx ? 0x10 : 0;
+      if (raw.length >= off + ramLen) {
+        this.cachedRamOffset = off;
+        return raw.slice(off, off + ramLen);
+      }
+      return null;
+    }
+    if (this.consoleType === 'gba' && raw.length >= 0x40000) {
+      this.cachedRamOffset = 0;
+      return raw.slice(0, 0x40000);
+    }
+    return null;
+  }
+
   public async refreshRamSnapshot(allowSavestateFallback = true): Promise<void> {
     if (this.ramRefreshInFlight || this.destroyed || !this.nostalgist) return;
     const m = this.emscriptenModule;
@@ -1084,6 +1299,7 @@ export class LibretroWasmCore implements EmulatorCore {
         const ptr = Number((m._retro_get_memory_data || m.retro_get_memory_data)(2)) >>> 0;
         if (ptr > 0) {
           this.ramCalibSource = 'direct';
+          this.ramCalibAttempts = 0;
           return;
         }
       } catch {}
@@ -1092,144 +1308,48 @@ export class LibretroWasmCore implements EmulatorCore {
       this.verifyHeapRamIfNeeded();
       if (this.heapRamPtr > 0) return;
     }
+    if (!this.canRetryRamCalibration()) return;
+
     this.ramRefreshInFlight = true;
+    this.ramCalibAttempts++;
+    const backoffs = [5000, 12000, 30000];
+    this.ramCalibNextTryAt = Date.now() + backoffs[Math.min(backoffs.length - 1, this.ramCalibAttempts - 1)];
     try {
       // Primary path: RetroArch native READ_CORE_MEMORY command (zero savestate hitch, works in solo & online!)
       const cmdOk = await this.calibrateHeapViaCommand();
       if (cmdOk && (this.heapRamPtr > 0 || this.consoleType === 'nes')) {
+        if (this.heapRamPtr > 0) this.ramCalibAttempts = 0;
         return;
       }
       if (!allowSavestateFallback) return;
 
-      let bytes = this.supportsFastRollback ? this.saveStateSync() : new Uint8Array(0);
-      if (bytes.byteLength < 256) {
-        bytes = await this.saveStateAsync();
-      }
-      if (bytes.byteLength < 256) return;
+      const grabState = async () => {
+        let bytes = this.supportsFastRollback ? this.saveStateSync() : new Uint8Array(0);
+        if (bytes.byteLength < 256) bytes = await this.saveStateAsync();
+        return bytes;
+      };
+
+      const bytesA = await grabState();
+      const ramA = await this.extractRamFromState(bytesA);
+      if (!ramA || this.destroyed) return;
       this.ramCalibSource = 'savestate';
-      let raw = bytes;
-      if (raw[0] === 0x1f && raw[1] === 0x8b && typeof DecompressionStream === 'function') {
-        const ds = new DecompressionStream('gzip');
-        const buf = await new Response(new Blob([raw as any]).stream().pipeThrough(ds)).arrayBuffer();
-        raw = new Uint8Array(buf);
-      } else if (raw[0] === 0x78 && typeof DecompressionStream === 'function') {
-        try {
-          const ds = new DecompressionStream('deflate');
-          const buf = await new Response(new Blob([raw as any]).stream().pipeThrough(ds)).arrayBuffer();
-          raw = new Uint8Array(buf);
-        } catch {}
-      }
-      if (this.consoleType === 'nes') {
-        // FCEUmm FCS chunk: "RAM\0" + LE32(2048) = [0x52,0x41,0x4D,0x00,0x00,0x08,0x00,0x00]
-        const sig = [0x52, 0x41, 0x4d, 0x00, 0x00, 0x08, 0x00, 0x00];
-        for (let i = 0; i <= raw.length - 8 - 2048; i++) {
-          if (
-            raw[i] === sig[0] &&
-            raw[i + 1] === sig[1] &&
-            raw[i + 2] === sig[2] &&
-            raw[i + 3] === sig[3] &&
-            raw[i + 4] === sig[4] &&
-            raw[i + 5] === sig[5] &&
-            raw[i + 6] === sig[6] &&
-            raw[i + 7] === sig[7]
-          ) {
-            this.cachedRam = raw.slice(i + 8, i + 8 + 2048);
-            this.cachedRamLen = 2048;
-            if (this.heapRamPtr === 0) void this.locateRamInHeap(this.cachedRam);
-            return;
-          }
-        }
-      } else if (this.consoleType === 'ps1') {
-        // Exact PS1 psxM (2MB RAM) locator: scan 0..0x20000 for PS1 BIOS kernel stubs at 0xA0/0xB0/0xC0!
-        const ramLen = 0x200000;
-        const readU32 = (off: number) =>
-          (raw[off] | (raw[off + 1] << 8) | (raw[off + 2] << 16) | (raw[off + 3] << 24)) >>> 0;
-        const maxScan = Math.min(0x20000, raw.length - ramLen);
-        let bestOff = -1;
-        let bestScore = 0;
+      this.cachedRam = ramA;
+      this.cachedRamLen = ramA.length;
 
-        // Pass 1: Fast scan for exact MIPS `jr $t0` (0x01000008) at +0xA8, +0xB8, +0xC8 (present on every PS1 BIOS)
-        for (let off = 0; off <= maxScan; off += 4) {
-          let score = 0;
-          if (readU32(off + 0x00a8) === 0x01000008) score += 5;
-          if (readU32(off + 0x00b8) === 0x01000008) score += 5;
-          if (readU32(off + 0x00c8) === 0x01000008) score += 5;
-          if (score >= 10) {
-            // Confirm LUI $t0 / J at 0xA0/0xB0/0xC0 and NOP delay slot at +0xAC/+0xBC/+0xCC
-            for (const vec of [0x00a0, 0x00b0, 0x00c0]) {
-              const w = readU32(off + vec);
-              const hi = (w >>> 16) & 0xffff;
-              if (hi === 0x3c08 || hi === 0x3c1a || (w >>> 26) === 0x02) score += 2;
-              if (readU32(off + vec + 12) === 0) score += 1;
-            }
-            if (score > bestScore) {
-              bestScore = score;
-              bestOff = off;
-            }
-          }
-        }
-
-        // Pass 2: Fallback byte-aligned scan near STv4 PCS header if HLE BIOS uses jmp stubs without jr $t0
-        if (bestOff < 0) {
-          for (let off = 0; off <= Math.min(0x10000, maxScan); off++) {
-            let score = 0;
-            for (const vec of [0x00a0, 0x00b0, 0x00c0]) {
-              const w = readU32(off + vec);
-              const hi = (w >>> 16) & 0xffff;
-              if (hi === 0x3c08 || (w >>> 26) === 0x02) score += 3;
-            }
-            if (score >= 9 && readU32(off + 0x00ac) === 0 && readU32(off + 0x00bc) === 0) {
-              bestOff = off;
-              break;
-            }
-          }
-        }
-
-        if (bestOff >= 0) {
-          this.cachedRamOffset = bestOff;
-          this.cachedRam = raw.slice(bestOff, bestOff + ramLen);
-          this.cachedRamLen = ramLen;
-          if (this.heapRamPtr === 0) void this.locateRamInHeap(this.cachedRam);
-          return;
-        }
-      } else if (this.consoleType === 'snes') {
-        // Snes9x snapshot text block: "RAM:131072:"
-        const target = [0x52, 0x41, 0x4d, 0x3a, 0x31, 0x33, 0x31, 0x30, 0x37, 0x32, 0x3a];
-        const ramLen = 131072;
-        for (let i = 0; i <= raw.length - target.length - ramLen; i++) {
-          let ok = true;
-          for (let j = 0; j < target.length; j++) {
-            if (raw[i + j] !== target[j]) { ok = false; break; }
-          }
-          if (ok) {
-            this.cachedRamOffset = i + target.length;
-            this.cachedRam = raw.slice(i + target.length, i + target.length + ramLen);
-            this.cachedRamLen = ramLen;
-            if (this.heapRamPtr === 0) void this.locateRamInHeap(this.cachedRam);
-            return;
-          }
-        }
-      } else if (this.consoleType === 'sega') {
-        // Genesis Plus GX starts state with 68K work RAM (64KB) after small header ("GPGX" or raw)
-        const ramLen = 0x10000;
-        const gpgx = raw[0] === 0x47 && raw[1] === 0x50 && raw[2] === 0x47 && raw[3] === 0x58;
-        const off = gpgx ? 0x10 : 0;
-        if (raw.length >= off + ramLen) {
-          this.cachedRamOffset = off;
-          this.cachedRam = raw.slice(off, off + ramLen);
-          this.cachedRamLen = ramLen;
-          if (this.heapRamPtr === 0) void this.locateRamInHeap(this.cachedRam);
-        }
-      } else if (this.consoleType === 'gba') {
-        if (raw.length >= 0x40000) {
-          this.cachedRamOffset = 0;
-          this.cachedRam = raw.slice(0, 0x40000);
-          this.cachedRamLen = 0x40000;
-          if (this.heapRamPtr === 0) void this.locateRamInHeap(this.cachedRam);
-        }
+      // Take a second snapshot ~400ms later so locateRamInHeap only probes stable bytes & rejects stale savestate copies!
+      await new Promise<void>((r) => setTimeout(r, 400));
+      if (this.destroyed) return;
+      const bytesB = await grabState();
+      const ramB = await this.extractRamFromState(bytesB);
+      if (ramB && !this.destroyed) {
+        this.cachedRam = ramB;
+        this.cachedRamLen = ramB.length;
+        if (this.heapRamPtr === 0) await this.locateRamInHeap(ramB, ramA);
+      } else if (this.heapRamPtr === 0) {
+        await this.locateRamInHeap(ramA);
       }
     } catch {
-      // Non-fatal: score polling retries on the next tick
+      // Non-fatal: bounded backoff retries up to maxRamCalibAttempts
     } finally {
       this.ramRefreshInFlight = false;
     }

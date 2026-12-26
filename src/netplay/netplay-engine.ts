@@ -357,7 +357,8 @@ export class NetplayEngine {
 
     if (now - this.lastFpsUpdateTime >= 500) {
       const elapsedSec = (now - this.lastFpsUpdateTime) / 1000;
-      this.stats.fps = Math.round(this.fpsFrameCounter / elapsedSec);
+      const realFps = typeof this.core.getRealFps === 'function' ? this.core.getRealFps() : null;
+      this.stats.fps = realFps !== null ? realFps : Math.round(this.fpsFrameCounter / elapsedSec);
       this.stats.currentFrame = this.currentFrame;
       this.stats.remoteFrame = Math.max(0, this.highestRemoteFrame);
       this.stats.packetsSent = this.transport.packetsSent;

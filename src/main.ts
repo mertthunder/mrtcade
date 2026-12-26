@@ -319,6 +319,7 @@ class Mrtcade {
   private openTournamentsPageFn: (() => void) | null = null;
   private openRemotePlayPageFn: (() => void) | null = null;
   private renderDownloadsPageFn: (() => void) | null = null;
+  private clearSettingsSearchFn: (() => void) | null = null;
   private manualRomRequiredName = '';
   private station = new StationManager();
   private bigPicture!: BigPictureController;
@@ -522,6 +523,7 @@ class Mrtcade {
     this.bindPcCoresUi();
     this.bindAndroidErgonomics();
     this.bindNormalModeRail();
+    this.bindDownloadsModal();
 
     this.populateThemeSelect();
     this.populateIntroSelect();
@@ -544,8 +546,7 @@ class Mrtcade {
       this.renderHubGrid();
       if (this.bigPicture?.isActive()) this.bigPicture.renderCurrentTab();
     });
-    // Bind unified live Downloads tracker (Steam appmanifest_*.acf + ROM downloads)
-    this.bindDownloadsModal();
+    // Unified live Downloads tracker is bound in constructor; attach Station callback here.
     downloadManager.bindStation(this.station, (completedAppId) => {
       // Refresh owned Steam list & Station installed games when a Steam download finishes!
       const hit = this.flibSteamItems.find((g) => g.appId === completedAppId);
@@ -3186,6 +3187,8 @@ class Mrtcade {
       { id: 'gba', label: 'GBA' },
       { id: 'sega', label: 'SEGA' },
       { id: 'ps1', label: 'PS1' },
+      { id: 'ps2', label: 'PS2' },
+      { id: 'xbox', label: 'Xbox' },
       { id: 'flash', label: 'Flash' },
     ];
     const steamCats = [
@@ -3304,11 +3307,11 @@ class Mrtcade {
         const filtered = q
           ? list.filter((g) => `${g.title} ${g.consoleType} ${g.description} ${g.tags.join(' ')}`.toLowerCase().includes(q))
           : list;
-        countEl.textContent = `${filtered.length} özel oyun · mrtcade Sunucu Kütüphanesi`;
+        countEl.textContent = tr(this.settings.lang, 'archCustomCountFmt').replace('{n}', String(filtered.length));
         statusEl.textContent =
           filtered.length > 0
-            ? 'Admin panelinden eklenen tüm konsol oyunları tek tıkla indirilir ve arkadaşınla eşitlenir.'
-            : 'Henüz bu konsolda özel oyun eklenmemiş. Admin Paneli → 09 · Oyun Kütüphanesi üzerinden ekleyebilirsin.';
+            ? tr(this.settings.lang, 'archCustomHasItems')
+            : tr(this.settings.lang, 'archCustomEmpty');
         this.renderCustomArchiveCards(filtered);
         moreBtn.classList.add('hidden');
         return;
@@ -3332,11 +3335,13 @@ class Mrtcade {
             cachedHash: c.hash,
             cachedSize: c.size,
           }));
-          countEl.textContent = `${this.flibNesItems.length} önbelleklenmiş ${labelUpper} oyunu`;
+          countEl.textContent = tr(this.settings.lang, 'archCachedCountFmt')
+            .replace('{n}', String(this.flibNesItems.length))
+            .replace('{con}', labelUpper);
           statusEl.textContent =
             this.flibNesItems.length > 0
-              ? `Önbellekteki ${labelUpper} oyunları indirme olmadan anında açılır.`
-              : `Henüz önbellekte ${labelUpper} oyunu yok.`;
+              ? tr(this.settings.lang, 'archCachedHasItems').replace('{con}', labelUpper)
+              : tr(this.settings.lang, 'archCachedEmpty').replace('{con}', labelUpper);
           this.renderNesCards();
           moreBtn.classList.add('hidden');
           return;
@@ -3344,8 +3349,8 @@ class Mrtcade {
 
         const activeCat = NES_CATEGORIES.find((c) => c.id === this.flibCategory);
         statusEl.textContent = this.flibQuery
-          ? `"${this.flibQuery}" ${labelUpper} arşivinde aranıyor…`
-          : `${activeCat?.label ?? `${labelUpper} Arşivi`} yükleniyor…`;
+          ? tr(this.settings.lang, 'archSearchingFmt').replace('{q}', this.flibQuery).replace('{con}', labelUpper)
+          : tr(this.settings.lang, 'archLoadingCatFmt').replace('{cat}', activeCat?.label ?? labelUpper);
 
         const fetcher = targetCon === 'gba' ? searchGbaArchive : searchNesArchive;
         const { items, pageCurrent, pageTotal, totalCount } = await fetcher({
@@ -3362,7 +3367,7 @@ class Mrtcade {
         statusEl.textContent =
           this.flibNesItems.length > 0
             ? `Bir ${labelUpper} oyununa tıkla — doğrudan indirilir ve arkadaşınla senkron başlar.`
-            : 'Sonuç bulunamadı. Farklı bir anahtar kelime dene veya kendi ROM dosyanı yükle.';
+            : tr(this.settings.lang, 'archNoResults');
 
         this.renderNesCards();
 
@@ -3386,8 +3391,13 @@ class Mrtcade {
             cachedHash: c.hash,
             cachedSize: c.size,
           }));
-          countEl.textContent = `${this.flibPs1Items.length} önbelleklenmiş PS1 diski`;
-          statusEl.textContent = this.flibPs1Items.length > 0 ? 'Önbellekteki PS1 diskleri anında açılır.' : 'Henüz önbellekte PS1 diski yok.';
+          countEl.textContent = tr(this.settings.lang, 'archCachedCountFmt')
+            .replace('{n}', String(this.flibPs1Items.length))
+            .replace('{con}', 'PS1');
+          statusEl.textContent =
+            this.flibPs1Items.length > 0
+              ? tr(this.settings.lang, 'archCachedHasItems').replace('{con}', 'PS1')
+              : tr(this.settings.lang, 'archCachedEmpty').replace('{con}', 'PS1');
           this.renderPs1ArchiveCards();
           moreBtn.classList.add('hidden');
           return;
@@ -3395,8 +3405,8 @@ class Mrtcade {
 
         const activeCat = PS1_CATEGORIES.find((c) => c.id === this.flibCategory);
         statusEl.textContent = this.flibQuery
-          ? `"${this.flibQuery}" PS1 açık arşivinde aranıyor…`
-          : `${activeCat?.label ?? 'PS1 Açık Arşivi'} yükleniyor…`;
+          ? tr(this.settings.lang, 'archSearchingFmt').replace('{q}', this.flibQuery).replace('{con}', 'PS1')
+          : tr(this.settings.lang, 'archLoadingCatFmt').replace('{cat}', activeCat?.label ?? 'PS1');
 
         const { items, total } = await searchPs1Archive({
           query: this.flibQuery,
@@ -3411,7 +3421,7 @@ class Mrtcade {
         statusEl.textContent =
           this.flibPs1Items.length > 0
             ? 'Bir PS1 homebrew veya demo diskine tıkla — otomatik çözümlenip indirilir ve önbelleklenir.'
-            : 'Sonuç bulunamadı. Farklı bir arama terimi dene (ör. "net yaroze", "demo", "homebrew").';
+            : tr(this.settings.lang, 'archNoResults');
         this.renderPs1ArchiveCards();
 
         const hasMore = this.flibPs1Items.length < this.flibTotal && items.length > 0;
@@ -3435,11 +3445,13 @@ class Mrtcade {
           cachedSize: c.size,
         }));
         this.flibTotal = this.flibItems.length;
-        countEl.textContent = `${this.flibTotal} önbelleklenmiş Flash oyunu`;
+        countEl.textContent = tr(this.settings.lang, 'archCachedCountFmt')
+          .replace('{n}', String(this.flibTotal))
+          .replace('{con}', 'Flash');
         statusEl.textContent =
           this.flibTotal > 0
-            ? 'Önbellekteki oyunlar indirme olmadan anında açılır.'
-            : 'Henüz önbellekte Flash oyunu yok. Diğer sekmelerden bir oyun seç!';
+            ? tr(this.settings.lang, 'archCachedHasItems').replace('{con}', 'Flash')
+            : tr(this.settings.lang, 'archCachedEmpty').replace('{con}', 'Flash');
         this.renderFlashCards();
         moreBtn.classList.add('hidden');
         return;
@@ -3447,8 +3459,8 @@ class Mrtcade {
 
       const activeCat = FLASH_CATEGORIES.find((c) => c.id === this.flibCategory);
       statusEl.textContent = this.flibQuery
-        ? `"${this.flibQuery}" aranıyor…`
-        : `${activeCat?.label ?? 'Flash Arşivi'} yükleniyor…`;
+        ? tr(this.settings.lang, 'archSearchingFmt').replace('{q}', this.flibQuery).replace('{con}', 'Flash')
+        : tr(this.settings.lang, 'archLoadingCatFmt').replace('{cat}', activeCat?.label ?? 'Flash');
 
       const { items, total } = await searchFlashArchive({
         query: this.flibQuery,
@@ -3464,7 +3476,7 @@ class Mrtcade {
       statusEl.textContent =
         this.flibItems.length > 0
           ? 'Oynamak için herhangi bir oyuna tıkla — otomatik indirilir ve arkadaşınla senkron başlar.'
-          : 'Sonuç bulunamadı. İngilizce oyun adıyla denemek (ör. "boxhead", "fireboy") daha çok sonuç verir.';
+          : tr(this.settings.lang, 'archNoResults');
 
       this.renderFlashCards();
 
@@ -3473,12 +3485,9 @@ class Mrtcade {
       moreBtn.disabled = false;
       moreBtn.textContent = tr(this.settings.lang, 'archMoreBtn');
     } catch (err: any) {
-      statusEl.textContent = `Arşiv bağlantı hatası: ${err?.message ?? err}`;
+      statusEl.textContent = tr(this.settings.lang, 'archNetErrorFmt').replace('{err}', String(err?.message ?? err));
       if (!append) {
-        $('flib-grid').innerHTML =
-          mode === 'nes'
-            ? '<div class="flib-empty">Homebrew Hub bağlantısı kurulamadı. İnternet bağlantını kontrol et veya kendi .nes dosyanı yükle.</div>'
-            : '<div class="flib-empty">Internet Archive bağlantısı kurulamadı. İnternet bağlantını kontrol et veya Önbellek sekmesine bak.</div>';
+        $('flib-grid').innerHTML = `<div class="flib-empty">${tr(this.settings.lang, 'archOfflineFallback')}</div>`;
       }
       moreBtn.disabled = false;
       moreBtn.textContent = tr(this.settings.lang, 'btnRetry');
@@ -4297,7 +4306,7 @@ class Mrtcade {
     $('btn-settings').addEventListener('click', () => this.openSettings());
     $('btn-open-controls').addEventListener('click', () => this.openSettings('keys'));
     $('btn-close-settings').addEventListener('click', () => this.dialog.close());
-    initSettingsSearch(this.psDlg, {
+    this.clearSettingsSearchFn = initSettingsSearch(this.psDlg, {
       onOpenOsk: (el) => bigPictureOsk.open(el),
       restoreActiveTab: () => {
         const active = this.psDlg.querySelector<HTMLElement>('.ps-rail [data-tab].active')?.dataset.tab || 'display';
@@ -4305,7 +4314,7 @@ class Mrtcade {
           p.classList.toggle('active', p.dataset.panel === active)
         );
       },
-    });
+    }).clear;
     hydrateSavedWorkshopTheme();
     document.getElementById('btn-open-workshop')?.addEventListener('click', () => {
       void openCommunityWorkshopModal(this.settings.serverUrl || '');
@@ -4396,34 +4405,6 @@ class Mrtcade {
         if (this.bigPicture?.isActive()) return;
         const t = e.target as HTMLElement | null;
         if (!t || t.closest('#touch-gamepad, canvas, #btn-preview-click-sfx')) return;
-        const hit = t.closest<HTMLElement>('.nm-nav-item, .ps-rail [data-tab], .btn, .ws-device-pill, .bp-filter-pill');
-        if (!hit) return;
-        const isTab = Boolean(hit.matches('.nm-nav-item, .ps-rail [data-tab], .ws-device-pill, .bp-filter-pill'));
-        playGlobalUiSfx(
-          isTab ? 'tab' : 'select',
-          this.settings.volume,
-          this.settings.muted,
-          this.settings.bpUiSfx,
-          this.settings.uiSfxPack || 'console-glass'
-        );
-      },
-      { passive: true }
-    );
-    document.getElementById('btn-preview-click-sfx')?.addEventListener('click', () => {
-      const pack = this.settings.uiSfxPack || 'console-glass';
-      const seq: Array<'move' | 'select' | 'tab' | 'back'> = ['move', 'select', 'tab', 'back'];
-      seq.forEach((k, i) => {
-        window.setTimeout(() => {
-          playGlobalUiSfx(k, this.settings.volume, this.settings.muted, true, pack);
-        }, i * 115);
-      });
-    });
-    document.addEventListener(
-      'click',
-      (e) => {
-        if (this.bigPicture?.isActive()) return;
-        const t = e.target as HTMLElement | null;
-        if (!t || t.closest('#touch-gamepad, canvas, #btn-preview-click-sfx')) return;
         const hit = t.closest<HTMLElement>('.nm-rail-btn, .nm-nav-item, .ps-rail [data-tab], .btn, .ws-device-pill, .bp-filter-pill');
         if (!hit) return;
         const isTab = Boolean(hit.matches('.nm-rail-btn, .nm-nav-item, .ps-rail [data-tab], .ws-device-pill, .bp-filter-pill'));
@@ -4468,6 +4449,7 @@ class Mrtcade {
       return;
     }
     this.unmountSettingsFromBigPicture();
+    this.clearSettingsSearchFn?.();
     this.populateThemeSelect();
     this.populateIntroSelect();
     this.populatePadSelect();
@@ -5068,6 +5050,7 @@ class Mrtcade {
 
   private showTab(name: string): void {
     this.stopListening();
+    this.clearSettingsSearchFn?.();
     const tabs = Array.from(this.psDlg.querySelectorAll<HTMLElement>('[data-tab]'));
     let activeLabel = '';
     tabs.forEach((t) => {
@@ -5078,6 +5061,8 @@ class Mrtcade {
     this.psDlg.querySelectorAll<HTMLElement>('[data-panel]').forEach((p) =>
       p.classList.toggle('active', p.dataset.panel === name)
     );
+    const psBody = this.psDlg.querySelector<HTMLElement>('.dlg-body.ps-content');
+    if (psBody) psBody.scrollTop = 0;
     const sub = document.getElementById('ps-active-cat-label');
     if (sub && activeLabel) sub.textContent = activeLabel;
     if (window.innerWidth <= 820) this.psDlg.classList.add('mobile-detail');
@@ -5132,6 +5117,9 @@ class Mrtcade {
       bpOverscan: pct(s.bpOverscan ?? 0),
       bpBgVideoVolume: pct(s.bpBgVideoVolume ?? 30),
       bpBgVideoBlur: `${s.bpBgVideoBlur ?? 8}px`,
+      rpBitrateMbps: `${s.rpBitrateMbps ?? 12} Mbps`,
+      rpJpegQuality: pct(s.rpJpegQuality ?? 78),
+      rpAudioVolume: pct(s.rpAudioVolume ?? 100),
       touchOpacity: pct(s.touchOpacity ?? 72),
       deadzone: pct(s.deadzone),
       frameDelay: `${s.frameDelay} ${tr(s.lang, 'outFrameShort')} · ${Math.round(s.frameDelay * 16.67)} ms`,
@@ -5177,6 +5165,26 @@ class Mrtcade {
       case 'bpBgVideoBlur':
         this.bigPicture?.applyVideoSettings();
         break;
+      case 'uiSfxPack':
+        playGlobalUiSfx('select', s.volume, s.muted, true, s.uiSfxPack || 'console-glass');
+        break;
+      case 'bpLayout':
+        this.bigPicture?.applyLayout();
+        break;
+      case 'bpDynamicAccent':
+        if (this.bigPicture?.isActive()) this.bigPicture.renderCurrentTab();
+        break;
+      case 'speedrunTimer':
+        this.toggleSpeedrunHud(Boolean(s.speedrunTimer));
+        break;
+      case 'normalHoverPreview':
+        if (!s.normalHoverPreview) this.closeHubPreviewDrawer();
+        break;
+      case 'rpDirectP2POnly': {
+        const chk = document.getElementById('rp-direct-p2p-chk') as HTMLInputElement | null;
+        if (chk) chk.checked = Boolean(s.rpDirectP2POnly);
+        break;
+      }
       case 'scanlines':
       case 'scanlineStrength':
       case 'videoFilter':
@@ -5185,9 +5193,6 @@ class Mrtcade {
       case 'contrast':
       case 'saturation':
       case 'cinemaFocus':
-      case 'uiSfxPack':
-        playGlobalUiSfx('select', s.volume, s.muted, true, s.uiSfxPack || 'console-glass');
-        break;
       case 'bpUiSfx':
       case 'bpAutoGamepad':
       case 'bpOverscan':
@@ -7195,30 +7200,7 @@ class Mrtcade {
         const needPad = this.activeView === 'play' && this.consoleType === 'ps2' && pads.length === 0;
         ps2Banner.classList.toggle('hidden', !needPad);
       }
-      const activePsTab = this.psDlg.querySelector<HTMLElement>('[data-tab].active');
-    const activeCatLbl = document.getElementById('ps-active-cat-label');
-    if (activePsTab && activeCatLbl) {
-      activeCatLbl.textContent = activePsTab.textContent?.trim() || activePsTab.dataset.tab || '';
-    }
-    const pubBtn = document.getElementById('btn-toggle-room-public');
-    if (pubBtn) {
-      pubBtn.textContent = tr(lang, this.settings.publicRoom ? 'btnPublicLobbyOn' : 'btnPublicLobbyOff');
-    }
-    const specBtn = document.getElementById('btn-toggle-room-spectate');
-    if (specBtn) {
-      const specOn = this.settings.allowSpectators !== false;
-      specBtn.textContent = tr(lang, specOn ? 'btnSpectatorsOn' : 'btnSpectatorsOff');
-    }
-    const gdBadge = document.getElementById('gdrive-status-badge');
-    if (gdBadge) {
-      const ok = gdriveCloudSaves.isConnected();
-      const email = gdriveCloudSaves.getAccountEmail() || this.settings.gdriveEmail || '';
-      gdBadge.textContent = ok
-        ? `${tr(lang, 'gdriveConnectedPrefix')} · ${email || 'Google Drive'}`
-        : tr(lang, 'gdriveNotConnected');
-    }
-    this.updateProfileBadge();
-    if (this.dialog.open) this.populatePadSelect();
+      if (this.dialog.open) this.populatePadSelect();
     };
     window.addEventListener('gamepadconnected', update);
     window.addEventListener('gamepaddisconnected', update);
@@ -7277,10 +7259,17 @@ class Mrtcade {
     el.className = 'status-line' + (tone === 'info' ? '' : ` ${tone}`);
     const ssoText = document.getElementById('sso-text');
     const ssoTitle = document.getElementById('sso-title');
-    if (ssoText) ssoText.textContent = text;
+    const ledWait = $('conn-led').classList.contains('wait');
+    const isActiveNet =
+      this.connected ||
+      Boolean(this.activeHostedRoomCode) ||
+      this.remotePlayMode !== 'none' ||
+      Boolean(this.spectatingPc) ||
+      ledWait;
+    if (ssoText && (isActiveNet || tone !== 'info')) ssoText.textContent = text;
     if (ssoTitle && tone === 'err') ssoTitle.textContent = tr(this.settings.lang, 'ssoConnError');
     else if (ssoTitle && tone === 'ok') ssoTitle.textContent = tr(this.settings.lang, 'ssoSyncing');
-    else if (ssoTitle && !this.currentRom && this.remotePlayMode === 'none') {
+    else if (ssoTitle && !this.currentRom && isActiveNet) {
       ssoTitle.textContent = tr(this.settings.lang, 'ssoConnecting');
     }
     this.updateStageStatusOverlay();
@@ -7294,6 +7283,25 @@ class Mrtcade {
       Boolean(this.currentRom && this.core) ||
       ((this.remotePlayMode === 'guest' || Boolean(this.spectatingPc)) && Boolean(this.remoteVideo.srcObject));
     const show = this.activeView === 'play' && (forceShow || Boolean(this.manualRomRequiredName) || !hasVisual);
+    const ledEl = $('conn-led');
+    const isActiveNetwork = Boolean(
+      forceShow ||
+      this.connected ||
+      this.activeHostedRoomCode ||
+      this.remotePlayMode !== 'none' ||
+      this.spectatingPc ||
+      this.manualRomRequiredName ||
+      ledEl.classList.contains('wait') ||
+      ledEl.classList.contains('err')
+    );
+    ov.querySelector('.sso-spinner')?.classList.toggle('hidden', !isActiveNetwork);
+    ov.classList.toggle('sso-idle', !isActiveNetwork);
+    if (show && !isActiveNetwork) {
+      const ssoTitle = document.getElementById('sso-title');
+      const ssoText = document.getElementById('sso-text');
+      if (ssoTitle) ssoTitle.textContent = tr(this.settings.lang, 'ssoIdleTitle');
+      if (ssoText) ssoText.textContent = tr(this.settings.lang, 'ssoIdleSub');
+    }
     ov.classList.toggle('hidden', !show);
   }
 
@@ -7643,7 +7651,7 @@ class Mrtcade {
       if (this.currentRom) {
         void this.createOffer();
       } else {
-        this.setStatus('Oda kurmak için önce bir oyun seç.', 'warn');
+        this.setStatus(tr(this.settings.lang, 'heroSelectGameFirst'), 'warn');
       }
     });
 
@@ -8028,8 +8036,8 @@ class Mrtcade {
         : `<div class="hub-hero-disc"><span>${feat.consoleType.toUpperCase()}</span></div>`;
       savesEl.classList.add('hidden');
     } else {
-      titleEl.textContent = 'mrtcade v3.1';
-      conEl.textContent = 'NES · SNES · GBA · SEGA · PS1 · FLASH';
+      titleEl.textContent = 'mrtcade v3.4';
+      conEl.textContent = 'NES · SNES · GBA · SEGA · PS1 · PS2 · XBOX · FLASH';
       timeEl.textContent = tr(this.settings.lang, 'hubHeroReady');
       subEl.textContent = tr(this.settings.lang, 'hubHeroDefaultSub');
       applyHeroCoverBackdrop('');
@@ -8509,12 +8517,13 @@ class Mrtcade {
     const grid = $('flib-grid');
     grid.innerHTML = '';
     if (items.length === 0) {
-      grid.innerHTML = '<div class="flib-empty">Bu kategoride özel oyun bulunamadı.</div>';
+      grid.innerHTML = `<div class="flib-empty">${tr(this.settings.lang, 'archCustomEmpty')}</div>`;
       return;
     }
     for (const item of items) {
-      const card = document.createElement('button');
-      card.type = 'button';
+      const card = document.createElement('div');
+      card.setAttribute('role', 'button');
+      card.tabIndex = 0;
       card.className = 'fcard';
       const thumb = document.createElement('div');
       thumb.className = 'fcard-thumb';
@@ -8551,12 +8560,11 @@ class Mrtcade {
       t.textContent = item.title;
       const m = document.createElement('div');
       m.className = 'fcard-meta';
-      m.textContent = item.description || (item.tags.length ? item.tags.join(' · ') : 'mrtcade Özel');
-      info.append(t, m);
+      m.textContent = item.description || (item.tags.length ? item.tags.join(' · ') : tr(this.settings.lang, 'archCustomTag'));
       const dlOnlyBtn = document.createElement('button');
       dlOnlyBtn.type = 'button';
       dlOnlyBtn.className = 'btn btn-sm btn-ghost fcard-dl-only';
-      dlOnlyBtn.textContent = 'Download Only';
+      dlOnlyBtn.textContent = tr(this.settings.lang, 'archDownloadOnly');
       dlOnlyBtn.style.cssText = 'margin-top:6px;padding:3px 9px;font-size:10.5px;align-self:flex-start;';
       dlOnlyBtn.addEventListener('click', (ev) => {
         ev.stopPropagation();
@@ -8566,13 +8574,20 @@ class Mrtcade {
 
       card.append(thumb, info);
       card.addEventListener('click', () => void this.launchCustomServerGame(item, card, thumb));
+      card.addEventListener('keydown', (ev) => {
+        if (ev.target !== card) return;
+        if (ev.key === 'Enter' || ev.key === ' ') {
+          ev.preventDefault();
+          void this.launchCustomServerGame(item, card, thumb);
+        }
+      });
       grid.appendChild(card);
     }
   }
 
   private async launchCustomServerGame(
     item: CustomServerGameItem,
-    card?: HTMLButtonElement,
+    card?: HTMLElement,
     thumb?: HTMLDivElement,
     opts?: { downloadOnly?: boolean }
   ): Promise<void> {
@@ -9789,14 +9804,18 @@ class Mrtcade {
             try {
               modal?.classList.add('hidden');
               const ok = await this.hostTournamentMatch(tItem, tid, mid, setMsg);
+              const inModal = Boolean(modal && document.getElementById('tournaments-card')?.parentElement === modal);
               if (!ok) {
-                modal?.classList.remove('hidden');
+                if (inModal) modal?.classList.remove('hidden');
+                else if (this.activeView !== 'tournaments') this.setView('tournaments');
                 setMsg('Match room not started. Pick the game and try Host Match again.', '#fbbf24');
               } else {
                 void refresh();
               }
             } catch (e: any) {
-              modal?.classList.remove('hidden');
+              const inModal = Boolean(modal && document.getElementById('tournaments-card')?.parentElement === modal);
+              if (inModal) modal?.classList.remove('hidden');
+              else if (this.activeView !== 'tournaments') this.setView('tournaments');
               setMsg(String(e?.message || e), 'var(--hot)');
             }
           });
@@ -9812,7 +9831,9 @@ class Mrtcade {
               modal?.classList.add('hidden');
               const ok = await this.hostTournamentMatch(tItem, tid, mid, setMsg);
               if (!ok) {
-                modal?.classList.remove('hidden');
+                const inModal = Boolean(modal && document.getElementById('tournaments-card')?.parentElement === modal);
+                if (inModal) modal?.classList.remove('hidden');
+                else if (this.activeView !== 'tournaments') this.setView('tournaments');
                 setMsg('Room cleared. Pick the game and click Host Match.', '#fbbf24');
               }
               void refresh();
@@ -9889,6 +9910,7 @@ class Mrtcade {
         clearInterval(autoRefreshTimer);
         autoRefreshTimer = null;
       }
+      if (this.activeView === 'tournaments') this.setView('hub');
     };
 
     const tabActive = document.getElementById('btn-tourn-tab-active');
@@ -10066,6 +10088,8 @@ class Mrtcade {
     this.lastRamSnapAt = 0;
     const scorePill = document.getElementById('stage-score-pill');
     const scoreVal = document.getElementById('stage-score-val');
+    if (scorePill) scorePill.classList.add('hidden');
+    if (scoreVal) scoreVal.textContent = '0';
     let polling = false;
     this.liveScoreTimer = window.setInterval(async () => {
       if (polling) return;
@@ -10073,10 +10097,10 @@ class Mrtcade {
       if (Date.now() - this.liveScoreBootAt < 2500) return;
       polling = true;
       try {
-        // Skip periodic snapshots once heap-pointer calibration has live RAM!
+        // Skip periodic snapshots once heap-pointer calibration has live RAM or retries exhausted.
         // Uses zero-hitch READ_CORE_MEMORY first (safe even online); savestate fallback only when solo.
-        if (this.core instanceof LibretroWasmCore && !this.core.hasLiveRam()) {
-          const snapEveryMs = this.currentRom.consoleType === 'ps1' ? 6000 : 2000;
+        if (this.core instanceof LibretroWasmCore && this.core.canRetryRamCalibration()) {
+          const snapEveryMs = this.currentRom.consoleType === 'ps1' ? 6000 : 4000;
           const nowMs = Date.now();
           if (this.lastRamSnapAt === 0 || nowMs - this.lastRamSnapAt >= snapEveryMs) {
             this.lastRamSnapAt = nowMs;
@@ -10221,9 +10245,6 @@ class Mrtcade {
       hud.addEventListener('pointercancel', endDrag);
     }
 
-    document.getElementById('s-speedrun-timer')?.addEventListener('change', (e) => {
-      this.toggleSpeedrunHud(Boolean((e.target as HTMLInputElement).checked));
-    });
     document.getElementById('btn-speedrun-toggle')?.addEventListener('click', () => this.toggleSpeedrunHud());
     document.getElementById('bp-ov-speedrun')?.addEventListener('click', () => {
       this.toggleSpeedrunHud();
@@ -10242,13 +10263,7 @@ class Mrtcade {
       this.renderSpeedrunHud();
     });
     document.getElementById('sr-btn-hide')?.addEventListener('click', () => {
-      this.settings.speedrunTimer = false;
-      saveSettings(this.settings);
-      document.getElementById('speedrun-hud')?.classList.add('hidden');
-      if (this.speedrunHudTimer !== null) {
-        clearInterval(this.speedrunHudTimer);
-        this.speedrunHudTimer = null;
-      }
+      this.toggleSpeedrunHud(false);
     });
     window.addEventListener('keydown', (e) => {
       if (this.activeView !== 'play' || !this.currentRom) return;
@@ -10257,9 +10272,7 @@ class Mrtcade {
       if (e.code === 'F8') {
         e.preventDefault();
         if (!this.settings.speedrunTimer) {
-          this.settings.speedrunTimer = true;
-          saveSettings(this.settings);
-          this.startSpeedrunHudLoop();
+          this.toggleSpeedrunHud(true);
         }
         if (e.shiftKey) this.speedrun.reset();
         else this.speedrun.triggerSplit();
@@ -10337,12 +10350,12 @@ class Mrtcade {
   private async captureAndFlushFinalScore(): Promise<void> {
     try {
       if (this.core && this.currentRom) {
-        if (this.core instanceof LibretroWasmCore && !this.core.hasLiveRam()) {
-          await this.core.refreshRamSnapshot(!this.connected);
-        }
-        const s = readLiveGameScore(this.core, this.currentRom.name, this.currentRom.consoleType, this.currentRom.hash);
-        if (s && s > 0) {
-          this.recordLocalHighScore(this.currentRom.name.replace(/\.[^.]+$/, ''), this.currentRom.consoleType, s);
+        const canReadNow = !(this.core instanceof LibretroWasmCore) || this.core.hasLiveRam();
+        if (canReadNow) {
+          const s = readLiveGameScore(this.core, this.currentRom.name, this.currentRom.consoleType, this.currentRom.hash);
+          if (s && s > 0) {
+            this.recordLocalHighScore(this.currentRom.name.replace(/\.[^.]+$/, ''), this.currentRom.consoleType, s);
+          }
         }
       }
     } catch { }
@@ -10743,12 +10756,7 @@ class Mrtcade {
       this.previewDrawerMuted = !this.previewDrawerMuted;
       this.syncPreviewAudio();
     });
-    document.getElementById('s-normal-hover-preview')?.addEventListener('change', (e) => {
-      const on = Boolean((e.target as HTMLInputElement).checked);
-      this.settings.normalHoverPreview = on;
-      saveSettings(this.settings);
-      if (!on) this.closeHubPreviewDrawer();
-    });
+    // s-normal-hover-preview is synced via data-setting="normalHoverPreview" -> onSettingChanged()
     document.getElementById('btn-srace-finish')?.addEventListener('click', async () => {
       await this.captureAndFlushFinalScore();
       if (!this.activeScoreRace) return;
@@ -10843,7 +10851,8 @@ class Mrtcade {
     onAndroidDeepLink((link) => {
       if (link.joinCode) {
         this.setView('play');
-        const guestInput = document.getElementById('guest-code') as HTMLInputElement | null;
+        this.setPanelMode('guest');
+        const guestInput = document.getElementById('txt-guest-offer-input') as HTMLInputElement | null;
         if (guestInput) guestInput.value = link.joinCode;
         void this.joinWithCode();
       } else if (link.view === 'devices') {
@@ -14541,6 +14550,7 @@ class Mrtcade {
       directP2PChk.addEventListener('change', () => {
         this.settings.rpDirectP2POnly = directP2PChk.checked;
         saveSettings(this.settings);
+        this.syncSettingInputs();
       });
     }
     const isDirectOnly = (): boolean => Boolean(directP2PChk?.checked || this.settings.rpDirectP2POnly);
@@ -15557,7 +15567,10 @@ class Mrtcade {
     };
     this.openRemotePlayPageFn = openRemotePlay;
     btnTop.addEventListener('click', openRemotePlay);
-    btnClose?.addEventListener('click', () => dlg.close());
+    btnClose?.addEventListener('click', () => {
+      if (dlg.open) dlg.close();
+      if (this.activeView === 'remote') this.setView('hub');
+    });
     dlg.addEventListener('click', (e) => { if (e.target === dlg) dlg.close(); });
     btnRefreshHosts?.addEventListener('click', () => void queryPairedHostStatuses());
     btnLibBack?.addEventListener('click', showClientHome);

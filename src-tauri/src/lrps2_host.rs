@@ -38,6 +38,9 @@ mod lrps2_abi {
     pub const RETRO_HW_CONTEXT_OPENGL_CORE: c_uint = 3;
     pub const RETRO_DEVICE_JOYPAD: c_uint = 1;
     pub const RETRO_DEVICE_ANALOG: c_uint = 5;
+    pub const RETRO_DEVICE_INDEX_ANALOG_BUTTON: c_uint = 2;
+    pub const RETRO_DEVICE_ID_JOYPAD_MASK: c_uint = 256;
+    pub const RETRO_DEVICE_DUALSHOCK2_DEFAULT: c_uint = (1 << 8) | RETRO_DEVICE_ANALOG;
 
     pub const RETRO_ENV_SET_ROTATION: c_uint = 1;
     pub const RETRO_ENV_GET_OVERSCAN: c_uint = 2;
@@ -57,6 +60,7 @@ mod lrps2_abi {
     pub const RETRO_ENV_SET_CONTROLLER_INFO: c_uint = 35;
     pub const RETRO_ENV_SET_GEOMETRY: c_uint = 37;
     pub const RETRO_ENV_GET_LANGUAGE: c_uint = 39;
+    pub const RETRO_ENV_GET_INPUT_BITMASKS: c_uint = 51;
     pub const RETRO_ENV_GET_CORE_OPTIONS_VERSION: c_uint = 52;
     pub const RETRO_ENV_SET_CORE_OPTIONS: c_uint = 53;
     pub const RETRO_ENV_SET_CORE_OPTIONS_DISPLAY: c_uint = 55;
@@ -139,6 +143,18 @@ mod lrps2_abi {
     #[repr(C)]
     pub struct RetroLogCallback {
         pub log: extern "C" fn(level: c_int, fmt: *const c_char),
+    }
+
+    #[repr(C)]
+    pub struct RetroControllerDescription {
+        pub desc: *const c_char,
+        pub id: c_uint,
+    }
+
+    #[repr(C)]
+    pub struct RetroControllerInfo {
+        pub types: *const RetroControllerDescription,
+        pub num_types: c_uint,
     }
 
     pub type HwContextResetFn = Option<extern "C" fn()>;
@@ -286,6 +302,7 @@ struct Lrps2Control {
     rom_title: Mutex<String>,
     frame: Mutex<FrameBuffer>,
     frame_seq: AtomicU32,
+    emu_fps_x10: AtomicU32,
     input: SharedInput,
     save_req: Mutex<Option<std::sync::mpsc::Sender<Result<Vec<u8>, String>>>>,
     load_req: Mutex<Option<(Vec<u8>, std::sync::mpsc::Sender<Result<(), String>>)>>,
@@ -310,6 +327,7 @@ fn ctrl() -> &'static Lrps2Control {
         rom_title: Mutex::new(String::new()),
         frame: Mutex::new(FrameBuffer::default()),
         frame_seq: AtomicU32::new(0),
+        emu_fps_x10: AtomicU32::new(600),
         input: SharedInput::default(),
         save_req: Mutex::new(None),
         load_req: Mutex::new(None),
@@ -401,7 +419,6 @@ mod win_lrps2 {
         fn wglGetProcAddress(name: *const c_char) -> *mut c_void;
         fn glReadPixels(x: i32, y: i32, w: i32, h: i32, format: u32, ty: u32, data: *mut c_void);
         fn glPixelStorei(pname: u32, param: i32);
-        fn glFlush();
     }
 
     #[repr(C)]
@@ -460,6 +477,9 @@ mod win_lrps2 {
     const GL_DEPTH_STENCIL_ATTACHMENT: u32 = 0x821A;
     const GL_DEPTH24_STENCIL8: u32 = 0x88F0;
     const GL_PACK_ALIGNMENT: u32 = 0x0D05;
+    const GL_PIXEL_PACK_BUFFER: u32 = 0x88EB;
+    const GL_STREAM_READ: u32 = 0x88E1;
+    const GL_MAP_READ_BIT: u32 = 0x0001;
     #[allow(dead_code)]
     const GL_COLOR_BUFFER_BIT: u32 = 0x4000;
     const GL_FRAMEBUFFER_COMPLETE: u32 = 0x8CD5;
@@ -473,6 +493,9 @@ mod win_lrps2 {
     type GlFramebufferTexture2DFn = extern "system" fn(u32, u32, u32, u32, i32);
     type GlFramebufferRenderbufferFn = extern "system" fn(u32, u32, u32, u32);
     type GlCheckFramebufferStatusFn = extern "system" fn(u32) -> u32;
+    type GlBufferDataFn = extern "system" fn(u32, isize, *const c_void, u32);
+    type GlMapBufferRangeFn = extern "system" fn(u32, isize, isize, u32) -> *mut c_void;
+    type GlUnmapBufferFn = extern "system" fn(u32) -> u8;
     type WglCreateContextAttribsArbFn =
         extern "system" fn(*mut c_void, *mut c_void, *const i32) -> *mut c_void;
 
@@ -492,6 +515,12 @@ mod win_lrps2 {
         fb_tex: GlFramebufferTexture2DFn,
         fb_rb: GlFramebufferRenderbufferFn,
         check_fb: GlCheckFramebufferStatusFn,
+        gen_bufs: Option<GlGenFn>,
+        del_bufs: Option<GlDeleteFn>,
+        bind_buf: Option<GlBindFn>,
+        buf_data: Option<GlBufferDataFn>,
+        map_buf_range: Option<GlMapBufferRangeFn>,
+        unmap_buf: Option<GlUnmapBufferFn>,
     }
 
     unsafe fn gl_sym(name: &str) -> *mut c_void {
@@ -529,6 +558,13 @@ mod win_lrps2 {
         if gen_fb.is_null() || bind_fb.is_null() || gen_tex.is_null() || fb_tex.is_null() || gen_rb.is_null() || fb_rb.is_null() {
             return None;
         }
+        let opt = |s: &str| -> *mut c_void { gl_sym(s) };
+        let gen_bufs = opt("glGenBuffers");
+        let del_bufs = opt("glDeleteBuffers");
+        let bind_buf = opt("glBindBuffer");
+        let buf_data = opt("glBufferData");
+        let map_buf_range = opt("glMapBufferRange");
+        let unmap_buf = opt("glUnmapBuffer");
         Some(GlFboProcs {
             gen_fb: std::mem::transmute(gen_fb),
             del_fb: std::mem::transmute(del_fb),
@@ -545,6 +581,12 @@ mod win_lrps2 {
             fb_tex: std::mem::transmute(fb_tex),
             fb_rb: std::mem::transmute(fb_rb),
             check_fb: std::mem::transmute(check_fb),
+            gen_bufs: if gen_bufs.is_null() { None } else { Some(std::mem::transmute(gen_bufs)) },
+            del_bufs: if del_bufs.is_null() { None } else { Some(std::mem::transmute(del_bufs)) },
+            bind_buf: if bind_buf.is_null() { None } else { Some(std::mem::transmute(bind_buf)) },
+            buf_data: if buf_data.is_null() { None } else { Some(std::mem::transmute(buf_data)) },
+            map_buf_range: if map_buf_range.is_null() { None } else { Some(std::mem::transmute(map_buf_range)) },
+            unmap_buf: if unmap_buf.is_null() { None } else { Some(std::mem::transmute(unmap_buf)) },
         })
     }
 
@@ -667,6 +709,12 @@ mod win_lrps2 {
         rb_id: u32,
         fbo_w: i32,
         fbo_h: i32,
+        pbo_ids: [u32; 2],
+        pbo_w: i32,
+        pbo_h: i32,
+        pbo_idx: usize,
+        pbo_primed: bool,
+        pad_device_id: c_uint,
         gl_procs: Option<GlFboProcs>,
         raw_scratch: Vec<u8>,
         frame_out: Vec<u8>,
@@ -725,8 +773,14 @@ mod win_lrps2 {
             return find_match(&|v| v == "1" || v.starts_with("1x") || v.contains("native"))
                 .or_else(|| find_match(&|v| v.starts_with("1")));
         }
-        if low.contains("mtvu") || low.contains("speedhack") {
+        if low.contains("analog_mode") {
             return find_match(&|v| v == "enabled" || v == "on" || v == "true");
+        }
+        if low.contains("mtvu") || low.contains("speedhack") || low.contains("fastcdvd") || low.contains("instant_vu1") {
+            return find_match(&|v| v == "enabled" || v == "on" || v == "true");
+        }
+        if low.contains("hw_download_mode") {
+            return find_match(&|v| v.contains("unsynchronized") || v.contains("disabled"));
         }
         if low.contains("fastboot") || low.contains("fast_boot") {
             return find_match(&|v| v == "enabled" || v == "on" || v == "true");
@@ -840,7 +894,27 @@ mod win_lrps2 {
                     }
                     true
                 }
-                RETRO_ENV_SET_ROTATION | RETRO_ENV_SET_INPUT_DESCRIPTORS | RETRO_ENV_SET_CONTROLLER_INFO | RETRO_ENV_SET_CORE_OPTIONS_DISPLAY | RETRO_ENV_SET_SERIALIZATION_QUIRKS => true,
+                RETRO_ENV_SET_CONTROLLER_INFO => {
+                    if !data.is_null() {
+                        let info = &*(data as *const RetroControllerInfo);
+                        if !info.types.is_null() && info.num_types > 0 {
+                            let count = (info.num_types as usize).min(32);
+                            for i in 0..count {
+                                let d = &*info.types.add(i);
+                                if !d.desc.is_null() {
+                                    let name = CStr::from_ptr(d.desc).to_string_lossy().to_lowercase();
+                                    if name.contains("dualshock") {
+                                        ctx.pad_device_id = d.id;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    true
+                }
+                RETRO_ENV_GET_INPUT_BITMASKS => true,
+                RETRO_ENV_SET_ROTATION | RETRO_ENV_SET_INPUT_DESCRIPTORS | RETRO_ENV_SET_CORE_OPTIONS_DISPLAY | RETRO_ENV_SET_SERIALIZATION_QUIRKS => true,
                 RETRO_ENV_SET_SUPPORT_NO_GAME => true,
                 RETRO_ENV_GET_LANGUAGE => {
                     if !data.is_null() {
@@ -1058,36 +1132,109 @@ mod win_lrps2 {
                     let rw = w.min(ctx.fbo_w);
                     let rh = h.min(ctx.fbo_h);
                     let need = (rw * rh * 4) as usize;
-                    if ctx.raw_scratch.len() < need {
-                        ctx.raw_scratch.resize(need, 0);
+                    let use_pbo = gl.gen_bufs.is_some()
+                        && gl.del_bufs.is_some()
+                        && gl.bind_buf.is_some()
+                        && gl.buf_data.is_some()
+                        && gl.map_buf_range.is_some()
+                        && gl.unmap_buf.is_some();
+
+                    let mut got_frame = false;
+                    if use_pbo {
+                        let gen_bufs = gl.gen_bufs.unwrap();
+                        let del_bufs = gl.del_bufs.unwrap();
+                        let bind_buf = gl.bind_buf.unwrap();
+                        let buf_data = gl.buf_data.unwrap();
+                        let map_range = gl.map_buf_range.unwrap();
+                        let unmap_buf = gl.unmap_buf.unwrap();
+
+                        if ctx.pbo_ids[0] == 0 || ctx.pbo_w != rw || ctx.pbo_h != rh {
+                            if ctx.pbo_ids[0] != 0 {
+                                del_bufs(2, ctx.pbo_ids.as_ptr());
+                            }
+                            ctx.pbo_ids = [0, 0];
+                            gen_bufs(2, ctx.pbo_ids.as_mut_ptr());
+                            for &pid in ctx.pbo_ids.iter() {
+                                bind_buf(GL_PIXEL_PACK_BUFFER, pid);
+                                buf_data(GL_PIXEL_PACK_BUFFER, need as isize, ptr::null(), GL_STREAM_READ);
+                            }
+                            bind_buf(GL_PIXEL_PACK_BUFFER, 0);
+                            ctx.pbo_w = rw;
+                            ctx.pbo_h = rh;
+                            ctx.pbo_idx = 0;
+                            ctx.pbo_primed = false;
+                        }
+
+                        let write_idx = ctx.pbo_idx;
+                        let read_idx = 1 - write_idx;
+                        (gl.bind_fb)(GL_READ_FRAMEBUFFER, ctx.fbo_id);
+                        glPixelStorei(GL_PACK_ALIGNMENT, 1);
+                        bind_buf(GL_PIXEL_PACK_BUFFER, ctx.pbo_ids[write_idx]);
+                        glReadPixels(0, 0, rw, rh, GL_RGBA, GL_UNSIGNED_BYTE, ptr::null_mut());
+                        (gl.bind_fb)(GL_READ_FRAMEBUFFER, 0);
+
+                        if ctx.pbo_primed {
+                            bind_buf(GL_PIXEL_PACK_BUFFER, ctx.pbo_ids[read_idx]);
+                            let mapped = map_range(GL_PIXEL_PACK_BUFFER, 0, need as isize, GL_MAP_READ_BIT) as *const u8;
+                            if !mapped.is_null() {
+                                if ctx.frame_out.len() != need {
+                                    ctx.frame_out.resize(need, 0);
+                                }
+                                let src_slice = std::slice::from_raw_parts(mapped, need);
+                                if ctx.hw_bottom_left {
+                                    let row_bytes = (rw * 4) as usize;
+                                    for y in 0..(rh as usize) {
+                                        let src_y = (rh as usize) - 1 - y;
+                                        ctx.frame_out[y * row_bytes..(y + 1) * row_bytes]
+                                            .copy_from_slice(&src_slice[src_y * row_bytes..(src_y + 1) * row_bytes]);
+                                    }
+                                } else {
+                                    ctx.frame_out[..need].copy_from_slice(src_slice);
+                                }
+                                unmap_buf(GL_PIXEL_PACK_BUFFER);
+                                got_frame = true;
+                            }
+                        } else {
+                            ctx.pbo_primed = true;
+                        }
+                        bind_buf(GL_PIXEL_PACK_BUFFER, 0);
+                        ctx.pbo_idx = read_idx;
+                    } else {
+                        if ctx.raw_scratch.len() < need {
+                            ctx.raw_scratch.resize(need, 0);
+                        }
+                        (gl.bind_fb)(GL_READ_FRAMEBUFFER, ctx.fbo_id);
+                        glPixelStorei(GL_PACK_ALIGNMENT, 1);
+                        glReadPixels(0, 0, rw, rh, GL_RGBA, GL_UNSIGNED_BYTE, ctx.raw_scratch.as_mut_ptr() as *mut c_void);
+                        (gl.bind_fb)(GL_READ_FRAMEBUFFER, 0);
+                        if ctx.frame_out.len() != need {
+                            ctx.frame_out.resize(need, 0);
+                        }
+                        if ctx.hw_bottom_left {
+                            let row_bytes = (rw * 4) as usize;
+                            for y in 0..(rh as usize) {
+                                let src_y = (rh as usize) - 1 - y;
+                                ctx.frame_out[y * row_bytes..(y + 1) * row_bytes]
+                                    .copy_from_slice(&ctx.raw_scratch[src_y * row_bytes..(src_y + 1) * row_bytes]);
+                            }
+                        } else {
+                            ctx.frame_out[..need].copy_from_slice(&ctx.raw_scratch[..need]);
+                        }
+                        got_frame = true;
                     }
-                    (gl.bind_fb)(GL_READ_FRAMEBUFFER, ctx.fbo_id);
-                    glPixelStorei(GL_PACK_ALIGNMENT, 1);
-                    glReadPixels(0, 0, rw, rh, GL_RGBA, GL_UNSIGNED_BYTE, ctx.raw_scratch.as_mut_ptr() as *mut c_void);
-                    (gl.bind_fb)(GL_READ_FRAMEBUFFER, 0);
+
                     if w > ctx.fbo_w || h > ctx.fbo_h {
                         ensure_fbo(ctx, w.max(ctx.fbo_w), h.max(ctx.fbo_h));
                     }
-                    if ctx.frame_out.len() != need {
-                        ctx.frame_out.resize(need, 0);
-                    }
-                    if ctx.hw_bottom_left {
-                        let row_bytes = (rw * 4) as usize;
-                        for y in 0..(rh as usize) {
-                            let src_y = (rh as usize) - 1 - y;
-                            ctx.frame_out[y * row_bytes..(y + 1) * row_bytes]
-                                .copy_from_slice(&ctx.raw_scratch[src_y * row_bytes..(src_y + 1) * row_bytes]);
+                    if got_frame {
+                        let c = ctrl();
+                        if let Ok(mut fb) = c.frame.try_lock() {
+                            let next_seq = c.frame_seq.fetch_add(1, Ordering::Relaxed) + 1;
+                            fb.seq = next_seq;
+                            fb.width = rw as u32;
+                            fb.height = rh as u32;
+                            std::mem::swap(&mut fb.rgba, &mut ctx.frame_out);
                         }
-                    } else {
-                        ctx.frame_out[..need].copy_from_slice(&ctx.raw_scratch[..need]);
-                    }
-                    let c = ctrl();
-                    let next_seq = c.frame_seq.fetch_add(1, Ordering::Relaxed) + 1;
-                    if let Ok(mut fb) = c.frame.lock() {
-                        fb.seq = next_seq;
-                        fb.width = rw as u32;
-                        fb.height = rh as u32;
-                        std::mem::swap(&mut fb.rgba, &mut ctx.frame_out);
                     }
                 }
                 return;
@@ -1129,8 +1276,8 @@ mod win_lrps2 {
                 }
             }
             let c = ctrl();
-            let next_seq = c.frame_seq.fetch_add(1, Ordering::Relaxed) + 1;
-            if let Ok(mut fb) = c.frame.lock() {
+            if let Ok(mut fb) = c.frame.try_lock() {
+                let next_seq = c.frame_seq.fetch_add(1, Ordering::Relaxed) + 1;
                 fb.seq = next_seq;
                 fb.width = uw as u32;
                 fb.height = uh as u32;
@@ -1186,40 +1333,31 @@ mod win_lrps2 {
             return 0;
         }
         let p = &ctrl().input.ports[idx];
-        if device == RETRO_DEVICE_ANALOG {
+        let base_dev = device & 0xFF;
+        let mask = p.mask.load(Ordering::Relaxed);
+        if base_dev == RETRO_DEVICE_ANALOG {
             return match (index, id) {
                 (0, 0) => p.lx.load(Ordering::Relaxed).clamp(-32767, 32767) as i16,
                 (0, 1) => p.ly.load(Ordering::Relaxed).clamp(-32767, 32767) as i16,
                 (1, 0) => p.rx.load(Ordering::Relaxed).clamp(-32767, 32767) as i16,
                 (1, 1) => p.ry.load(Ordering::Relaxed).clamp(-32767, 32767) as i16,
+                (RETRO_DEVICE_INDEX_ANALOG_BUTTON, btn_id) if btn_id < 16 => {
+                    if (mask & (1u32 << btn_id)) != 0 { 32767 } else { 0 }
+                }
                 _ => 0,
             };
         }
-        if device != RETRO_DEVICE_JOYPAD {
+        if base_dev != RETRO_DEVICE_JOYPAD {
             return 0;
         }
-        let mask = p.mask.load(Ordering::Relaxed);
+        if id == RETRO_DEVICE_ID_JOYPAD_MASK {
+            return (mask & 0xFFFF) as i16;
+        }
         // mrtcade RETRO_BUTTON bits: B=1, Y=2, SELECT=4, START=8, UP=16, DOWN=32, LEFT=64, RIGHT=128, A=256, X=512, L1=1024, R1=2048, L2=4096, R2=8192, L3=16384, R3=32768
-        let bit = match id {
-            0 => 1,      // B (Cross)
-            1 => 2,      // Y (Square)
-            2 => 4,      // SELECT
-            3 => 8,      // START
-            4 => 16,     // UP
-            5 => 32,     // DOWN
-            6 => 64,     // LEFT
-            7 => 128,    // RIGHT
-            8 => 256,    // A (Circle)
-            9 => 512,    // X (Triangle)
-            10 => 1024,  // L1
-            11 => 2048,  // R1
-            12 => 4096,  // L2
-            13 => 8192,  // R2
-            14 => 16384, // L3
-            15 => 32768, // R3
-            _ => return 0,
-        };
-        if (mask & bit) != 0 { 1 } else { 0 }
+        if id < 16 {
+            return if (mask & (1u32 << id)) != 0 { 1 } else { 0 };
+        }
+        0
     }
 
     pub fn run_thread(dll_path: PathBuf, rom_path: String) {
@@ -1362,6 +1500,12 @@ mod win_lrps2 {
                 rb_id: 0,
                 fbo_w: 0,
                 fbo_h: 0,
+                pbo_ids: [0, 0],
+                pbo_w: 0,
+                pbo_h: 0,
+                pbo_idx: 0,
+                pbo_primed: false,
+                pad_device_id: RETRO_DEVICE_DUALSHOCK2_DEFAULT,
                 gl_procs: load_fbo_procs(),
                 raw_scratch: Vec::new(),
                 frame_out: Vec::new(),
@@ -1435,16 +1579,21 @@ mod win_lrps2 {
                 reset_fn();
             }
             for port in 0..4u32 {
-                retro_set_controller_port_device(port, RETRO_DEVICE_JOYPAD);
+                retro_set_controller_port_device(port, ctx.pad_device_id);
             }
             c.running.store(true, Ordering::SeqCst);
 
             timeBeginPeriod(1);
             let frame_dur = std::time::Duration::from_secs_f64(1.0 / ctx.fps.max(30.0));
             let mut next_tick = std::time::Instant::now();
+            let mut fps_win_start = std::time::Instant::now();
+            let mut emu_frames: u32 = 0;
 
             while !c.stop_flag.load(Ordering::Relaxed) {
                 if c.paused.load(Ordering::Relaxed) {
+                    c.emu_fps_x10.store(0, Ordering::Relaxed);
+                    fps_win_start = std::time::Instant::now();
+                    emu_frames = 0;
                     std::thread::sleep(std::time::Duration::from_millis(16));
                     next_tick = std::time::Instant::now();
                     continue;
@@ -1491,7 +1640,14 @@ mod win_lrps2 {
                 }
 
                 retro_run();
-                glFlush();
+                emu_frames = emu_frames.wrapping_add(1);
+                let fps_elapsed = fps_win_start.elapsed().as_secs_f64();
+                if fps_elapsed >= 0.5 {
+                    let measured = ((emu_frames as f64 / fps_elapsed) * 10.0).round().clamp(0.0, 1200.0) as u32;
+                    c.emu_fps_x10.store(measured, Ordering::Relaxed);
+                    emu_frames = 0;
+                    fps_win_start = std::time::Instant::now();
+                }
 
                 next_tick += frame_dur;
                 let now = std::time::Instant::now();
@@ -1514,6 +1670,13 @@ mod win_lrps2 {
             }
             if let Some(audio) = ctx.audio.take() {
                 audio.close();
+            }
+            if ctx.pbo_ids[0] != 0 {
+                if let Some(gl) = ctx.gl_procs.as_ref() {
+                    if let Some(del_bufs) = gl.del_bufs {
+                        del_bufs(2, ctx.pbo_ids.as_ptr());
+                    }
+                }
             }
             if ctx.fbo_id != 0 {
                 if let Some(gl) = ctx.gl_procs.as_ref() {
@@ -1551,6 +1714,7 @@ pub fn lrps2_status() -> serde_json::Value {
         "biosReady": !bios_name.is_empty(),
         "biosName": bios_name,
         "running": c.running.load(Ordering::Relaxed),
+        "emuFps": (c.emu_fps_x10.load(Ordering::Relaxed) as f64) / 10.0,
         "error": c.error.lock().map(|e| e.clone()).unwrap_or_default(),
     })
 }
@@ -1662,10 +1826,12 @@ pub fn lrps2_poll_frame(last_seq: u32) -> tauri::ipc::Response {
         if fb.seq == last_seq || fb.rgba.is_empty() {
             return tauri::ipc::Response::new(Vec::<u8>::new());
         }
-        let mut pkt = Vec::with_capacity(12 + fb.rgba.len());
+        let emu_fps_x10 = c.emu_fps_x10.load(Ordering::Relaxed);
+        let mut pkt = Vec::with_capacity(16 + fb.rgba.len());
         pkt.extend_from_slice(&fb.seq.to_le_bytes());
         pkt.extend_from_slice(&fb.width.to_le_bytes());
         pkt.extend_from_slice(&fb.height.to_le_bytes());
+        pkt.extend_from_slice(&emu_fps_x10.to_le_bytes());
         pkt.extend_from_slice(&fb.rgba);
         return tauri::ipc::Response::new(pkt);
     }

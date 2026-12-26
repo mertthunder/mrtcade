@@ -25,7 +25,7 @@
 
 > **Note:** We skipped **v3.2** and jumped straight from **v3.1 → v3.3.0** due to rapid development. Full, detailed release notes for every update are published on **[mrtcade.online/updates](https://mrtcade.online/updates)** rather than duplicated here.
 >
-> **Android Update:** A **new Android APK build** with the latest improvements is coming **next week**.
+> **Android Update:** The **v3.4.0 Android APK** is now live on **[mrtcade.online](https://mrtcade.online)** and **[GitHub Releases (`android-beta`)](https://github.com/mertthunder/mrtcade/releases/tag/android-beta)**.
 
 ---
 
@@ -37,7 +37,7 @@
 | **Native Rust Desktop** (`mrtcade-rust.exe`) | **v3.4.0** | Rust + Tauri v2 + WebView2 | Native binary with in-process PS2 (`pcsx2_libretro.dll`), `mrtcade_wpcap.dll` L2 LAN shim, DXGI/WASAPI capture & System Tray minimize |
 | **Browser PWA** (`/play/`) | **v3.4.0** | Vite + Libretro WASM + Ruffle | Instant browser play with WebGL shaders, Settings Search, OSK & Google Drive OAuth callback |
 | **Linux Desktop** (`.AppImage` / `.deb`) | **v3.4.0** CI | Rust + Tauri v2 + WebKitGTK | Automated `x86_64` build workflow |
-| **Android APK** (`mrtcade.apk`) | **v3.4.0** CI | Capacitor Native Android | Touch Gamepad Layout Editor, dual analog sticks, Device Sync v2 & 9-language UI parity |
+| **Android APK** (`mrtcade.apk`) | **v3.4.0** | Capacitor Native Android | Touch Gamepad Layout Editor, dual analog sticks, Device Sync v2 & 9-language UI parity |
 | **Self-Host Server GUI** (`mrtcade-server.exe`) | **v3.4.0** | Windows GUI + Node / Docker | Host your own signaling relay, library keys, PS2/Xbox DNS presets & friends hub |
 
 ### What Works Today

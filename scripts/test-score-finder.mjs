@@ -229,6 +229,98 @@ async function run() {
   assert.equal(ScoreFinder.decodeAsciiDigits(asciiBytes, 0, asciiBytes.length), 48900);
   assert.equal(ScoreFinder.decodeAsciiDigits(new TextEncoder().encode('12X4'), 0, 4), null);
 
+  // Suite 7: Tetris strict mode guard ($00C0 === 4) & ignore $0070/$0600 on Nintendo Tetris
+  for (const mode of [0, 1, 2, 3, 5]) {
+    const tBadMode = mkNesCore({
+      0x00c0: mode,
+      0x0053: 0x50, 0x0054: 0x12, 0x0055: 0x00,
+      0x0073: 0x50, 0x0074: 0x12, 0x0075: 0x00,
+      0x0070: 0x99, 0x0071: 0x99, 0x0072: 0x99,
+      0x0600: 9, 0x0601: 9, 0x0602: 9, 0x0603: 9, 0x0604: 9, 0x0605: 9,
+    });
+    assert.equal(readScoreFromDb(tBadMode, 'Tetris (USA).nes', 'nes', `TETRIS_MODE_${mode}`), null, `Mode ${mode} must return null`);
+  }
+  const tetrisIgnorePlayfield = mkNesCore({
+    0x00c0: 4,
+    0x0053: 0x00, 0x0054: 0x00, 0x0055: 0x00,
+    0x0073: 0x00, 0x0074: 0x00, 0x0075: 0x00,
+    0x0070: 0x99, 0x0071: 0x99, 0x0072: 0x99,
+    0x0600: 9, 0x0601: 9, 0x0602: 9, 0x0603: 9, 0x0604: 9, 0x0605: 9,
+  });
+  assert.equal(readScoreFromDb(tetrisIgnorePlayfield, 'Tetris (USA).nes', 'nes', 'TETRIS_NO_600'), null, 'Nintendo Tetris must ignore $0070 and $0600');
+
+  // Suite 8: ScoreFinder rejects jittering timers (+590/+600/+610) & high initial garbage (>50,000)
+  const ramJit = new Uint32Array(65536);
+  const JIT_IDX = 900;
+  const GARB_IDX = 950;
+  const REAL_MS1_IDX = 1200;
+  ramJit[GARB_IDX] = 85_000;
+  const fJit = new ScoreFinder();
+  fJit.reset('TEST_MS1_ANTI_TIMER');
+  fJit.feedSample(ramJit, 0);
+  const jitDeltas = [590, 600, 610, 590, 600, 610, 590, 600];
+  const realTrace = [0, 100, 100, 300, 300, 800, 800, 1000];
+  for (let i = 0; i < jitDeltas.length; i++) {
+    ramJit[JIT_IDX] += jitDeltas[i];
+    ramJit[GARB_IDX] += 100;
+    ramJit[REAL_MS1_IDX] = realTrace[i];
+    fJit.feedSample(ramJit, 0);
+  }
+  const jitTop = fJit.getTopCandidates(3);
+  assert.ok(!jitTop.some((c) => c.addr === JIT_IDX * 4), 'Jittering +590/+600/+610 counter must be rejected');
+  assert.ok(!jitTop.some((c) => c.addr === GARB_IDX * 4), 'High initial value (>50,000) must be rejected');
+  const jitBest = fJit.getBest(ramJit);
+  assert.ok(jitBest && jitBest.addr === REAL_MS1_IDX * 4 && jitBest.score === 1000, 'Must lock onto real Metal Slug 1 paused score');
+
+  // Suite 9: Metal Slug 1 must NOT match ps1-metal-slug-x rule & must reject bogus offsets
+  const ms1Bytes = new Uint8Array(0x200000);
+  const ms1Dv = new DataView(ms1Bytes.buffer);
+  ms1Dv.setUint32(0x0ee318, 12340, true); // Metal Slug X address must NOT match Metal Slug 1
+  ms1Dv.setUint32(0x09c1e8, 0, true);
+  const fakeMs1Core = {
+    consoleType: 'ps1',
+    readRamByte: (addr) => (addr >= 0 && addr < ms1Bytes.length ? ms1Bytes[addr] : null),
+    getLiveRamView: () => ms1Bytes,
+  };
+  dbMod.resetScoreFinder('TEST_MS1_JAPAN');
+  assert.equal(readScoreFromDb(fakeMs1Core, 'Metal Slug (Japan).chd', 'ps1', 'TEST_MS1_JAPAN'), null);
+  assert.notEqual(globalThis.__mrtScoreDebug?.matchedRule, 'ps1-metal-slug-x', 'Metal Slug 1 must not match ps1-metal-slug-x');
+
+  // Suite 10: LibretroWasmCore rejects stale savestate copy and locks onto live mutating RAM + fail-fast READ_CORE_MEMORY
+  const staleHeap = new Uint8Array(2 * 1024 * 1024);
+  const STALE_BASE = 0x050000;
+  const LIVE_BASE = 0x100000;
+  const ramA = new Uint8Array(2048);
+  const ramB = new Uint8Array(2048);
+  for (let i = 0; i < 2048; i++) {
+    ramA[i] = ((i * 19 + 5) ^ 0x33) & 0xff;
+    ramB[i] = ramA[i];
+  }
+  ramB[0x0010] = (ramA[0x0010] + 17) & 0xff; // volatile byte mutated between A and B
+  staleHeap.set(ramB, STALE_BASE);
+  staleHeap.set(ramB, LIVE_BASE);
+  // Schedule mutation ONLY on LIVE_BASE during locateProbesInHeap's 250ms liveness check
+  setTimeout(() => {
+    staleHeap[LIVE_BASE + 0x0010] = (ramB[0x0010] + 42) & 0xff;
+  }, 50);
+  const liveLib = new LibretroWasmCore({ system: 'nes' });
+  liveLib.emscriptenModule = { HEAPU8: staleHeap };
+  liveLib.nostalgist = {};
+  await liveLib.locateRamInHeap(ramB, ramA);
+  assert.equal(liveLib.getDebugRamInfo().heapRamPtr, LIVE_BASE, 'Must pick mutating LIVE_BASE over stale savestate copy');
+
+  const unsupportedLib = new LibretroWasmCore({ system: 'ps1' });
+  let cmdCalls = 0;
+  unsupportedLib.emscriptenModule = {
+    HEAPU8: new Uint8Array(4096),
+    EmscriptenSendCommand() { cmdCalls++; },
+    EmscriptenReceiveCommandReply: () => undefined,
+  };
+  await unsupportedLib.readCoreMemory(0x100, 32);
+  const callsAfterFirst = cmdCalls;
+  await unsupportedLib.readCoreMemory(0x100, 32);
+  assert.equal(cmdCalls, callsAfterFirst, 'Unsupported READ_CORE_MEMORY must fail fast and stop retrying');
+
   console.log('PASS');
 }
 

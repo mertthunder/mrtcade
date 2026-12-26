@@ -158,6 +158,8 @@ export interface EmulatorCore {
 
   /** Native refresh rate of the loaded game (e.g. 59.94 NTSC, 50 PAL, SWF header fps). Defaults to 60. */
   readonly targetFps?: number;
+  /** Optional real measured frame rate for native/off-thread cores (e.g. LRPS2). */
+  getRealFps?(): number | null;
 
   /**
    * Synchronous state serialization for fast Rollback (NES)

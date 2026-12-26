@@ -265,6 +265,7 @@ export const EXTENDED_SCORE_RULES: ScoreGameRule[] = COMPACT_EXTENDED.map(
     id,
     consoleType: con as ScoreGameRule['consoleType'],
     matches: [match],
+    verifyRising: true,
     candidates: [
       {
         addr,

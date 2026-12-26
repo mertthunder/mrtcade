@@ -10,12 +10,16 @@ export interface SettingsSearchOptions {
   restoreActiveTab: () => void;
 }
 
-export function initSettingsSearch(psDlg: HTMLElement, opts: SettingsSearchOptions): void {
+export interface SettingsSearchHandle {
+  clear: () => void;
+}
+
+export function initSettingsSearch(psDlg: HTMLElement, opts: SettingsSearchOptions): SettingsSearchHandle {
   const input = psDlg.querySelector<HTMLInputElement>('#settings-search-input');
   const clearBtn = psDlg.querySelector<HTMLButtonElement>('#settings-search-clear');
   const oskBtn = psDlg.querySelector<HTMLButtonElement>('#btn-settings-search-osk');
   const emptyEl = psDlg.querySelector<HTMLElement>('#settings-search-empty');
-  if (!input) return;
+  if (!input) return { clear: () => {} };
 
   const getTabLabel = (panelName: string): string => {
     const tab = psDlg.querySelector<HTMLElement>(`.ps-rail [data-tab="${panelName}"]`);
@@ -147,4 +151,13 @@ export function initSettingsSearch(psDlg: HTMLElement, opts: SettingsSearchOptio
       } catch {}
     }
   });
+
+  return {
+    clear: () => {
+      if (input.value || psDlg.classList.contains('settings-search-active')) {
+        input.value = '';
+        resetSearch();
+      }
+    },
+  };
 }

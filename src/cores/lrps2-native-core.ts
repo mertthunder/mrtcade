@@ -1,4 +1,5 @@
 import type { EmulatorCore, MouseFrameState, RomInfo } from '../types';
+import { getPhysicalGamepads, startNativeGamepadBridge } from '../input/native-gamepad-bridge';
 
 function getTauriInvoke(): ((cmd: string, args?: Record<string, any>) => Promise<any>) | null {
   const fn = (window as any).__TAURI_INTERNALS__?.invoke;
@@ -31,9 +32,14 @@ export class Lrps2NativeCore implements EmulatorCore {
   ];
   private volume = 0.8;
   private romPath = '';
-  private pollInFlight = false;
   private pausedForNoPad = false;
   private padReconnectAt = 0;
+  private missingPadTicks = 0;
+  private pollTimer: number | null = null;
+  private emuFps = 60;
+  private presentFps = 60;
+  private presentFrameCount = 0;
+  private presentFpsWinStart = 0;
 
   // WebRTC Host-Stream audio tap (stereo PCM from LRPS2 -> MediaStreamDestination)
   private streamAudioCtx: AudioContext | null = null;
@@ -45,6 +51,13 @@ export class Lrps2NativeCore implements EmulatorCore {
   public async init(canvas: HTMLCanvasElement): Promise<void> {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d', { alpha: false });
+    startNativeGamepadBridge();
+  }
+
+  public getRealFps(): number | null {
+    if (!this.active) return null;
+    if (this.pausedForNoPad) return 0;
+    return Math.max(0, Math.round(Math.min(this.emuFps, this.presentFps)));
   }
 
   public isRunning(): boolean {
@@ -75,11 +88,95 @@ export class Lrps2NativeCore implements EmulatorCore {
     const invoke = getTauriInvoke();
     if (!invoke) throw new Error('Native Rust app required for in-process PS2.');
     if (!this.romPath) throw new Error('PS2 ROM path is missing.');
+    startNativeGamepadBridge();
     const res = await invoke('lrps2_start', { romPath: this.romPath });
     if (!res?.ok) throw new Error(String(res?.error || 'LRPS2 failed to start.'));
     this.active = true;
     this.lastSeq = 0;
+    this.pausedForNoPad = false;
+    this.padReconnectAt = 0;
+    this.missingPadTicks = 0;
+    this.emuFps = 60;
+    this.presentFps = 60;
+    this.presentFrameCount = 0;
+    this.presentFpsWinStart = performance.now();
     this.setVolume(this.volume);
+    void invoke('lrps2_set_paused', { paused: false }).catch(() => {});
+    this.startFramePollLoop();
+  }
+
+  private startFramePollLoop(): void {
+    if (this.pollTimer !== null) {
+      clearTimeout(this.pollTimer);
+      this.pollTimer = null;
+    }
+    const invoke = getTauriInvoke();
+    if (!invoke) return;
+
+    const scheduleNext = (delayMs: number) => {
+      if (!this.active) return;
+      this.pollTimer = window.setTimeout(() => {
+        void pollOnce();
+      }, delayMs);
+    };
+
+    const pollOnce = async () => {
+      if (!this.active) return;
+      if (this.pausedForNoPad || !this.canvas || !this.ctx) {
+        scheduleNext(100);
+        return;
+      }
+      let gotFrame = false;
+      try {
+        const buf: ArrayBuffer | number[] | Uint8Array = await invoke('lrps2_poll_frame', { lastSeq: this.lastSeq });
+        if (!this.active || !this.canvas || !this.ctx || !buf) {
+          scheduleNext(16);
+          return;
+        }
+        const u8 =
+          buf instanceof Uint8Array
+            ? buf
+            : buf instanceof ArrayBuffer
+              ? new Uint8Array(buf)
+              : Array.isArray(buf)
+                ? new Uint8Array(buf)
+                : null;
+        if (u8 && u8.byteLength >= 16) {
+          const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+          const seq = dv.getUint32(0, true);
+          const w = dv.getUint32(4, true);
+          const h = dv.getUint32(8, true);
+          const emuFpsX10 = dv.getUint32(12, true);
+          if (emuFpsX10 > 0 && emuFpsX10 <= 1200) {
+            this.emuFps = emuFpsX10 / 10;
+          }
+          if (seq !== this.lastSeq && w >= 64 && h >= 64 && u8.byteLength >= 16 + w * h * 4) {
+            this.lastSeq = seq;
+            if (this.canvas.width !== w || this.canvas.height !== h) {
+              this.canvas.width = w;
+              this.canvas.height = h;
+              this.imageData = this.ctx.createImageData(w, h);
+            }
+            if (!this.imageData) this.imageData = this.ctx.createImageData(w, h);
+            this.imageData.data.set(u8.subarray(16, 16 + w * h * 4));
+            this.ctx.putImageData(this.imageData, 0, 0);
+            this.presentFrameCount++;
+            gotFrame = true;
+          }
+        }
+      } catch {}
+
+      const now = performance.now();
+      const elapsed = now - this.presentFpsWinStart;
+      if (elapsed >= 500) {
+        this.presentFps = (this.presentFrameCount * 1000) / Math.max(1, elapsed);
+        this.presentFrameCount = 0;
+        this.presentFpsWinStart = now;
+      }
+      scheduleNext(gotFrame ? 1 : 4);
+    };
+
+    scheduleNext(4);
   }
 
   /**
@@ -195,12 +292,12 @@ export class Lrps2NativeCore implements EmulatorCore {
     this.streamAudioNextTime = 0;
   }
 
-  public stepFrame(_p1Mask: number, _p2Mask: number, render: boolean, _mouse?: MouseFrameState): void {
+  public stepFrame(_p1Mask: number, _p2Mask: number, _render: boolean, _mouse?: MouseFrameState): void {
     if (!this.active) return;
     const invoke = getTauriInvoke();
     if (!invoke) return;
 
-    // PS2 uses controller-only input (keyboard disabled for PS2 gameplay)
+    // PS2 uses unified physical controller input (Windows Native HID DualSense/DS4 + XInput + browser fallback)
     const quantize = (v: number): number => {
       if (!Number.isFinite(v) || Math.abs(v) < 0.12) return 0;
       return Math.max(-32767, Math.min(32767, Math.round(v * 32767)));
@@ -211,11 +308,12 @@ export class Lrps2NativeCore implements EmulatorCore {
     let rx = 0;
     let ry = 0;
     try {
-      const pads = typeof navigator.getGamepads === 'function' ? navigator.getGamepads() : null;
-      const gp = pads ? Array.from(pads).find((p): p is Gamepad => Boolean(p && p.connected)) : undefined;
+      const pads = getPhysicalGamepads();
+      const gp = pads[0];
       if (!gp) {
         this.padReconnectAt = 0;
-        if (!this.pausedForNoPad) {
+        this.missingPadTicks++;
+        if (this.missingPadTicks >= 12 && !this.pausedForNoPad) {
           this.pausedForNoPad = true;
           this.portCache[0] = { mask: 0, lx: 0, ly: 0, rx: 0, ry: 0 };
           void invoke('lrps2_set_port_input', { port: 0, mask: 0, lx: 0, ly: 0, rx: 0, ry: 0 }).catch(() => {});
@@ -223,17 +321,20 @@ export class Lrps2NativeCore implements EmulatorCore {
         }
         return;
       }
+      this.missingPadTicks = 0;
       if (this.pausedForNoPad) {
         const now = performance.now();
         if (this.padReconnectAt === 0) {
           this.padReconnectAt = now;
           return;
         }
-        if (now - this.padReconnectAt < 400) {
+        if (now - this.padReconnectAt < 300) {
           return;
         }
         this.pausedForNoPad = false;
         this.padReconnectAt = 0;
+        this.presentFrameCount = 0;
+        this.presentFpsWinStart = performance.now();
         void invoke('lrps2_set_paused', { paused: false }).catch(() => {});
       }
       const pressed = (i: number) => Boolean(gp.buttons?.[i]?.pressed || (gp.buttons?.[i]?.value ?? 0) > 0.35);
@@ -278,40 +379,6 @@ export class Lrps2NativeCore implements EmulatorCore {
         ry,
       }).catch(() => {});
     }
-
-    if (!render || this.pollInFlight || !this.canvas || !this.ctx) return;
-    this.pollInFlight = true;
-    void invoke('lrps2_poll_frame', { lastSeq: this.lastSeq })
-      .then((buf: ArrayBuffer | number[] | Uint8Array) => {
-        if (!this.active || !this.canvas || !this.ctx || !buf) return;
-        const u8 =
-          buf instanceof Uint8Array
-            ? buf
-            : buf instanceof ArrayBuffer
-              ? new Uint8Array(buf)
-              : Array.isArray(buf)
-                ? new Uint8Array(buf)
-                : null;
-        if (!u8 || u8.byteLength < 12) return;
-        const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
-        const seq = dv.getUint32(0, true);
-        const w = dv.getUint32(4, true);
-        const h = dv.getUint32(8, true);
-        if (seq === this.lastSeq || w < 64 || h < 64 || u8.byteLength < 12 + w * h * 4) return;
-        this.lastSeq = seq;
-        if (this.canvas.width !== w || this.canvas.height !== h) {
-          this.canvas.width = w;
-          this.canvas.height = h;
-          this.imageData = this.ctx.createImageData(w, h);
-        }
-        if (!this.imageData) this.imageData = this.ctx.createImageData(w, h);
-        this.imageData.data.set(u8.subarray(12, 12 + w * h * 4));
-        this.ctx.putImageData(this.imageData, 0, 0);
-      })
-      .catch(() => {})
-      .finally(() => {
-        this.pollInFlight = false;
-      });
   }
 
   public setVolume(volume: number): void {
@@ -356,6 +423,10 @@ export class Lrps2NativeCore implements EmulatorCore {
 
   public destroy(): void {
     this.active = false;
+    if (this.pollTimer !== null) {
+      clearTimeout(this.pollTimer);
+      this.pollTimer = null;
+    }
     this.stopHostMediaStream();
     const invoke = getTauriInvoke();
     if (invoke) void invoke('lrps2_stop').catch(() => {});
