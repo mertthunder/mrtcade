@@ -24,6 +24,7 @@ import { openCommunityWorkshopModal, hydrateSavedWorkshopTheme } from './ui/work
 import { openTouchGamepadEditor, applyTouchProfileToDom } from './ui/touch-gamepad-editor';
 import { MultiPeerRoomManager } from './network/multi-peer-transport';
 import { playGlobalUiSfx } from './ui/ui-sfx';
+import { renderAchievementSymbol } from './ui/achievement-symbols';
 import {
   isAndroidApk,
   applyAndroidScreenPrefsV33,
@@ -417,7 +418,7 @@ class Mrtcade {
   private previewDrawerDownloadFn: (() => void) | null = null;
   private previewDrawerHostFn: (() => void) | null = null;
   private sentAchEvents = new Set<string>();
-  private achToastQueue: Array<{ name: string; desc: string; xp?: number; tier?: string }> = [];
+  private achToastQueue: Array<{ id?: string; icon?: string; name: string; desc: string; xp?: number; tier?: string }> = [];
   private achToastBusy = false;
   private konamiSeq: string[] = [];
   private tournaments = new TournamentClient('https://mrtcade.online', () => this.account.getToken());
@@ -9332,6 +9333,8 @@ class Mrtcade {
     const titleEl = document.getElementById('ach-toast-title');
     const descEl = document.getElementById('ach-toast-desc');
     const xpEl = document.getElementById('ach-toast-xp');
+    const icoEl = el?.querySelector('.ach-toast-ico');
+    if (icoEl) icoEl.innerHTML = renderAchievementSymbol(item.id || '', item.icon, 22);
     if (titleEl) titleEl.textContent = item.name;
     if (descEl) descEl.textContent = item.desc;
     if (xpEl) xpEl.textContent = `+${item.xp || 25} XP`;
@@ -9362,7 +9365,7 @@ class Mrtcade {
       .then((d) => {
         if (d?.ok && Array.isArray(d.newlyUnlocked) && d.newlyUnlocked.length > 0) {
           for (const a of d.newlyUnlocked.slice(0, 4)) {
-            this.achToastQueue.push({ name: a.name, desc: a.desc, xp: a.xp, tier: a.tier });
+            this.achToastQueue.push({ id: a.id, icon: a.icon, name: a.name, desc: a.desc, xp: a.xp, tier: a.tier });
           }
           this.showNextAchToast();
         }
@@ -12607,7 +12610,7 @@ class Mrtcade {
         for (const t of filtered.slice(0, limit)) {
           const div = document.createElement('div');
           div.className = `spf-trophy tier-${t.tier || 'bronze'} ${t.unlocked ? '' : 'locked'}`;
-          div.innerHTML = `<span class="spf-trophy-ico">${svgIcon('star-fill', 'i', 16)}</span><div><strong>${t.name}</strong><small>${t.desc}</small></div>`;
+          div.innerHTML = `<span class="spf-trophy-ico">${renderAchievementSymbol(t.id, t.icon, 20)}</span><div><strong>${t.name}</strong><small>${t.desc}</small></div>`;
           trEl.appendChild(div);
         }
         if (moreBtn) {
@@ -12809,7 +12812,12 @@ class Mrtcade {
             const chip = document.createElement('span');
             chip.className = 'ps-trophy-chip';
             chip.title = t.desc;
-            chip.textContent = t.name;
+            const ico = document.createElement('span');
+            ico.className = 'ps-trophy-ico';
+            ico.innerHTML = renderAchievementSymbol(t.id, t.icon, 14);
+            const lbl = document.createElement('span');
+            lbl.textContent = t.name;
+            chip.append(ico, lbl);
             trEl.appendChild(chip);
           }
         }

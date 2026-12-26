@@ -7709,6 +7709,17 @@ nav.dlg-tabs.ps-rail button.active .i {
   font: 600 11.5px/1.2 var(--mono);
   color: var(--paper);
 }
+.ps-trophy-ico {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--signal);
+  flex-shrink: 0;
+}
+.ach-sym {
+  display: block;
+  flex-shrink: 0;
+}
 .ps-list {
   display: flex;
   flex-direction: column;

@@ -114,7 +114,9 @@ export interface PublicPlayerProfile {
 export interface MrtcadeTrophy {
   id: string;
   name: string;
-  tier: 'bronze' | 'silver' | 'gold' | 'special';
+  tier: 'bronze' | 'silver' | 'gold' | 'platinum' | 'special';
+  category?: string;
+  xp?: number;
   icon: string;
   desc: string;
   unlocked: boolean;
