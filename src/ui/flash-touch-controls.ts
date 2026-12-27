@@ -171,6 +171,7 @@ export interface FlashTouchCallbacks {
 
 export class FlashTouchControls {
   private root: HTMLElement | null = null;
+  private hostEl: HTMLElement | null = null;
   private preset: FlashPresetId = 'arrows-zx';
   private cb: FlashTouchCallbacks;
   private hiddenInput: HTMLInputElement | null = null;
@@ -204,6 +205,7 @@ export class FlashTouchControls {
 
   public mount(container: HTMLElement, preset: FlashPresetId = 'arrows-zx'): void {
     this.unmount();
+    this.hostEl = container;
     this.preset = PRESETS[preset] ? preset : 'arrows-zx';
     const cfg = PRESETS[this.preset];
     const prefs = loadPrefs(this.preset);
@@ -460,6 +462,23 @@ export class FlashTouchControls {
     this.root = el;
   }
 
+  public isCollapsed(): boolean {
+    return this.collapsed;
+  }
+
+  public setCollapsed(collapsed: boolean): void {
+    this.collapsed = Boolean(collapsed);
+    if (this.collapsed) this.releaseAll();
+    if (this.hostEl) {
+      this.mount(this.hostEl, this.preset);
+    }
+  }
+
+  public toggleCollapsed(): boolean {
+    this.setCollapsed(!this.collapsed);
+    return this.collapsed;
+  }
+
   public getPreset(): FlashPresetId {
     return this.preset;
   }
@@ -471,5 +490,6 @@ export class FlashTouchControls {
       this.root = null;
       this.hiddenInput = null;
     }
+    this.hostEl = null;
   }
 }

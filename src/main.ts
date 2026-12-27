@@ -119,7 +119,7 @@ import {
 } from './speedrun/replay-recorder';
 import { LeaderboardsViewController } from './ui/leaderboards-view';
 import { AccountCloudSavesClient } from './storage/cloud-saves-account';
-import { TouchAutoHideController } from './mobile/android-bridge-v33';
+import { isRealPhysicalGamepad, TouchAutoHideController } from './mobile/android-bridge-v33';
 import { canNativeCapture, codeToWinVk, getNativePadDriverStatus, SoloRemotePlayClient, SoloRemotePlayHost } from './network/solo-remote-play';
 import { FlashTouchControls, type FlashPresetId } from './ui/flash-touch-controls';
 import { ControllerVisualizer } from './ui/controller-visualizer';
@@ -476,6 +476,7 @@ class Mrtcade {
   private leaderboardsView: LeaderboardsViewController | null = null;
   private accountCloudClient = new AccountCloudSavesClient();
   private touchAutoHide = new TouchAutoHideController();
+  private mobileOverlayManualState: 'auto' | 'shown' | 'hidden' = 'auto';
   private flashTouch = new FlashTouchControls({
     onKey: (code, pressed, key, keyCode) => {
       if (this.core instanceof WebGameCore) {
@@ -5324,6 +5325,10 @@ class Mrtcade {
       case 'aspect':
       case 'showStats':
       case 'showPad':
+        if (document.body.classList.contains('is-mobile')) {
+          this.mobileOverlayManualState = s.showPad ? 'shown' : 'hidden';
+          this.syncTouchGamepadVisibility();
+        }
         this.applyDisplay();
         break;
       case 'mouseSteer':
@@ -5884,18 +5889,24 @@ class Mrtcade {
 
     // Android touch auto-hide restore on screen tap
     document.addEventListener('touchstart', () => {
+      if (this.mobileOverlayManualState === 'hidden') return;
       if (this.touchAutoHide.onScreenTouch()) {
         document.getElementById('touch-gamepad')?.classList.remove('touch-auto-hidden');
+        if (this.activeView === 'play' && !document.getElementById('touch-gamepad')?.classList.contains('hidden')) {
+          document.getElementById('mob-hud-pad')?.classList.add('active');
+        }
       }
     }, { passive: true });
     window.setInterval(() => {
       if (this.activeView !== 'play') return;
+      if (this.mobileOverlayManualState === 'shown') return;
       const tg = document.getElementById('touch-gamepad');
       if (!tg || tg.classList.contains('hidden')) return;
       const pads = typeof navigator.getGamepads === 'function' ? navigator.getGamepads() : [];
       this.touchAutoHide.setMode(this.settings.touchPadMode);
       if (this.touchAutoHide.onGamepadsPolled(pads)) {
         tg.classList.add('touch-auto-hidden');
+        document.getElementById('mob-hud-pad')?.classList.remove('active');
       }
     }, 250);
   }
@@ -9749,10 +9760,28 @@ class Mrtcade {
       else this.setStatus('Sohbet yalnızca arkadaşınla online maçtayken açılır.');
     });
     $('mob-hud-pad').addEventListener('click', () => {
+      const padBtn = $('mob-hud-pad');
+      if (this.consoleType === 'flash' || this.consoleType === 'web') {
+        const collapsed = this.flashTouch.toggleCollapsed();
+        padBtn.classList.toggle('active', !collapsed);
+        return;
+      }
       const tg = $('touch-gamepad');
-      const nextHidden = !tg.classList.contains('hidden');
-      tg.classList.toggle('hidden', nextHidden);
-      $('mob-hud-pad').classList.toggle('active', !nextHidden);
+      const currentlyVisible = !tg.classList.contains('hidden') && !tg.classList.contains('touch-auto-hidden');
+      if (currentlyVisible) {
+        this.mobileOverlayManualState = 'hidden';
+        tg.classList.add('hidden');
+        padBtn.classList.remove('active');
+      } else {
+        this.mobileOverlayManualState = 'shown';
+        this.touchAutoHide.onScreenTouch();
+        if (this.settings.touchPadMode === 'hidden') {
+          this.settings.touchPadMode = 'auto';
+          saveSettings(this.settings);
+        }
+        tg.classList.remove('hidden', 'touch-auto-hidden');
+        padBtn.classList.add('active');
+      }
     });
     $('mob-hud-drawer').addEventListener('click', () => {
       this.settings.cinemaFocus = !this.settings.cinemaFocus;
@@ -9869,10 +9898,28 @@ class Mrtcade {
     if (!tg) return;
     const isMob = document.body.classList.contains('is-mobile');
     const inPlay = this.activeView === 'play';
-    const hasPhysicalPad = this.input.getConnectedPads().length > 0;
-    const shouldShow = isMob && inPlay && !hasPhysicalPad;
-    tg.classList.toggle('hidden', !shouldShow);
+    const isFlashLike = this.consoleType === 'flash' || this.consoleType === 'web';
     const padHudBtn = document.getElementById('mob-hud-pad');
+    if (isFlashLike) {
+      tg.classList.add('hidden');
+      if (padHudBtn) padHudBtn.classList.toggle('active', !this.flashTouch.isCollapsed());
+      return;
+    }
+    const rawPads = typeof navigator.getGamepads === 'function' ? Array.from(navigator.getGamepads()) : [];
+    const hasRealPhysicalPad = rawPads.some((p) => isRealPhysicalGamepad(p));
+    let shouldShow = false;
+    if (isMob && inPlay) {
+      if (this.mobileOverlayManualState === 'shown') {
+        shouldShow = true;
+        tg.classList.remove('touch-auto-hidden');
+      } else if (this.mobileOverlayManualState === 'hidden') {
+        shouldShow = false;
+      } else {
+        shouldShow = !hasRealPhysicalPad && this.settings.touchPadMode !== 'hidden';
+      }
+    }
+    tg.classList.toggle('hidden', !shouldShow);
+    if (shouldShow) tg.classList.remove('touch-auto-hidden');
     if (padHudBtn) padHudBtn.classList.toggle('active', shouldShow);
   }
 

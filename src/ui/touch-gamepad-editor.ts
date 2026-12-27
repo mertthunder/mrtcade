@@ -56,9 +56,9 @@ export function saveTouchProfile(consoleType: string, profile: TouchConsoleProfi
 export function applyTouchProfileToDom(padRoot: HTMLElement | null, consoleType: string): void {
   if (!padRoot) return;
   const p = loadTouchProfile(consoleType);
-  const dpad = padRoot.querySelector<HTMLElement>('.tp-dpad, .touch-dpad');
-  const face = padRoot.querySelector<HTMLElement>('.tp-face, .touch-face');
-  const sh = padRoot.querySelector<HTMLElement>('.tp-shoulders, .touch-shoulders');
+  const dpad = padRoot.querySelector<HTMLElement>('#tg-dpad, .tg-dpad, .tp-dpad, .touch-dpad');
+  const face = padRoot.querySelector<HTMLElement>('.tg-diamond, .tp-face, .touch-face');
+  const shoulders = padRoot.querySelectorAll<HTMLElement>('.tg-shoulders, .tp-shoulders, .touch-shoulders');
   const apply = (el: HTMLElement | null, c: TouchClusterLayout) => {
     if (!el) return;
     el.style.transform = `translate(${c.x}px, ${c.y}px) scale(${c.scale})`;
@@ -66,7 +66,7 @@ export function applyTouchProfileToDom(padRoot: HTMLElement | null, consoleType:
   };
   apply(dpad, p.dpad);
   apply(face, p.face);
-  apply(sh, p.shoulders);
+  shoulders.forEach((sh) => apply(sh, p.shoulders));
   padRoot.classList.toggle('touch-analog-on', Boolean(p.analogVisible));
 }
 

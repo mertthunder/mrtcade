@@ -4186,9 +4186,16 @@ body.is-web .apk-only {
   position: absolute;
   inset: 0;
   pointer-events: none;
-  z-index: 24;
+  z-index: 72;
   --ft-opacity: 0.78;
   --ft-scale: 1;
+}
+body.is-mobile .ft-top-bar {
+  top: calc(52px + env(safe-area-inset-top, 0px));
+  z-index: 72;
+}
+body.is-mobile .ft-edit-bar {
+  top: calc(90px + env(safe-area-inset-top, 0px));
 }
 .flash-touch-overlay.collapsed .ft-cluster,
 .flash-touch-overlay.collapsed .ft-quick-pills,
@@ -4702,6 +4709,7 @@ body.is-mobile .shell.view-play.cinema-focus > .side {
   left: 50%;
   transform: translateX(-50%);
   z-index: 75;
+  pointer-events: auto;
   align-items: center;
   gap: 4px;
   padding: 4px 8px;
