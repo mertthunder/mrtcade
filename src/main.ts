@@ -119,7 +119,7 @@ import {
 } from './speedrun/replay-recorder';
 import { LeaderboardsViewController } from './ui/leaderboards-view';
 import { AccountCloudSavesClient } from './storage/cloud-saves-account';
-import { isRealPhysicalGamepad, TouchAutoHideController } from './mobile/android-bridge-v33';
+import { detectAndroidEmulators, isRealPhysicalGamepad, TouchAutoHideController } from './mobile/android-bridge-v33';
 import { canNativeCapture, codeToWinVk, getNativePadDriverStatus, SoloRemotePlayClient, SoloRemotePlayHost } from './network/solo-remote-play';
 import { FlashTouchControls, type FlashPresetId } from './ui/flash-touch-controls';
 import { ControllerVisualizer } from './ui/controller-visualizer';
@@ -955,6 +955,7 @@ class Mrtcade {
     else if (ext === 'sfc' || ext === 'smc') type = 'snes';
     else if (ext === 'gba' || ext === 'gb' || ext === 'gbc') type = 'gba';
     else if (ext === 'md' || ext === 'gen' || ext === 'smd') type = 'sega';
+    else if (ext === 'n64' || ext === 'z64' || ext === 'v64') type = 'n64';
     else if (ext === 'swf') type = 'flash';
     else if (ext === 'html' || ext === 'htm' || (ext === 'zip' && this.consoleType !== 'ps1')) {
       type = 'web';
@@ -1695,7 +1696,7 @@ class Mrtcade {
           nextCore = libCore;
         }
       }
-    } else if (rom.consoleType === 'snes' || rom.consoleType === 'gba' || rom.consoleType === 'sega') {
+    } else if (rom.consoleType === 'snes' || rom.consoleType === 'gba' || rom.consoleType === 'sega' || rom.consoleType === 'n64') {
       const libCore = new LibretroWasmCore({
         system: rom.consoleType,
         volume: this.effectiveVolume(),
@@ -5224,6 +5225,7 @@ class Mrtcade {
     });
     if (this.consoleType !== 'nes') $<HTMLSelectElement>('s-netcode').value = 'lockstep';
     document.getElementById('exp-cores-drawer')?.classList.toggle('hidden', !this.settings.experimentalCoresEnabled);
+    document.querySelectorAll<HTMLElement>('[data-exp-core="1"]').forEach((el) => el.classList.toggle('hidden', !this.settings.experimentalCoresEnabled));
     this.refreshOutputs();
   }
 
@@ -5260,6 +5262,12 @@ class Mrtcade {
         break;
       case 'experimentalCoresEnabled':
         document.getElementById('exp-cores-drawer')?.classList.toggle('hidden', !s.experimentalCoresEnabled);
+        document.querySelectorAll<HTMLElement>('[data-exp-core="1"]').forEach((el) => el.classList.toggle('hidden', !s.experimentalCoresEnabled));
+        break;
+      case 'touchPadMode':
+        this.touchAutoHide.setMode(s.touchPadMode);
+        this.mobileOverlayManualState = s.touchPadMode === 'always' ? 'shown' : s.touchPadMode === 'hidden' ? 'hidden' : 'auto';
+        this.syncTouchGamepadVisibility();
         break;
       case 'webglShader':
         if (!this.webglShader) this.webglShader = new WebGlRetroShader(this.canvas);
@@ -9603,6 +9611,7 @@ class Mrtcade {
       const isWeb = !isCap && !isTauri && !isExe;
       document.body.classList.toggle('is-web', isWeb);
       document.body.classList.toggle('is-apk', isCap);
+      document.body.classList.toggle('is-android', isCap);
 
       const mob = this.isMobileEnvironment();
       document.body.classList.toggle('is-mobile', mob);
@@ -9689,7 +9698,37 @@ class Mrtcade {
     });
     $('mb-tab-lobby').addEventListener('click', () => setMobTab('lobby'));
     $('mb-tab-archives').addEventListener('click', () => this.openArchiveLibrary('custom'));
-    $('mb-tab-profile').addEventListener('click', () => this.openSettings('profile'));
+    const moreSheet = document.getElementById('mobile-more-sheet');
+    const closeMore = () => moreSheet?.classList.add('hidden');
+    document.getElementById('mb-tab-more')?.addEventListener('click', () => {
+      moreSheet?.classList.toggle('hidden');
+    });
+    document.getElementById('mms-backdrop')?.addEventListener('click', closeMore);
+    document.getElementById('mms-profile')?.addEventListener('click', () => { closeMore(); this.openSettings('profile'); });
+    document.getElementById('mms-tournaments')?.addEventListener('click', () => { closeMore(); this.setView('tournaments'); });
+    document.getElementById('mms-devices')?.addEventListener('click', () => { closeMore(); this.setView('devices'); });
+    document.getElementById('mms-downloads')?.addEventListener('click', () => { closeMore(); this.setView('downloads'); });
+    document.getElementById('mms-remote')?.addEventListener('click', () => { closeMore(); this.setView('remote'); });
+    document.getElementById('mms-media')?.addEventListener('click', () => { closeMore(); this.setView('media'); });
+    document.getElementById('mms-leaderboards')?.addEventListener('click', () => {
+      closeMore();
+      this.setView('tournaments');
+      window.setTimeout(() => document.getElementById('btn-tourn-tab-leaderboards')?.click(), 60);
+    });
+    document.getElementById('mms-settings')?.addEventListener('click', () => { closeMore(); this.openSettings(); });
+    const hookAndroidExtBtn = (btnId: string, sysId: string, storeFallback: string) => {
+      document.getElementById(btnId)?.addEventListener('click', async () => {
+        const emus = await detectAndroidEmulators();
+        const hit = emus.find((e) => e.installed && e.systemIds.toLowerCase().includes(sysId));
+        if (hit) {
+          this.setStatus(`Found ${hit.name} — pick a game in Archives/Station to launch natively.`, 'ok');
+        } else {
+          window.open(storeFallback, '_system');
+        }
+      });
+    };
+    hookAndroidExtBtn('btn-android-launch-ppsspp', 'psp', 'https://play.google.com/store/apps/details?id=org.ppsspp.ppsspp');
+    hookAndroidExtBtn('btn-android-launch-flycast', 'dc', 'https://play.google.com/store/apps/details?id=com.flycast.emulator');
     $('btn-mobile-search').addEventListener('click', () => this.openCommandPalette());
 
     // Mobile Screen 3 Quick Relay / Direct P2P + Code Join + Native Share
@@ -9891,6 +9930,54 @@ class Mrtcade {
     dpad.addEventListener('pointerup', (e) => { if (dpadPointer === e.pointerId) clearDpad(); });
     dpad.addEventListener('pointercancel', (e) => { if (dpadPointer === e.pointerId) clearDpad(); });
     dpad.addEventListener('lostpointercapture', () => clearDpad());
+
+    // Virtual Left Analog Thumbstick (PS1 / N64 / PSP / PS2 Remote Play)
+    const analogEl = document.getElementById('tg-analog');
+    const analogKnob = analogEl?.querySelector<HTMLElement>('.tg-analog-knob') || null;
+    if (analogEl) {
+      let aPid: number | null = null;
+      const resetAnalog = () => {
+        aPid = null;
+        if (analogKnob) analogKnob.style.transform = 'translate(0px, 0px)';
+        this.input.setVirtualButton(RETRO_BUTTON.UP, false);
+        this.input.setVirtualButton(RETRO_BUTTON.DOWN, false);
+        this.input.setVirtualButton(RETRO_BUTTON.LEFT, false);
+        this.input.setVirtualButton(RETRO_BUTTON.RIGHT, false);
+      };
+      const updateAnalog = (clientX: number, clientY: number) => {
+        const r = analogEl.getBoundingClientRect();
+        const maxR = Math.max(16, r.width * 0.34);
+        let dx = clientX - (r.left + r.width / 2);
+        let dy = clientY - (r.top + r.height / 2);
+        const dist = Math.hypot(dx, dy);
+        if (dist > maxR) {
+          dx = (dx / dist) * maxR;
+          dy = (dy / dist) * maxR;
+        }
+        if (analogKnob) analogKnob.style.transform = `translate(${dx.toFixed(1)}px, ${dy.toFixed(1)}px)`;
+        const nx = dx / maxR;
+        const ny = dy / maxR;
+        this.input.setVirtualButton(RETRO_BUTTON.LEFT, nx < -0.28);
+        this.input.setVirtualButton(RETRO_BUTTON.RIGHT, nx > 0.28);
+        this.input.setVirtualButton(RETRO_BUTTON.UP, ny < -0.28);
+        this.input.setVirtualButton(RETRO_BUTTON.DOWN, ny > 0.28);
+      };
+      analogEl.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        aPid = e.pointerId;
+        try { analogEl.setPointerCapture(e.pointerId); } catch {}
+        haptic();
+        updateAnalog(e.clientX, e.clientY);
+      });
+      analogEl.addEventListener('pointermove', (e) => {
+        if (aPid !== e.pointerId) return;
+        e.preventDefault();
+        updateAnalog(e.clientX, e.clientY);
+      });
+      analogEl.addEventListener('pointerup', (e) => { if (aPid === e.pointerId) resetAnalog(); });
+      analogEl.addEventListener('pointercancel', (e) => { if (aPid === e.pointerId) resetAnalog(); });
+      analogEl.addEventListener('lostpointercapture', () => resetAnalog());
+    }
   }
 
   private syncTouchGamepadVisibility(): void {
@@ -14891,6 +14978,23 @@ class Mrtcade {
   }
 
   private async playPcCoreEmbedded(game: StationScannedGame, role: 'solo' | 'host' | 'guest' = 'solo'): Promise<void> {
+    if (isAndroidApk()) {
+      if (game.system === 'xbox') {
+        this.setStatus('Xbox (Xemu) is PC-only — use Remote Play to stream it from your Windows PC.', 'warn');
+        this.setView('remote');
+        return;
+      }
+      const emus = await detectAndroidEmulators();
+      const ps2Emu = emus.find((e) => e.installed && e.systemIds.toLowerCase().includes('ps2'));
+      this.setStatus(
+        ps2Emu
+          ? `PS2 runs via ${ps2Emu.name} or Remote Play on Android.`
+          : 'PS2 on Android runs via Remote Play from your PC (or NetherSX2/AetherSX2).',
+        'warn'
+      );
+      this.setView('remote');
+      return;
+    }
     const core: 'pcsx2' | 'xemu' = game.system === 'xbox' ? 'xemu' : 'pcsx2';
     const conType: ConsoleType = core === 'xemu' ? 'xbox' : 'ps2';
     this.bigPicture?.pauseBackgroundMedia();

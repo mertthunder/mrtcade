@@ -196,7 +196,9 @@
               <button type="button" class="hub-pill" data-hub-con="sega">SEGA</button>
               <button type="button" class="hub-pill" data-hub-con="ps1">PS1</button>
               <button type="button" class="hub-pill" data-hub-con="ps2">PS2</button>
-              <button type="button" class="hub-pill" data-hub-con="xbox">Xbox</button>
+              <button type="button" class="hub-pill" data-hub-con="xbox" data-pc-only="1">Xbox</button>
+              <button type="button" class="hub-pill hidden" data-hub-con="n64" data-exp-core="1">N64</button>
+              <button type="button" class="hub-pill hidden" data-hub-con="psp" data-exp-core="1">PSP</button>
               <button type="button" class="hub-pill" data-hub-con="flash">Flash</button>
               <button type="button" class="hub-pill" data-hub-con="station">Station</button>
             </div>
@@ -606,6 +608,9 @@
               <span class="tg-dpad-dir right" data-dir="right">▶</span>
               <span class="tg-dpad-center"></span>
             </div>
+            <div id="tg-analog" class="tg-analog" role="group" aria-label="Analog Stick">
+              <span class="tg-analog-knob"></span>
+            </div>
             <button class="tg-pill tg-meta" data-bit="4" type="button">SELECT</button>
           </div>
 
@@ -879,11 +884,53 @@
           <svg class="i" viewBox="0 0 24 24"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5M2 12l10 5 10-5"/></svg>
           <span data-i18n="navArchives">Arşivler</span>
         </button>
-        <button id="mb-tab-profile" class="mb-tab" type="button">
-          <svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 20a8 8 0 0 1 16 0"/></svg>
-          <span data-i18n="tabProfile">Profil</span>
+        <button id="mb-tab-more" class="mb-tab" type="button">
+          <svg class="i" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.6" fill="currentColor" stroke="none"/></svg>
+          <span data-i18n="mobTabMore">More</span>
         </button>
       </nav>
+
+      <!-- Mobile More Workspace Switcher Sheet -->
+      <div id="mobile-more-sheet" class="mobile-more-sheet hidden" aria-hidden="true">
+        <div id="mms-backdrop" class="mms-backdrop"></div>
+        <div class="mms-drawer" role="dialog" aria-modal="true" aria-label="More Workspaces">
+          <div class="mgs-handle"></div>
+          <div class="mms-grid">
+            <button id="mms-profile" class="mms-tile" type="button">
+              <svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 20a8 8 0 0 1 16 0"/></svg>
+              <span data-i18n="tabProfile">Profile</span>
+            </button>
+            <button id="mms-tournaments" class="mms-tile" type="button">
+              <svg class="i" viewBox="0 0 24 24"><path d="M8 21h8M12 17v4M6 4h12v5a6 6 0 0 1-12 0V4z"/><path d="M6 6H3v2a3 3 0 0 0 3 3M18 6h3v2a3 3 0 0 1-3 3"/></svg>
+              <span data-i18n="nmTournaments">Tournaments</span>
+            </button>
+            <button id="mms-devices" class="mms-tile" type="button">
+              <svg class="i" viewBox="0 0 24 24"><rect x="2" y="4" width="13" height="9" rx="1.5"/><path d="M5 16h7"/><rect x="16" y="7" width="6" height="13" rx="1.5"/><path d="M19 17.5h.01"/></svg>
+              <span data-i18n="nmMyDevices">My Devices</span>
+            </button>
+            <button id="mms-downloads" class="mms-tile" type="button">
+              <svg class="i" viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M4 19h16"/></svg>
+              <span data-i18n="nmDownloads">Downloads</span>
+            </button>
+            <button id="mms-remote" class="mms-tile" type="button">
+              <svg class="i" viewBox="0 0 24 24"><rect x="2" y="4" width="14" height="10" rx="1.8"/><path d="M6 17h6M9 14v3"/><rect x="15" y="10" width="7" height="10" rx="1.5"/></svg>
+              <span data-i18n="nmRemotePlay">Remote Play</span>
+            </button>
+            <button id="mms-media" class="mms-tile" type="button">
+              <svg class="i" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="M21 15l-5-5L5 20"/></svg>
+              <span data-i18n="mediaGalleryTitle">Media Gallery</span>
+            </button>
+            <button id="mms-leaderboards" class="mms-tile" type="button">
+              <svg class="i" viewBox="0 0 24 24"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>
+              <span data-i18n="mobTabLeaderboards">Leaderboards</span>
+            </button>
+            <button id="mms-settings" class="mms-tile" type="button">
+              <svg class="i" viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>
+              <span data-i18n="nmSettings">Settings</span>
+            </button>
+          </div>
+        </div>
+      </div>
     </div>
 
     <!-- İlk Açılış Profil / Onboarding Modalı -->
@@ -1154,6 +1201,14 @@
             <div class="field">
               <label for="s-touch-haptics" data-i18n="lblTouchHaptics">Dokunmatik tuş titreşimi (Mobil)</label>
               <input id="s-touch-haptics" class="switch" type="checkbox" data-setting="touchHaptics" />
+            </div>
+            <div class="field">
+              <label for="s-touch-pad-mode" data-i18n="lblTouchPadMode">Touch Gamepad Mode (Mobile)</label>
+              <select id="s-touch-pad-mode" data-setting="touchPadMode">
+                <option value="auto" data-i18n="optTouchPadAuto">Auto (Hide on Bluetooth Pad)</option>
+                <option value="always" data-i18n="optTouchPadAlways">Always Show</option>
+                <option value="hidden" data-i18n="optTouchPadHidden">Hidden</option>
+              </select>
             </div>
             <div class="field">
               <label for="s-bp-boot" data-i18n="lblBpBoot">Geniş Ekran açılış animasyonu</label>
@@ -1691,7 +1746,7 @@
                 </select>
                 <span class="hint" data-i18n="hintPcNetplayMode">Host-Stream works cross-platform (Windows, Linux, Android, Web) with zero desync. Experimental Lockstep Input-Sync runs both PCs locally and may require periodic Resync.</span>
               </div>
-              <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+              <div class="pc-only-card" style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
                 <div class="pc-core-box">
                   <strong>PlayStation 1 · Native SwanStation (PGXP)</strong>
                   <div id="pcc-swanstation-status" class="hint" style="margin:4px 0 8px;" data-i18n="statusChecking">Checking…</div>
@@ -1730,7 +1785,7 @@
               </div>
               <div id="pcc-msg" class="hint" style="margin-top:8px;"></div>
 
-              <div class="pcc-dns-panel" style="margin-top:12px;padding-top:12px;border-top:1px solid var(--line);">
+              <div class="pcc-dns-panel pc-only-card" style="margin-top:12px;padding-top:12px;border-top:1px solid var(--line);">
                 <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
                   <strong style="font-size:13px;" data-i18n="lblConsoleDnsTitle">Console Online DNS &amp; Network (PS2 / Xbox)</strong>
                   <button id="btn-fetch-server-dns" class="btn btn-sm" type="button" data-i18n="btnSyncServerDns">Sync DNS Presets from Server</button>
@@ -1789,11 +1844,13 @@
                 </div>
                 <div class="pc-core-box">
                   <strong style="font-size:12px;">PSP</strong>
-                  <div class="hint">ppsspp · <span data-i18n="expCoreStagedHint">Staged (Experimental)</span></div>
+                  <div class="hint">PPSSPP · <span data-i18n="expCoreStagedHint">Staged (Experimental)</span></div>
+                  <button id="btn-android-launch-ppsspp" class="btn btn-sm btn-accent android-only" type="button" style="margin-top:6px;">Open PPSSPP</button>
                 </div>
                 <div class="pc-core-box">
                   <strong style="font-size:12px;">Dreamcast</strong>
-                  <div class="hint">flycast · <span data-i18n="expCoreStagedHint">Staged (Experimental)</span></div>
+                  <div class="hint">Flycast · <span data-i18n="expCoreStagedHint">Staged (Experimental)</span></div>
+                  <button id="btn-android-launch-flycast" class="btn btn-sm android-only" type="button" style="margin-top:6px;">Open Flycast</button>
                 </div>
               </div>
             </div>

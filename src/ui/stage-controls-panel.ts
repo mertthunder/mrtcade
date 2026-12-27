@@ -374,6 +374,10 @@ export function getOnScreenPadLayout(system: PlayStageSystem): PadLayoutLabels {
       return { t: 'X', l: 'Y', r: 'A', b: 'B', l1: 'L', r1: 'R', sel: 'SELECT', str: 'START', hideBits: [512, 2, 4096, 8192] };
     case 'sega':
       return { t: 'Z', l: 'Y', r: 'A', b: 'B', l1: 'X', r1: 'C', sel: 'MODE', str: 'START', hideBits: [4096, 8192] };
+    case 'n64':
+      return { t: 'C▲', l: 'B', r: 'A', b: 'Z', l1: 'L', r1: 'R', sel: 'C▼', str: 'START', hideBits: [4096, 8192] };
+    case 'psp':
+      return { t: '△', l: '□', r: '○', b: '×', l1: 'L', r1: 'R', sel: 'SELECT', str: 'START', hideBits: [4096, 8192] };
     case 'snes':
     default:
       return { t: 'X', l: 'Y', r: 'A', b: 'B', l1: 'L', r1: 'R', sel: 'SELECT', str: 'START', hideBits: [4096, 8192] };
@@ -401,6 +405,7 @@ export function syncOnScreenPadLayout(system: PlayStageSystem): void {
     const root = document.getElementById(rootId);
     if (!root) continue;
     root.dataset.padSystem = system;
+    root.classList.toggle('touch-analog-on', system === 'ps1' || system === 'n64' || system === 'psp' || system === 'ps2');
     root.querySelectorAll<HTMLButtonElement>('button[data-bit]').forEach((btn) => {
       const bit = Number(btn.dataset.bit || 0);
       if (bit in labelByBit) btn.textContent = labelByBit[bit];

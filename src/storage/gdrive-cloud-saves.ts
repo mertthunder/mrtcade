@@ -177,12 +177,15 @@ export class GoogleDriveCloudSaves {
     const { verifier, challenge } = await createPkcePair();
     const state = base64Url(getCrypto().getRandomValues(new Uint8Array(12)));
     const isTauri = typeof (window as any).__TAURI_INTERNALS__?.invoke === 'function';
+    const isApk = Boolean((window as any)?.Capacitor?.isNativePlatform?.());
     const isExe = typeof window !== 'undefined' && /mode=(exe|web)/i.test(window.location.search);
-    const redirectUri = isTauri
-      ? 'http://127.0.0.1:42813/oauth/gdrive'
-      : isExe
-        ? `${window.location.origin}/api/oauth/gdrive/callback`
-        : `${window.location.origin}/oauth-gdrive.html`;
+    const redirectUri = isApk
+      ? 'mrtcade://oauth/gdrive'
+      : isTauri
+        ? 'http://127.0.0.1:42813/oauth/gdrive'
+        : isExe
+          ? `${window.location.origin}/api/oauth/gdrive/callback`
+          : `${window.location.origin}/oauth-gdrive.html`;
 
     const authUrl =
       'https://accounts.google.com/o/oauth2/v2/auth?' +
@@ -199,7 +202,24 @@ export class GoogleDriveCloudSaves {
       }).toString();
 
     let code = '';
-    if (isTauri) {
+    if (isApk) {
+      code = await new Promise<string>((resolve) => {
+        const timer = setTimeout(() => {
+          window.removeEventListener('mrtcade-deep-link', onLink);
+          resolve('');
+        }, 180_000);
+        const onLink = (ev: Event) => {
+          const detail = (ev as CustomEvent<any>).detail;
+          if (detail?.host === 'oauth' && detail?.oauthCode && (!detail.oauthState || detail.oauthState === state)) {
+            clearTimeout(timer);
+            window.removeEventListener('mrtcade-deep-link', onLink);
+            resolve(String(detail.oauthCode));
+          }
+        };
+        window.addEventListener('mrtcade-deep-link', onLink);
+        window.open(authUrl, '_system');
+      });
+    } else if (isTauri) {
       const waitPromise = (window as any).__TAURI_INTERNALS__.invoke('gdrive_oauth_wait', { port: 42813 });
       window.open(authUrl, '_blank');
       const res = await waitPromise;

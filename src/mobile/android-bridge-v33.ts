@@ -52,6 +52,8 @@ export interface AndroidDeepLinkPayload {
   path: string;
   joinCode: string;
   view: string;
+  oauthCode?: string;
+  oauthState?: string;
 }
 
 export interface AndroidStationReturn {
@@ -353,6 +355,8 @@ export function parseMrtcadeDeepLink(rawUrl: string): AndroidDeepLinkPayload | n
     const path = u.pathname || '';
     let joinCode = u.searchParams.get('join') || '';
     let view = u.searchParams.get('view') || '';
+    let oauthCode = '';
+    let oauthState = '';
 
     if (scheme === 'mrtcade') {
       if (host === 'join' && !joinCode && path.length > 1) {
@@ -363,12 +367,15 @@ export function parseMrtcadeDeepLink(rawUrl: string): AndroidDeepLinkPayload | n
         view = 'remote';
       } else if (host === 'tournaments') {
         view = 'tournaments';
+      } else if (host === 'oauth') {
+        oauthCode = u.searchParams.get('code') || '';
+        oauthState = u.searchParams.get('state') || '';
       }
     }
     joinCode = joinCode.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 32);
     view = view.replace(/[^a-z-]/g, '');
-    if (!joinCode && !view) return null;
-    return { url: rawUrl, scheme, host, path, joinCode, view };
+    if (!joinCode && !view && !oauthCode) return null;
+    return { url: rawUrl, scheme, host, path, joinCode, view, oauthCode, oauthState };
   } catch {
     return null;
   }
@@ -426,7 +433,12 @@ export function handleAndroidHardwareBack(ctx: AndroidBackContext): void {
   // 1. Remote Play fullscreen viewer
   if (ctx.closeRemotePlayViewer()) return;
 
-  // 2. Mobile 2-tap game action sheet
+  // 2. Mobile 2-tap game action sheet & More workspace sheet
+  const moreSheet = document.getElementById('mobile-more-sheet');
+  if (moreSheet && !moreSheet.classList.contains('hidden')) {
+    moreSheet.classList.add('hidden');
+    return;
+  }
   const sheet = document.getElementById('mobile-game-sheet');
   if (sheet && !sheet.classList.contains('hidden')) {
     sheet.classList.add('hidden');
