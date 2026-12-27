@@ -165,6 +165,10 @@
             <span data-i18n="nmDownloads">Downloads</span>
             <span id="nm-dl-badge" class="nm-kbd hidden">0</span>
           </button>
+          <button id="nm-nav-media" class="nm-rail-btn" type="button" data-i18n-title="btnMediaGalleryTitle" title="Media Gallery">
+            <svg class="i" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="M21 15l-5-5L5 20"/></svg>
+            <span data-i18n="mediaGalleryTitle">Media Gallery</span>
+          </button>
         </div>
 
         <div class="nm-rail-spacer"></div>
@@ -250,6 +254,16 @@
                 <div class="hpd-spec"><small data-i18n="hpdPlaytime">Playtime</small><strong id="hpd-spec-time">—</strong></div>
                 <div class="hpd-spec"><small data-i18n="hpdBestScore">Best Score</small><strong id="hpd-spec-score">—</strong></div>
               </div>
+              <div class="hpd-meta-row">
+                <select id="hpd-status-sel" class="text-input hpd-meta-sel" aria-label="Completion status">
+                  <option value="none" data-i18n="colNoStatus">No Status</option>
+                  <option value="playing" data-i18n="colPlaying">Playing</option>
+                  <option value="beaten" data-i18n="colBeaten">Beaten</option>
+                  <option value="mastered" data-i18n="colMastered">100%</option>
+                  <option value="backlog" data-i18n="colBacklog">Backlog</option>
+                </select>
+                <div id="hpd-stars" class="hpd-stars" role="group" aria-label="Rating"></div>
+              </div>
               <div class="hpd-actions">
                 <button id="btn-hpd-play" type="button" class="btn btn-accent btn-sm" data-i18n="hpdPlay">Play</button>
                 <button id="btn-hpd-download" type="button" class="btn btn-sm hidden" data-i18n="hpdDownload">Download</button>
@@ -295,6 +309,7 @@
             <h2 data-i18n="hubLibraryTitle">Kütüphanem &amp; Öne Çıkanlar</h2>
             <span id="hub-grid-count" class="hint" style="margin:0;">—</span>
           </div>
+          <div id="hub-collections-bar" class="hub-collections-bar"></div>
           <div id="hub-grid" class="hub-grid"></div>
         </div>
 
@@ -369,6 +384,39 @@
       <!-- Full-Page Workspace: Downloads (mounts unified downloads view full-width) -->
       <section id="view-downloads" class="workspace-page hidden" aria-label="Downloads">
         <div id="dl-full-card" class="dl-full-card"></div>
+      </section>
+
+      <!-- Full-Page Workspace: Media Gallery (Clips & Screenshots) -->
+      <section id="view-media" class="workspace-page hidden" aria-label="Media Gallery">
+        <div class="ws-page-head">
+          <div>
+            <h1 data-i18n="mediaGalleryTitle">Media Gallery</h1>
+            <span class="hint" data-i18n="mediaGallerySubtitle">Saved 30s highlight clips and screenshots stored locally. Press Alt+F10 in-game to capture the last 30 seconds.</span>
+          </div>
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+            <span id="mgal-usage" class="hint">0 items</span>
+            <button id="btn-mgal-refresh" class="btn btn-sm" type="button" data-i18n="refreshBtn">Refresh</button>
+          </div>
+        </div>
+        <div class="mgal-shell">
+          <div class="v34-dlg-tabs mgal-tabs">
+            <button type="button" class="v34-tab active" data-mgal-filter="all" data-i18n="mgalFilterAll">All</button>
+            <button type="button" class="v34-tab" data-mgal-filter="clip" data-i18n="mgalFilterClips">Clips</button>
+            <button type="button" class="v34-tab" data-mgal-filter="screenshot" data-i18n="mgalFilterShots">Screenshots</button>
+          </div>
+          <div class="mgal-layout mgal-page-layout">
+            <div class="mgal-preview-col">
+              <div id="mgal-preview" class="mgal-preview"></div>
+              <div id="mgal-actions" class="mgal-actions hidden">
+                <button id="mgal-btn-download" class="btn btn-sm btn-accent" type="button" data-i18n="mgalBtnDownload">Download</button>
+                <button id="mgal-btn-copy" class="btn btn-sm" type="button" data-i18n="mgalBtnCopy">Copy Image</button>
+                <button id="mgal-btn-share" class="btn btn-sm" type="button" data-i18n="mgalBtnShare">Share to Forums</button>
+                <button id="mgal-btn-delete" class="btn btn-sm btn-ghost" type="button" data-i18n="mgalBtnDelete">Delete</button>
+              </div>
+            </div>
+            <div id="mgal-grid" class="mgal-grid"></div>
+          </div>
+        </div>
       </section>
 
       <!-- Konsept A: Cinema Arcade Deck (Play View) -->
@@ -465,6 +513,10 @@
               <button id="btn-save-slots" class="btn btn-ghost icon-btn hidden" type="button" data-i18n-title="saveSlotsTitle">
                 <svg class="i" viewBox="0 0 24 24"><path d="M5 4h11l3 3v13H5z"/><path d="M8 4v5h7V4M8 20v-6h8v6"/></svg>
               </button>
+              <button id="btn-rewind" class="btn btn-ghost icon-btn hidden" type="button" data-i18n-title="btnRewindTitle" title="Hold to Rewind (Backspace)">
+                <svg class="i" viewBox="0 0 24 24"><path d="M11 19l-9-7 9-7v14zM22 19l-9-7 9-7v14z"/></svg>
+              </button>
+              <button id="btn-fast-forward" class="btn btn-ghost icon-btn hidden" type="button" data-i18n-title="btnFastForwardTitle" title="Fast-Forward 1x/2x/3x (Tab)">1x</button>
               <button id="btn-speedrun-toggle" class="btn btn-ghost icon-btn" type="button" data-i18n-title="btnSpeedrunTitle" title="Speedrun Timer &amp; Splits (F8)">
                 <svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 1.5M9 2h6M12 2v3"/></svg>
               </button>
@@ -474,9 +526,21 @@
               <button id="btn-screenshot" class="btn btn-ghost icon-btn" type="button" data-i18n-title="screenshotTitle">
                 <svg class="i" viewBox="0 0 24 24"><path d="M4 7h4l2-2h4l2 2h4v12H4z"/><circle cx="12" cy="13" r="3"/></svg>
               </button>
+              <button id="btn-save-last-30s" class="btn btn-ghost icon-btn stage-30s-btn" type="button" data-i18n-title="btnSaveLast30Title" title="Save Last 30s Highlight Clip (Alt+F10)">30s</button>
               <button id="btn-record-clip" class="btn btn-ghost icon-btn" type="button" data-i18n-title="recordTitle">
                 <svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="12" r="5" fill="currentColor" stroke="none"/></svg>
               </button>
+              <button id="btn-media-gallery" class="btn btn-ghost icon-btn" type="button" data-i18n-title="btnMediaGalleryTitle" title="Media Gallery">
+                <svg class="i" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="M21 15l-5-5L5 20"/></svg>
+              </button>
+              <button id="btn-cheat-ram" class="btn btn-ghost icon-btn" type="button" data-i18n-title="btnCheatRamTitle" title="Cheats &amp; Live RAM Watch">
+                <svg class="i" viewBox="0 0 24 24"><path d="M12 20h9M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>
+              </button>
+              <button id="btn-disc-swap" class="btn btn-ghost icon-btn" type="button" data-i18n-title="btnDiscSwapTitle" title="Disc Swapper &amp; Memory Cards">
+                <svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.5"/></svg>
+              </button>
+              <button id="btn-replay-mrtr" class="btn btn-ghost icon-btn stage-30s-btn" type="button" data-i18n-title="btnReplayMrtrTitle" title="Export .mrtr Input Replay">REC</button>
+              <span id="stage-ghost-pill" class="stage-ghost-pill hidden"></span>
               <button id="btn-chat-toggle" class="btn btn-ghost icon-btn hidden" type="button" data-i18n-title="chatTitle">
                 <svg class="i" viewBox="0 0 24 24"><path d="M4 5h16v11H8l-4 3z"/></svg>
               </button>
@@ -650,6 +714,58 @@
             </div>
             <div id="recent-list" class="recent-list"></div>
           </div>
+
+          <div id="stage-game-profile-card" class="sgp-card hidden">
+            <div class="sgp-head">
+              <span data-i18n="sgpTitle">Game Profile</span>
+              <button id="btn-sgp-reset" class="link" type="button" data-i18n="sgpReset">Reset to Global</button>
+            </div>
+            <div class="sgp-grid">
+              <label class="sgp-field">
+                <span data-i18n="lblWebglShader">Shader</span>
+                <select id="sgp-shader">
+                  <option value="">Global</option>
+                  <option value="none">None</option>
+                  <option value="crt-royale">CRT Royale</option>
+                  <option value="xbrz">xBRZ</option>
+                  <option value="lcd-grid">LCD Grid</option>
+                  <option value="sharp-bilinear">Sharp Bilinear</option>
+                </select>
+              </label>
+              <label class="sgp-field">
+                <span data-i18n="lblAspect">Aspect</span>
+                <select id="sgp-aspect">
+                  <option value="">Global</option>
+                  <option value="4:3">4:3</option>
+                  <option value="native">Native</option>
+                  <option value="stretch">Stretch</option>
+                </select>
+              </label>
+              <label class="sgp-field">
+                <span data-i18n="lblRunAhead">Run-Ahead</span>
+                <select id="sgp-runahead">
+                  <option value="">Global</option>
+                  <option value="0">0f (Off)</option>
+                  <option value="1">1f</option>
+                  <option value="2">2f</option>
+                </select>
+              </label>
+              <label class="sgp-field">
+                <span data-i18n="lblFilter">Filter</span>
+                <select id="sgp-filter">
+                  <option value="">Global</option>
+                  <option value="none">None</option>
+                  <option value="crt-curve">CRT Curve</option>
+                  <option value="phosphor">Phosphor</option>
+                  <option value="gb-lcd">GB LCD</option>
+                </select>
+              </label>
+            </div>
+            <div class="sgp-checks">
+              <label><input id="sgp-scanlines" type="checkbox" /> <span data-i18n="lblScanlines">Scanlines</span></label>
+              <label><input id="sgp-rewind" type="checkbox" /> <span data-i18n="lblRewind">Rewind</span></label>
+            </div>
+          </div>
         </section>
 
         <!-- 02 Bağlantı (nanoid + Canlı Lobi) -->
@@ -741,6 +857,7 @@
             <h2 data-i18n="secControls">Kontroller</h2>
             <button id="btn-open-controls" class="link aside" type="button" data-i18n="changeBtn">değiştir</button>
           </div>
+          <div id="stage-pad-diagram" class="stage-pad-diagram"></div>
           <dl id="key-legend" class="keys"></dl>
           <p class="note" data-i18n="controlsNote">Kol takman yeterli, otomatik tanınır. Tüm klavye ve kısayol tuşlarını Ayarlar → Klavye sekmesinden özelleştirebilirsin.</p>
         </section>
@@ -950,6 +1067,11 @@
               <span class="hint" data-i18n="hintHoverPreview">Slide out a trailer &amp; specs preview card beside hovered games in Normal Mode.</span>
             </div>
             <div class="field">
+              <label for="s-rolling-clip" data-i18n="lblRollingClip">Rolling 30s Highlight Clips</label>
+              <input id="s-rolling-clip" class="switch" type="checkbox" data-setting="rollingClipEnabled" />
+              <span class="hint" data-i18n="hintRollingClip">Keep a lightweight background clip buffer so Alt+F10 saves the last 30 seconds anytime.</span>
+            </div>
+            <div class="field">
               <label for="s-scanlines" data-i18n="lblScanlines">Tarama çizgileri</label>
               <input id="s-scanlines" class="switch" type="checkbox" data-setting="scanlines" />
               <span class="hint" data-i18n="hintScanlines">Eski tüplü televizyon görünümü.</span>
@@ -1010,6 +1132,19 @@
               <label for="s-vpad" data-i18n="lblVpad">Ekran kolu</label>
               <input id="s-vpad" class="switch" type="checkbox" data-setting="showPad" />
               <span class="hint" data-i18n="hintVpad">Fareyle ya da dokunmatik ekranla oynamak için.</span>
+            </div>
+            <div class="field">
+              <label for="s-rewind-enabled" data-i18n="lblRewind">Rewind (Solo)</label>
+              <input id="s-rewind-enabled" class="switch" type="checkbox" data-setting="rewindEnabled" />
+              <span class="hint" data-i18n="hintRewind">Hold Backspace or toolbar icon in solo retro play.</span>
+            </div>
+            <div class="field">
+              <label for="s-run-ahead" data-i18n="lblRunAhead">Run-Ahead Latency</label>
+              <select id="s-run-ahead" data-setting="runAheadFrames" data-type="number">
+                <option value="0">0f (Off)</option>
+                <option value="1">1 Frame</option>
+                <option value="2">2 Frames</option>
+              </select>
             </div>
             <div class="field">
               <label for="s-touch-opacity" data-i18n="lblTouchOpacity">Dokunmatik kol saydamlığı (Mobil)</label>
@@ -1156,8 +1291,8 @@
               <label for="s-ui-sfx-pack" data-i18n="lblClickSfxPack">UI Click Sound Style</label>
               <div style="display:flex;gap:8px;align-items:center;">
                 <select id="s-ui-sfx-pack" data-setting="uiSfxPack" style="flex:1;">
-                  <option value="console-glass" data-i18n="optSfxConsoleGlass">Console Glass (PS5 / Switch · Default)</option>
-                  <option value="tactile-mech" data-i18n="optSfxTactileMech">Tactile Mechanical (Steam Deck)</option>
+                  <option value="console-glass" data-i18n="optSfxConsoleGlass">Console Glass (Default)</option>
+                  <option value="tactile-mech" data-i18n="optSfxTactileMech">Tactile Mechanical</option>
                   <option value="soft-wood" data-i18n="optSfxSoftWood">Soft Wood (Warm Tap)</option>
                   <option value="minimal" data-i18n="optSfxMinimal">Minimal Micro-Tick</option>
                 </select>
@@ -1452,6 +1587,22 @@
               <button id="btn-stor-clear-roms" class="btn btn-sm" type="button" data-i18n="storClearRoms">Tüm oyun önbelleğini temizle</button>
             </div>
 
+            <div class="ps-section-card acct-cloud-card" id="settings-account-cloud-card" style="margin-top:16px;">
+              <div class="ps-card-head">
+                <span class="ps-card-title" data-i18n="acctCloudTitle">mrtcade Account Cloud Saves</span>
+                <span id="acct-cloud-usage" class="hint">0 KB / 20 MB</span>
+              </div>
+              <p class="hint" style="margin:0 0 10px;" data-i18n="acctCloudHint">Zero OAuth setup. Your quick-saves sync automatically across Windows, Rust, Linux, Web &amp; Android (512 KB/slot, 20 MB/account).</p>
+              <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:8px;">
+                <label style="display:flex;align-items:center;gap:6px;font-size:12.5px;cursor:pointer;">
+                  <input id="s-account-cloud-saves" type="checkbox" data-setting="accountCloudSaves" />
+                  <span data-i18n="lblAcctCloudAuto">Auto-sync Account Cloud Saves</span>
+                </label>
+                <button id="btn-acct-cloud-sync" class="btn btn-sm btn-accent" type="button" data-i18n="btnAcctCloudSync">Sync Now</button>
+              </div>
+              <div id="acct-cloud-list" class="cr-list" style="max-height:160px;overflow-y:auto;"></div>
+            </div>
+
             <div class="ps-section-card" id="settings-gdrive-card" style="margin-top:16px;">
               <div class="ps-card-head">
                 <span class="ps-card-title" data-i18n="cardGdriveTitle">Google Drive Cloud Saves (mrtcade Saves/)</span>
@@ -1543,6 +1694,25 @@
                 <span class="hint" data-i18n="hintPcNetplayMode">Host-Stream works cross-platform (Windows, Linux, Android, Web) with zero desync. Experimental Lockstep Input-Sync runs both PCs locally and may require periodic Resync.</span>
               </div>
               <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+                <div class="pc-core-box">
+                  <strong>PlayStation 1 · Native SwanStation (PGXP)</strong>
+                  <div id="pcc-swanstation-status" class="hint" style="margin:4px 0 8px;" data-i18n="statusChecking">Checking…</div>
+                  <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px;flex-wrap:wrap;">
+                    <label style="display:flex;align-items:center;gap:5px;font-size:11.5px;cursor:pointer;">
+                      <input id="s-ps1-native-swanstation" type="checkbox" data-setting="ps1NativeSwanStation" />
+                      <span data-i18n="lblPs1Native">Use Native SwanStation</span>
+                    </label>
+                    <select id="s-ps1-upscale" data-setting="ps1SwanStationUpscale" style="padding:3px 6px;font-size:11.5px;">
+                      <option value="1">1x Native</option>
+                      <option value="2">2x (480p)</option>
+                      <option value="4">4x (960p)</option>
+                    </select>
+                  </div>
+                  <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                    <button id="btn-pcc-swanstation-install" class="btn btn-sm btn-accent" type="button" data-i18n="btnInstallSwan">Install SwanStation</button>
+                    <button id="btn-pcc-swanstation-bios" class="btn btn-sm" type="button" data-i18n="btnImportPs1Bios">Import PS1 BIOS</button>
+                  </div>
+                </div>
                 <div class="pc-core-box">
                   <strong>PlayStation 2 · PCSX2</strong>
                   <div id="pcc-pcsx2-status" class="hint" style="margin:4px 0 8px;" data-i18n="statusChecking">Checking…</div>
@@ -1898,7 +2068,7 @@
     <dialog id="save-slots-dialog" class="save-dialog">
       <div class="save-dlg">
         <div class="dlg-head">
-          <h3 data-i18n="saveSlotsHeading">Anlık Kayıt Yuvaları (Slot 1–5)</h3>
+          <h3 data-i18n="saveSlotsHeading">Anlık Kayıt Yuvaları (Slot 1–6)</h3>
           <button id="btn-close-saves" class="btn btn-ghost icon-btn" type="button" data-i18n-title="btnCloseTitle" title="Close">
             <svg class="i" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" /></svg>
           </button>
@@ -2325,6 +2495,7 @@
         <!-- Animated Full-Profile Background Layer (Supporter & Free Animated Scenes) -->
         <div id="spf-bg-layer" class="spf-bg-layer" aria-hidden="true">
           <div class="spf-bg-art" id="spf-bg-art"><img id="spf-bg-img" class="spf-media-img" alt="" /></div>
+          <canvas id="spf-bg-canvas" class="spf-bg-canvas" aria-hidden="true"></canvas>
           <div class="spf-bg-fx"></div>
           <div class="spf-bg-particles" id="spf-bg-particles"></div>
           <div class="spf-bg-scrim"></div>
@@ -2339,15 +2510,17 @@
             <svg class="i" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
           </button>
           <div class="spf-head">
-            <div class="spf-avatar-frame" id="spf-av-frame" data-frame="none">
+            <div class="spf-avatar-frame" id="spf-av-frame" data-frame="none" data-radius="rounded">
               <span class="spf-frame-ring" aria-hidden="true"></span>
-              <canvas id="spf-frame-canvas" class="spf-frame-canvas" width="144" height="144" aria-hidden="true"></canvas>
               <span id="spf-avatar" class="spf-avatar"></span>
+              <img id="spf-frame-art" class="spf-frame-art-img hidden" alt="" />
+              <canvas id="spf-frame-canvas" class="spf-frame-canvas" width="144" height="144" aria-hidden="true"></canvas>
               <i id="spf-status-dot" class="spf-dot"></i>
             </div>
             <div class="spf-ident">
               <div class="spf-name-row">
                 <h2 id="spf-username">Player</h2>
+                <span id="spf-title-pill" class="spf-title-pill hidden"></span>
                 <span id="spf-supporter-pill" class="spf-supporter-pill hidden" data-i18n="profSupporterTag">SUPPORTER</span>
                 <span id="spf-role-pill" class="spf-role hidden">MEMBER</span>
               </div>
@@ -2377,6 +2550,8 @@
               <strong data-i18n="profCustomizeTitle">Customize Profile &amp; Showcase</strong>
               <span id="spf-supporter-hint" class="spf-supp-note"></span>
             </div>
+
+            <div id="spf-studio-host" class="spf-studio-host"></div>
 
             <div class="spf-edit-grid">
               <div>
@@ -2611,6 +2786,8 @@
                 </div>
                 <div id="spf-posts" class="spf-posts"></div>
               </div>
+
+              <div id="spf-comments-sec" class="spf-box"></div>
             </div>
 
             <!-- Right Steam Sidebar -->
@@ -2947,6 +3124,8 @@
       <div class="tourn-tabs">
         <button id="btn-tourn-tab-active" class="tourn-tab active" type="button" data-i18n="tournTabActive">Active Tournaments</button>
         <button id="btn-tourn-tab-create" class="tourn-tab" type="button" data-i18n="tournTabCreate">+ Create Tournament</button>
+        <button id="btn-tourn-tab-leaderboards" class="tourn-tab" type="button" data-i18n="tournTabLeaderboards">Leaderboards</button>
+        <button id="btn-tourn-tab-weekly" class="tourn-tab" type="button" data-i18n="tournTabWeekly">Weekly Challenge</button>
         <button id="btn-tourn-refresh" class="btn btn-ghost btn-sm" type="button" style="margin-left:auto;" data-i18n="tournRefresh">Refresh</button>
       </div>
       <div class="tourn-body">
@@ -2958,6 +3137,28 @@
             <div class="tourn-section-lbl" style="margin-bottom:8px;" data-i18n="tournHistoryHeading">PAST TOURNAMENTS &amp; CHAMPIONS</div>
             <div id="tourn-history-list" style="display:flex;flex-direction:column;gap:8px;"></div>
           </div>
+        </div>
+
+        <div id="tourn-pane-leaderboards" class="hidden">
+          <div class="lb-toolbar">
+            <div class="lb-scope-pills">
+              <button id="lb-scope-global" class="btn btn-sm active" type="button" data-i18n="lbScopeGlobal">Global</button>
+              <button id="lb-scope-friends" class="btn btn-sm" type="button" data-i18n="lbScopeFriends">Friends</button>
+            </div>
+            <input id="lb-game-filter" class="text-input" type="text" data-i18n-ph="lbGameFilterPh" placeholder="Filter by game (blank = all)" />
+            <button id="lb-btn-filter" class="btn btn-sm btn-accent" type="button" data-i18n="lbBtnFilter">Filter</button>
+            <button id="lb-btn-export-mrtr" class="btn btn-sm" type="button" data-i18n="lbBtnExportMrtr">Export Last .mrtr</button>
+            <label class="btn btn-sm" style="cursor:pointer;">
+              <span data-i18n="lbBtnLoadGhost">Load .mrtr Ghost</span>
+              <input id="lb-load-mrtr-file" type="file" accept=".mrtr,.mrtrep,.json" hidden />
+            </label>
+          </div>
+          <div id="lb-list" class="cr-list cr-scroll" style="margin-top:10px;max-height:360px;"></div>
+        </div>
+
+        <div id="tourn-pane-weekly" class="hidden">
+          <div id="weekly-banner" class="weekly-banner"></div>
+          <div id="weekly-list" class="cr-list cr-scroll" style="margin-top:10px;max-height:340px;"></div>
         </div>
 
         <div id="tourn-pane-create" class="hidden">
@@ -3067,6 +3268,100 @@
       <small id="ach-toast-desc">Description</small>
     </div>
   </div>
+
+  <!-- Cheats & Live RAM Watch / Score Pinner Dialog -->
+  <dialog id="cheat-ram-dialog" class="v34-dialog" aria-label="Cheats &amp; Live RAM Watch">
+    <div class="v34-dlg-head">
+      <strong data-i18n="cheatRamTitle">Cheats &amp; Live RAM Watch</strong>
+      <button id="btn-cheat-ram-close" class="btn btn-ghost btn-sm" type="button" data-i18n="hpdClose">Close</button>
+    </div>
+    <div class="v34-dlg-tabs">
+      <button type="button" class="v34-tab active" data-cr-tab="ram" data-i18n="crTabRam">RAM Watch &amp; Score Pin</button>
+      <button type="button" class="v34-tab" data-cr-tab="cheats" data-i18n="crTabCheats">Cheats (.cht)</button>
+    </div>
+    <div id="cr-solo-banner" class="cr-solo-banner hidden" data-i18n="crSoloBanner">
+      Cheats are locked during Netplay, Ranked Score Races, and RetroAchievements Hardcore mode. RAM Watch &amp; Score Pin remain available.
+    </div>
+    <div id="cr-panel-ram" class="v34-dlg-body">
+      <div class="cr-pin-bar">
+        <span id="cr-pin-status" class="hint" data-i18n="crPinnedNone">Pinned Score: None</span>
+        <button id="cr-btn-unpin" class="btn btn-sm btn-ghost hidden" type="button" data-i18n="crBtnClearPin">Clear Pin</button>
+      </div>
+      <div class="cr-search-bar">
+        <select id="cr-val-type">
+          <option value="u32-le" data-i18n="crTypeU32Le">32-bit Int (LE)</option>
+          <option value="u16-le" data-i18n="crTypeU16Le">16-bit Int (LE)</option>
+          <option value="u8" data-i18n="crTypeU8">8-bit Byte</option>
+          <option value="bcd32-le" data-i18n="crTypeBcd32Le">32-bit BCD (LE)</option>
+          <option value="bcd32-be" data-i18n="crTypeBcd32Be">32-bit BCD (BE)</option>
+          <option value="bcd16-le" data-i18n="crTypeBcd16Le">16-bit BCD (LE)</option>
+        </select>
+        <input id="cr-search-val" class="text-input" type="text" data-i18n-ph="crSearchPh" placeholder="Value (e.g. 1200 or 0x100)" />
+        <button id="cr-btn-new" class="btn btn-sm btn-accent" type="button" data-i18n="crBtnNew">New Search</button>
+        <button id="cr-btn-exact" class="btn btn-sm" type="button" data-i18n="crBtnExact">Exact</button>
+        <button id="cr-btn-inc" class="btn btn-sm" type="button" data-i18n="crBtnInc">+ Increased</button>
+        <button id="cr-btn-dec" class="btn btn-sm" type="button" data-i18n="crBtnDec">- Decreased</button>
+        <button id="cr-btn-eq" class="btn btn-sm" type="button" data-i18n="crBtnEq">= Same</button>
+        <button id="cr-btn-neq" class="btn btn-sm" type="button" data-i18n="crBtnNeq">Changed</button>
+      </div>
+      <div class="cr-sec-title" data-i18n="crSecWatchList">Pinned Watch List</div>
+      <div id="cr-watch-list" class="cr-list"></div>
+      <div class="cr-sec-head">
+        <span class="cr-sec-title" data-i18n="crSecResults">Search Results</span>
+        <span id="cr-match-count" class="hint">0 matches</span>
+      </div>
+      <div id="cr-hits-list" class="cr-list cr-scroll"></div>
+    </div>
+    <div id="cr-panel-cheats" class="v34-dlg-body hidden">
+      <form id="cr-cheat-form" class="cr-cheat-form">
+        <input id="cr-cheat-desc" class="text-input" type="text" data-i18n-ph="crCheatDescPh" placeholder="Label (e.g. Infinite Lives)" />
+        <input id="cr-cheat-code" class="text-input" type="text" data-i18n-ph="crCheatCodePh" placeholder="Code (80XXXXXX YYYY / 0xADDR=VAL)" required />
+        <button class="btn btn-sm btn-accent" type="submit" data-i18n="crBtnAddCheat">Add Cheat</button>
+      </form>
+      <div style="display:flex;align-items:center;gap:10px;margin:8px 0;">
+        <label class="btn btn-sm" style="cursor:pointer;">
+          <span data-i18n="crBtnImportCht">Import .cht File</span>
+          <input id="cr-cht-file" type="file" accept=".cht,.txt" hidden />
+        </label>
+        <span class="hint" data-i18n="crCheatFormatsHint">Supports RetroArch .cht, PS1 GameShark, SNES PAR, and raw 0xADDR=VAL.</span>
+      </div>
+      <div id="cr-cheats-list" class="cr-list cr-scroll"></div>
+    </div>
+  </dialog>
+
+  <!-- Multi-Disc Swapper & Visual Memory Card Manager Dialog -->
+  <dialog id="disc-memcard-dialog" class="v34-dialog" aria-label="Disc Swapper &amp; Memory Cards">
+    <div class="v34-dlg-head">
+      <strong data-i18n="discMcTitle">Disc Swapper &amp; Memory Cards</strong>
+      <button id="btn-disc-mc-close" class="btn btn-ghost btn-sm" type="button" data-i18n="hpdClose">Close</button>
+    </div>
+    <div class="v34-dlg-tabs">
+      <button type="button" class="v34-tab active" data-dmc-tab="discs" data-i18n="dmcTabDiscs">Disc Swapper</button>
+      <button type="button" class="v34-tab" data-dmc-tab="memcards" data-i18n="dmcTabMemcards">Memory Cards</button>
+    </div>
+    <div id="dmc-panel-discs" class="v34-dlg-body">
+      <div id="dmc-current-disc" class="cr-pin-bar hint" data-i18n="dmcNoDiscRunning">No disc-based game running.</div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin:10px 0;">
+        <button id="dmc-btn-eject" class="btn btn-sm" type="button" data-i18n="dmcBtnEject">Eject / Insert Tray</button>
+        <button id="dmc-btn-next" class="btn btn-sm btn-accent" type="button" data-i18n="dmcBtnNext">Cycle Next Disc</button>
+        <label class="btn btn-sm" style="cursor:pointer;">
+          <span data-i18n="dmcBtnLoadM3u">Load .m3u Playlist</span>
+          <input id="dmc-m3u-file" type="file" accept=".m3u" hidden />
+        </label>
+      </div>
+      <div id="dmc-disc-list" class="cr-list cr-scroll"></div>
+    </div>
+    <div id="dmc-panel-memcards" class="v34-dlg-body hidden">
+      <div style="display:flex;align-items:center;gap:10px;margin-bottom:10px;">
+        <label class="btn btn-sm btn-accent" style="cursor:pointer;">
+          <span data-i18n="dmcBtnImportMc">Import Memory Card (.mcd / .ps2 / .srm)</span>
+          <input id="dmc-mc-import" type="file" accept=".mcd,.mcr,.srm,.ps2,.sav" hidden />
+        </label>
+        <span class="hint" data-i18n="dmcStorageHint">Stored in %LOCALAPPDATA%\mrtcade\cores\</span>
+      </div>
+      <div id="dmc-memcard-list" class="cr-list cr-scroll"></div>
+    </div>
+  </dialog>
 
 </body>
 </html>

@@ -1,6 +1,86 @@
 import type { EmulatorCore } from '../types';
-import { ScoreFinder, type ScoreFinderCandidate } from './score-finder';
+import { ScoreFinder, type ScoreFinderCandidate, purgeLegacyScoreAddrStorage } from './score-finder';
 import { EXTENDED_SCORE_RULES } from './score-db-extended';
+import { evalRaValueFormula, readRamTyped, type RamValueType } from './cheat-ram-watch';
+
+const SCORE_PIN_KEY = 'mrtcade.scorePin.v1';
+const activeRaFormulas = new Map<string, string>();
+
+export interface PinnedScoreSpec {
+  addr: number;
+  type: RamValueType;
+}
+
+function loadPinMap(): Record<string, PinnedScoreSpec> {
+  if (typeof localStorage === 'undefined') return {};
+  try {
+    const raw = localStorage.getItem(SCORE_PIN_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+export function setPinnedScoreAddress(romHash: string, addr: number, type: RamValueType): void {
+  if (!romHash || typeof localStorage === 'undefined') return;
+  try {
+    const map = loadPinMap();
+    map[romHash] = { addr: addr >>> 0, type };
+    localStorage.setItem(SCORE_PIN_KEY, JSON.stringify(map));
+  } catch {}
+}
+
+export function getPinnedScoreAddress(romHash: string): PinnedScoreSpec | null {
+  if (!romHash) return null;
+  const map = loadPinMap();
+  const hit = map[romHash];
+  if (hit && typeof hit.addr === 'number' && hit.addr >= 0 && typeof hit.type === 'string') {
+    return hit;
+  }
+  return null;
+}
+
+export function clearPinnedScoreAddress(romHash: string): void {
+  if (!romHash || typeof localStorage === 'undefined') return;
+  try {
+    const map = loadPinMap();
+    if (romHash in map) {
+      delete map[romHash];
+      localStorage.setItem(SCORE_PIN_KEY, JSON.stringify(map));
+    }
+  } catch {}
+}
+
+export function setActiveRaScoreFormula(romHash: string, formula: string | null): void {
+  if (!romHash) return;
+  const f = (formula || '').trim();
+  if (f) activeRaFormulas.set(romHash, f);
+  else activeRaFormulas.delete(romHash);
+}
+
+export function getActiveRaScoreFormula(romHash: string): string | null {
+  return romHash ? activeRaFormulas.get(romHash) || null : null;
+}
+
+function readTypedFromCore(core: EmulatorCore, addr: number, type: RamValueType): number | null {
+  if (typeof core.getLiveRamView === 'function') {
+    const view = core.getLiveRamView();
+    if (view && view.length > addr) {
+      return readRamTyped(view, addr, type);
+    }
+  }
+  if (typeof core.readRamByte !== 'function') return null;
+  const len = type === 'u8' ? 1 : type === 'u16-le' || type === 'bcd16-le' ? 2 : 4;
+  const buf = new Uint8Array(len);
+  for (let i = 0; i < len; i++) {
+    const b = core.readRamByte(addr + i);
+    if (b === null || b === undefined) return null;
+    buf[i] = b & 0xff;
+  }
+  return readRamTyped(buf, 0, type);
+}
 
 export type ScoreEncoding =
   | 'bcd-le'
@@ -41,59 +121,64 @@ export const isBcdByte = (x: number, allowHighHex = false): boolean => {
 };
 const bcdVal = (x: number): number => ((x >> 4) & 0x0f) * 10 + (x & 0x0f);
 
-export function evalSpec(core: EmulatorCore, spec: ScoreAddressSpec): number | null {
-  if (spec.guard && !spec.guard(core)) return null;
+export function evalSpecDetailed(core: EmulatorCore, spec: ScoreAddressSpec): { raw: number | null; valid: number | null } {
+  if (spec.guard && !spec.guard(core)) return { raw: null, valid: null };
   const rb = core.readRamByte;
-  if (typeof rb !== 'function') return null;
-  const raw: number[] = [];
+  if (typeof rb !== 'function') return { raw: null, valid: null };
+  const rawBytes: number[] = [];
   for (let i = 0; i < spec.bytes; i++) {
     const v = rb.call(core, spec.addr + i);
-    if (v === null || v === undefined) return null;
-    raw.push(v & 0xff);
+    if (v === null || v === undefined) return { raw: null, valid: null };
+    rawBytes.push(v & 0xff);
   }
   let val = 0;
   switch (spec.encoding) {
     case 'bcd-le':
-      for (let i = raw.length - 1; i >= 0; i--) {
-        const isTop = i === raw.length - 1;
-        if (!isBcdByte(raw[i], isTop && Boolean(spec.allowTopHexOverflow))) return null;
-        val = val * 100 + bcdVal(raw[i]);
+      for (let i = rawBytes.length - 1; i >= 0; i--) {
+        const isTop = i === rawBytes.length - 1;
+        if (!isBcdByte(rawBytes[i], isTop && Boolean(spec.allowTopHexOverflow))) return { raw: null, valid: null };
+        val = val * 100 + bcdVal(rawBytes[i]);
       }
       break;
     case 'bcd-be':
-      for (let i = 0; i < raw.length; i++) {
+      for (let i = 0; i < rawBytes.length; i++) {
         const isTop = i === 0;
-        if (!isBcdByte(raw[i], isTop && Boolean(spec.allowTopHexOverflow))) return null;
-        val = val * 100 + bcdVal(raw[i]);
+        if (!isBcdByte(rawBytes[i], isTop && Boolean(spec.allowTopHexOverflow))) return { raw: null, valid: null };
+        val = val * 100 + bcdVal(rawBytes[i]);
       }
       break;
     case 'digits':
-      for (let i = 0; i < raw.length; i++) {
-        if (raw[i] > 9) return null;
-        val = val * 10 + raw[i];
+      for (let i = 0; i < rawBytes.length; i++) {
+        if (rawBytes[i] > 9) return { raw: null, valid: null };
+        val = val * 10 + rawBytes[i];
       }
       break;
     case 'u16-le':
-      val = (raw[0] | (raw[1] << 8)) >>> 0;
+      val = (rawBytes[0] | (rawBytes[1] << 8)) >>> 0;
       break;
     case 'u16-be':
-      val = ((raw[0] << 8) | raw[1]) >>> 0;
+      val = ((rawBytes[0] << 8) | rawBytes[1]) >>> 0;
       break;
     case 'u24-le':
-      val = (raw[0] | (raw[1] << 8) | (raw[2] << 16)) >>> 0;
+      val = (rawBytes[0] | (rawBytes[1] << 8) | (rawBytes[2] << 16)) >>> 0;
       break;
     case 'u32-le':
-      val = (raw[0] | (raw[1] << 8) | (raw[2] << 16) | (raw[3] << 24)) >>> 0;
+      val = (rawBytes[0] | (rawBytes[1] << 8) | (rawBytes[2] << 16) | (rawBytes[3] << 24)) >>> 0;
       break;
     case 'u32-be':
-      val = ((raw[0] << 24) | (raw[1] << 16) | (raw[2] << 8) | raw[3]) >>> 0;
+      val = ((rawBytes[0] << 24) | (rawBytes[1] << 16) | (rawBytes[2] << 8) | rawBytes[3]) >>> 0;
       break;
   }
   const scaled = Math.round(val * (spec.multiplier ?? 1));
-  if (scaled <= 0) return null;
-  if (spec.maxScore && scaled >= spec.maxScore) return null;
-  if (spec.divisibleBy && scaled % spec.divisibleBy !== 0) return null;
-  return scaled;
+  if (scaled === 0) return { raw: 0, valid: null };
+  if (scaled < 0) return { raw: scaled, valid: null };
+  if (spec.maxScore && scaled >= spec.maxScore) return { raw: scaled, valid: null };
+  if (spec.divisibleBy && scaled % spec.divisibleBy !== 0) return { raw: scaled, valid: null };
+  return { raw: scaled, valid: scaled };
+}
+
+export function evalSpec(core: EmulatorCore, spec: ScoreAddressSpec): number | null {
+  return evalSpecDetailed(core, spec).valid;
 }
 
 /**
@@ -452,8 +537,7 @@ export const SCORE_RULES: ScoreGameRule[] = [
     matches: ['metal slug x'],
     verifyRising: true,
     candidates: [
-      { addr: 0x0ee318, bytes: 4, encoding: 'u32-le', divisibleBy: 10, maxScore: 99_999_990 },
-      { addr: 0x0ee290, bytes: 4, encoding: 'u32-le', divisibleBy: 10, maxScore: 99_999_990 },
+      { addr: 0x0ee318, bytes: 4, encoding: 'u32-le', divisibleBy: 10, maxScore: 99_999_900 },
     ],
   },
   {
@@ -523,6 +607,8 @@ interface DbTrackEntry {
   lastDelta: number;
   jitterStreak: number;
   dead: boolean;
+  timerDead?: boolean;
+  locked: boolean;
 }
 
 const sharedScoreFinder = new ScoreFinder();
@@ -557,22 +643,72 @@ function updateScoreDebugOverlay(debugObj: Record<string, any>): void {
     document.body.appendChild(el);
   }
   const topStr = Array.isArray(debugObj.finderTop3) && debugObj.finderTop3.length
-    ? debugObj.finderTop3.map((c: ScoreFinderCandidate) => `0x${c.addr.toString(16)}=${c.score}(${c.ups})`).join(', ')
+    ? debugObj.finderTop3.map((c: ScoreFinderCandidate) => `0x${c.addr.toString(16)}[${c.enc || 'u32-le'}]=${c.score}(${c.ups})`).join(', ')
     : 'none';
   el.textContent =
     `SCORE DEBUG (${debugObj.consoleType || '-'})\n` +
-    `rule: ${debugObj.matchedRule || 'none'}  score: ${debugObj.score ?? '-'}\n` +
+    `src: ${debugObj.activeSource || 'none'}  rule: ${debugObj.matchedRule || 'none'}  score: ${debugObj.score ?? '-'}\n` +
     `heap: ${debugObj.heapCalibState || 'n/a'}  ptr: 0x${Number(debugObj.heapRamPtr || 0).toString(16)}\n` +
-    `addr: ${debugObj.activeAddress !== null && debugObj.activeAddress !== undefined ? '0x' + Number(debugObj.activeAddress).toString(16) : 'none'}\n` +
+    `addr: ${debugObj.activeAddress !== null && debugObj.activeAddress !== undefined ? '0x' + Number(debugObj.activeAddress).toString(16) + ' [' + (debugObj.activeEncoding || 'db') + ']' : 'none'}\n` +
     `bytes: ${(debugObj.sampleBytes || []).join(' ')}\n` +
     `finder: ${topStr}`;
+}
+
+export interface LiveScoreReadOptions {
+  hasGameplayStarted?: boolean;
+  hasRecentInput?: boolean;
+}
+
+/**
+ * Exact SLPS_009.50 (MET.EXE) in-stage check verified from pepasjc/metal-slug-ps1/hooks/mslug_ex.c:
+ *   0x0100BA: MS1_STG_ACTIVE (0xFF when in stage, 0x00 during title/menu/loading)
+ *   0x0100B6: MS1_CUR_MISSION (0..5)
+ *   0x0100BF: MS1_GAME_MODE (0=Arcade, 1=CombatSchool, 2=AnotherStory)
+ *   0x0106A0: MS1_LIVES_P1 (0..9)
+ *   0x0106A8: MS1_P1_STATUS (1=active)
+ * Returns:
+ *   true  -> confirmed live in-stage gameplay
+ *   false -> confirmed NOT in stage (or RAM not calibrated yet)
+ *   null  -> non-SLPS_009.50 region layout (fall back to gameplay-input gating)
+ */
+function isMetalSlug1Ps1InStage(core: EmulatorCore, lowName: string, con: string): boolean | null {
+  if (con !== 'ps1') return null;
+  if (!lowName.includes('metal slug') || lowName.includes('metal slug x') || lowName.includes('slug x')) {
+    return null;
+  }
+  const rb = core.readRamByte;
+  if (typeof rb !== 'function') return false;
+  const stgActive = rb.call(core, 0x0100ba);
+  if (stgActive === null || stgActive === undefined) return false;
+  const curMission = rb.call(core, 0x0100b6);
+  const gameMode = rb.call(core, 0x0100bf);
+  const p1Status = rb.call(core, 0x0106a8);
+  const lives = rb.call(core, 0x0106a0);
+  if (
+    stgActive === 0xff &&
+    p1Status === 1 &&
+    curMission !== null && curMission !== undefined && curMission <= 5 &&
+    gameMode !== null && gameMode !== undefined && gameMode <= 2
+  ) {
+    return true;
+  }
+  if (
+    stgActive === 0x00 &&
+    (curMission === null || curMission === undefined || curMission <= 5) &&
+    (gameMode === null || gameMode === undefined || gameMode <= 2) &&
+    (lives === null || lives === undefined || lives <= 9)
+  ) {
+    return false;
+  }
+  return null;
 }
 
 export function readScoreFromDb(
   core: EmulatorCore | null,
   romName: string,
   consoleType: string,
-  romHash = ''
+  romHash = '',
+  opts?: LiveScoreReadOptions
 ): number | null {
   if (!core || typeof core.readRamByte !== 'function') return null;
   const low = String(romName || '').toLowerCase();
@@ -588,11 +724,128 @@ export function readScoreFromDb(
   );
   const ramInfo = typeof (core as any).getDebugRamInfo === 'function' ? (core as any).getDebugRamInfo() : null;
 
+  const isMetalSlugX = con === 'ps1' && low.includes('metal slug x');
+  const ms1InStage = isMetalSlug1Ps1InStage(core, low, con);
+  const hasStarted = opts?.hasGameplayStarted ?? true;
+  const hasRecent = opts?.hasRecentInput ?? true;
+  const allowScoring = ms1InStage === false ? false : con === 'ps1' ? hasStarted : true;
+  const activeGameplay = allowScoring && hasRecent;
+
   let score: number | null = null;
   let activeAddress: number | null = null;
+  let activeEncoding: string | null = null;
+  let activeSource: 'pinned' | 'ra-formula' | 'db' | 'finder' | 'none' = 'none';
   let sampleBytes: string[] = [];
   let dbVerifiedRising = false;
+  let dbHasLockedAddress = false;
   const needsVerification = Boolean(rule && (con === 'ps1' || rule.verifyRising));
+
+  // Priority 1: User-pinned manual score address (from Live RAM Watch "Pin as Score")
+  const pinned = getPinnedScoreAddress(gameKey);
+  if (pinned) {
+    const pv = readTypedFromCore(core, pinned.addr, pinned.type);
+    if (pv !== null && (pv > 0 || allowScoring)) {
+      const bytes: string[] = [];
+      for (let i = 0; i < 4; i++) {
+        const b = core.readRamByte(pinned.addr + i);
+        bytes.push(b === null ? '--' : b.toString(16).padStart(2, '0'));
+      }
+      const debugObj = {
+        consoleType: con,
+        romName,
+        activeSource: 'pinned',
+        matchedRule: 'user-pinned',
+        activeAddress: pinned.addr,
+        activeEncoding: pinned.type,
+        score: pv,
+        allowScoring,
+        activeGameplay,
+        ms1InStage,
+        heapCalibState: ramInfo?.heapCalibState ?? (ramInfo?.direct ? 'direct' : 'n/a'),
+        heapRamPtr: ramInfo?.heapRamPtr ?? 0,
+        heapCalibMatchRatio: ramInfo?.heapCalibMatchRatio ?? 0,
+        ramInfo,
+        finderTop3: [],
+        sampleBytes: bytes,
+        updatedAt: Date.now(),
+      };
+      try {
+        (window as any).__mrtScoreDebug = debugObj;
+        updateScoreDebugOverlay(debugObj);
+      } catch {}
+      return pv;
+    }
+  }
+
+  // Priority 2: Verified RetroAchievements `VAL:` leaderboard formula (hash-matched to exact ROM)
+  const raFormula = getActiveRaScoreFormula(gameKey);
+  if (raFormula && allowScoring) {
+    const rv = evalRaValueFormula(core, raFormula);
+    if (rv !== null && rv >= 0 && rv <= 99_999_999) {
+      const debugObj = {
+        consoleType: con,
+        romName,
+        activeSource: 'ra-formula',
+        matchedRule: `ra:${raFormula.slice(0, 28)}`,
+        activeAddress: null,
+        activeEncoding: 'ra-val',
+        score: rv,
+        allowScoring,
+        activeGameplay,
+        ms1InStage,
+        heapCalibState: ramInfo?.heapCalibState ?? (ramInfo?.direct ? 'direct' : 'n/a'),
+        heapRamPtr: ramInfo?.heapRamPtr ?? 0,
+        heapCalibMatchRatio: ramInfo?.heapCalibMatchRatio ?? 0,
+        ramInfo,
+        finderTop3: [],
+        sampleBytes: [],
+        updatedAt: Date.now(),
+      };
+      try {
+        (window as any).__mrtScoreDebug = debugObj;
+        updateScoreDebugOverlay(debugObj);
+      } catch {}
+      return rv;
+    }
+  }
+
+  if (con === 'ps1' && !allowScoring) {
+    // Neutralize loading-screen / BIOS / CD-ROM progress counters while preserving real score at 0
+    if (typeof (core as any).getLiveRamView === 'function') {
+      const u8: Uint8Array | null = (core as any).getLiveRamView();
+      if (u8 && u8.byteLength >= 4096) {
+        sharedScoreFinder.feedSample(u8, 10, {
+          allowScoring: false,
+          activeGameplay: false,
+          requireMultipleOf100: false,
+          disableBcd: isMetalSlugX,
+        });
+      }
+    }
+    const debugObj = {
+      consoleType: con,
+      romName,
+      matchedRule: rule?.id || null,
+      activeAddress: null,
+      activeEncoding: null,
+      score: null,
+      allowScoring,
+      activeGameplay,
+      ms1InStage,
+      heapCalibState: ramInfo?.heapCalibState ?? (ramInfo?.direct ? 'direct' : 'n/a'),
+      heapRamPtr: ramInfo?.heapRamPtr ?? 0,
+      heapCalibMatchRatio: ramInfo?.heapCalibMatchRatio ?? 0,
+      ramInfo,
+      finderTop3: [],
+      sampleBytes: [],
+      updatedAt: Date.now(),
+    };
+    try {
+      (window as any).__mrtScoreDebug = debugObj;
+      updateScoreDebugOverlay(debugObj);
+    } catch {}
+    return null;
+  }
 
   if (rule) {
     const guardedOk = rule.guard ? Boolean(rule.guard(core)) : true;
@@ -603,7 +856,7 @@ export function readScoreFromDb(
         for (const spec of rule.candidates) {
           const trackKey = `${rule.id}:${spec.addr}`;
           let trk = verifiedDbTracker.get(trackKey);
-          const s = evalSpec(core, spec);
+          const { raw, valid: s } = evalSpecDetailed(core, spec);
           if (s === null) {
             if (!trk) {
               verifiedDbTracker.set(trackKey, {
@@ -614,17 +867,29 @@ export function readScoreFromDb(
                 lastDelta: 0,
                 jitterStreak: 0,
                 dead: false,
+                locked: false,
               });
-            } else {
+            } else if (raw === 0) {
+              // Genuine reset to 0 (Continue / Mission Restart)
               trk.last = 0;
               trk.consecUps = 0;
               trk.jitterStreak = 0;
+              if (!trk.timerDead) {
+                trk.dead = false;
+                trk.ups = 0;
+                trk.idleSeen = 0;
+              }
+              if (trk.locked) {
+                dbHasLockedAddress = true;
+              }
+            } else if (trk.locked) {
+              // Temporarily unreadable RAM or transient invalid spike — preserve lock & state
+              dbHasLockedAddress = true;
             }
             continue;
           }
           if (!trk) {
-            // A brand-new boot reading > 50,000 before gameplay is almost certainly a wrong-region pointer or garbage
-            const bogusBoot = s > 50_000;
+            // Never permanently kill on first boot observation (> 50k title garbage resets to 0 on Mission 1!)
             trk = {
               last: s,
               ups: 0,
@@ -632,9 +897,51 @@ export function readScoreFromDb(
               consecUps: 0,
               lastDelta: 0,
               jitterStreak: 0,
-              dead: bogusBoot,
+              dead: false,
+              timerDead: false,
+              locked: false,
             };
             verifiedDbTracker.set(trackKey, trk);
+          } else if (trk.locked) {
+            if (s === trk.last) {
+              trk.consecUps = 0;
+              trk.jitterStreak = 0;
+              trk.idleSeen++;
+              score = s;
+              activeAddress = spec.addr;
+              dbVerifiedRising = true;
+              dbHasLockedAddress = true;
+              break;
+            }
+            if (s > trk.last) {
+              const delta = s - trk.last;
+              if (delta <= 500_000) {
+                trk.last = s;
+                trk.ups++;
+                score = s;
+                activeAddress = spec.addr;
+                dbVerifiedRising = true;
+                dbHasLockedAddress = true;
+                break;
+              }
+              trk.dead = true;
+              trk.locked = false;
+            } else if (rule.id === 'ps1-metal-slug-x' && s <= 20_000 && s % 10 === 0) {
+              // Player continued / started a new run and scored before the 1s poll observed 0
+              trk.last = s;
+              trk.ups = 1;
+              trk.consecUps = 1;
+              trk.jitterStreak = 0;
+              score = s;
+              activeAddress = spec.addr;
+              dbVerifiedRising = true;
+              dbHasLockedAddress = true;
+              break;
+            } else {
+              // Real P1 score only drops to 0 on Continue/New Game (handled via raw === 0 above)
+              trk.dead = true;
+              trk.locked = false;
+            }
           } else if (!trk.dead) {
             if (s === trk.last) {
               trk.consecUps = 0;
@@ -650,12 +957,27 @@ export function readScoreFromDb(
               }
             } else {
               const delta = s - trk.last;
-              if (delta > 100_000) {
+              if (trk.ups === 0 && (delta > 30_000 || (delta & 0x3ff) === 0 || !activeGameplay)) {
+                // Ignore boot-time spikes, DMA/sector masks (e.g. 0xFF00 / 51200), or idle menu writes
+                // without permanently killing the address so it recovers cleanly when Mission 1 resets to 0.
+                trk.last = s;
+                trk.consecUps = 0;
+                trk.jitterStreak = 0;
+                continue;
+              }
+              if (!activeGameplay) {
+                continue;
+              }
+              if (delta > 100_000 || (delta & 0x3ff) === 0) {
                 trk.dead = true;
               } else {
+                const isClean100 = delta % 100 === 0;
+                const bothClean100 = isClean100 && trk.lastDelta > 0 && trk.lastDelta % 100 === 0;
                 trk.ups++;
                 trk.consecUps++;
-                if (
+                if (bothClean100) {
+                  trk.jitterStreak = 0;
+                } else if (
                   trk.lastDelta > 0 &&
                   Math.abs(delta - trk.lastDelta) <= Math.max(20, Math.floor(trk.lastDelta * 0.15))
                 ) {
@@ -664,8 +986,10 @@ export function readScoreFromDb(
                   trk.jitterStreak = 1;
                 }
                 trk.lastDelta = delta;
-                if (trk.consecUps >= 6 || trk.jitterStreak >= 4) {
+                const consecLimit = isClean100 ? 20 : 12;
+                if ((trk.consecUps >= consecLimit && trk.idleSeen === 0) || trk.jitterStreak >= 4) {
                   trk.dead = true;
+                  trk.timerDead = true;
                 } else {
                   trk.last = s;
                 }
@@ -673,21 +997,29 @@ export function readScoreFromDb(
             }
           }
           if (!trk.dead) {
+            const isPrimaryMsx = rule.id === 'ps1-metal-slug-x' && spec.addr === 0x0ee318;
             const accepted = isExtendedUnverified
               ? trk.ups >= 2 && trk.idleSeen >= 1
-              : trk.ups >= 1;
+              : isPrimaryMsx
+                ? trk.ups >= 1
+                : trk.ups >= 2 && trk.idleSeen >= 1;
             if (accepted) {
+              trk.locked = true;
               score = s;
               activeAddress = spec.addr;
               dbVerifiedRising = true;
+              dbHasLockedAddress = true;
               break;
             }
             if (
+              allowScoring &&
+              activeGameplay &&
               !isExtendedUnverified &&
-              rule.id === 'ps1-metal-slug-x' &&
+              isPrimaryMsx &&
               score === null &&
-              s <= 50_000 &&
-              s % 100 === 0
+              s <= 30_000 &&
+              s % 10 === 0 &&
+              (s & 0x3ff) !== 0
             ) {
               score = s;
               activeAddress = spec.addr;
@@ -723,34 +1055,45 @@ export function readScoreFromDb(
     }
   }
 
+  if (score !== null && activeSource === 'none') {
+    activeSource = 'db';
+  }
+
   // Step 3: Region-independent ScoreFinder (runs whenever no score yet, OR in parallel until a PS1/unverified DB address is proven rising!)
   // Do NOT fall back to ScoreFinder for Nintendo NES Tetris (it has an exact verified rule gated by gameplay mode $00C0 === 4).
   let finderTop3: ScoreFinderCandidate[] = [];
   const skipFinder = rule?.id === 'nes-tetris';
   const shouldRunFinder =
     !skipFinder &&
-    (score === null || (needsVerification && !dbVerifiedRising)) &&
+    !dbHasLockedAddress &&
+    (score === null || (needsVerification && !dbVerifiedRising && rule?.id !== 'ps1-metal-slug-x')) &&
     typeof (core as any).getLiveRamView === 'function';
   if (shouldRunFinder) {
     const u8: Uint8Array | null = (core as any).getLiveRamView();
     if (u8 && u8.byteLength >= 4096) {
-      // Ensure 4-byte alignment for Uint32Array view
-      const aligned = (u8.byteOffset & 3) === 0
-        ? new Uint32Array(u8.buffer, u8.byteOffset, u8.byteLength >>> 2)
-        : new Uint32Array(u8.slice(0, u8.byteLength & ~3).buffer);
-      const persistedHit = sharedScoreFinder.checkPersisted(aligned);
+      const finderOpts = {
+        allowScoring,
+        activeGameplay,
+        requireMultipleOf100: false,
+        disableBcd: isMetalSlugX,
+      };
+      const persistedHit = sharedScoreFinder.checkPersisted(u8, finderOpts);
       if (persistedHit) {
         score = persistedHit.score;
         activeAddress = persistedHit.addr;
+        activeEncoding = persistedHit.enc || 'u32-le';
+        activeSource = 'finder';
       } else {
-        sharedScoreFinder.feedSample(aligned, 25);
-        const best = sharedScoreFinder.getBest(aligned);
+        sharedScoreFinder.feedSample(u8, 24, finderOpts);
+        const best = sharedScoreFinder.getBest(u8, finderOpts);
         if (best) {
           score = best.score;
           activeAddress = best.addr;
+          activeEncoding = best.enc || 'u32-le';
+          activeSource = 'finder';
         }
       }
-      finderTop3 = sharedScoreFinder.getTopCandidates(3);
+      finderTop3 = sharedScoreFinder.getTopCandidates(3, finderOpts);
       if (activeAddress !== null && sampleBytes.length === 0) {
         for (let i = 0; i < 4; i++) {
           const b = core.readRamByte(activeAddress + i);
@@ -763,9 +1106,14 @@ export function readScoreFromDb(
   const debugObj = {
     consoleType: con,
     romName,
+    activeSource,
     matchedRule: rule?.id || null,
     activeAddress,
+    activeEncoding,
     score,
+    allowScoring,
+    activeGameplay,
+    ms1InStage,
     heapCalibState: ramInfo?.heapCalibState ?? (ramInfo?.direct ? 'direct' : 'n/a'),
     heapRamPtr: ramInfo?.heapRamPtr ?? 0,
     heapCalibMatchRatio: ramInfo?.heapCalibMatchRatio ?? 0,

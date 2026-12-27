@@ -1,5 +1,5 @@
 import type { EmulatorCore } from '../types';
-import { readScoreFromDb } from './score-db';
+import { readScoreFromDb, type LiveScoreReadOptions } from './score-db';
 
 export interface SpeedrunRamRule {
   /** RAM address (e.g. 0x075F for SMB1 world, 0x0030 for Contra stage) */
@@ -85,9 +85,10 @@ export function readLiveGameScore(
   core: EmulatorCore | null,
   romName: string,
   consoleType: string,
-  romHash = ''
+  romHash = '',
+  opts?: LiveScoreReadOptions
 ): number | null {
-  return readScoreFromDb(core, romName, consoleType, romHash);
+  return readScoreFromDb(core, romName, consoleType, romHash, opts);
 }
 
 export function formatRunTime(ms: number): string {

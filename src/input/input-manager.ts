@@ -294,6 +294,34 @@ export class InputManager {
   private deadzone = 0.35;
   private padIndex = -1;
   private analogAsDpad = true;
+  private lastGameplayInputAt = 0;
+  private gameplayInputCount = 0;
+
+  private static readonly GAMEPLAY_BUTTON_MASK = ~(RETRO_BUTTON.START | RETRO_BUTTON.SELECT);
+
+  private markGameplayInput(mask: number): void {
+    if ((mask & InputManager.GAMEPLAY_BUTTON_MASK) !== 0) {
+      this.lastGameplayInputAt = Date.now();
+      this.gameplayInputCount++;
+    }
+  }
+
+  public resetGameplayInputTracking(): void {
+    this.lastGameplayInputAt = 0;
+    this.gameplayInputCount = 0;
+  }
+
+  public getLastGameplayInputAt(): number {
+    return this.lastGameplayInputAt;
+  }
+
+  public hasGameplayStarted(): boolean {
+    return this.gameplayInputCount >= 2;
+  }
+
+  public hasRecentGameplayInput(windowMs = 4500): boolean {
+    return this.lastGameplayInputAt > 0 && Date.now() - this.lastGameplayInputAt <= windowMs;
+  }
 
   private keyListener: ((code: string | null) => void) | null = null;
   private padListenRaf: number | null = null;
@@ -545,6 +573,7 @@ export class InputManager {
     if (bit !== undefined) {
       if (!this.webGameMode) e.preventDefault();
       this.keyboardMask |= bit;
+      this.markGameplayInput(bit);
     }
   };
 
@@ -581,8 +610,12 @@ export class InputManager {
 
   public setVirtualButton(bit: number, pressed: boolean): void {
     if (this.inputBlocked && pressed) return;
-    if (pressed) this.virtualPadMask |= bit;
-    else this.virtualPadMask &= ~bit;
+    if (pressed) {
+      this.virtualPadMask |= bit;
+      this.markGameplayInput(bit);
+    } else {
+      this.virtualPadMask &= ~bit;
+    }
   }
 
   /** Mutes/unmutes all game input; on block it releases every held key so nothing stays stuck. */
@@ -614,7 +647,10 @@ export class InputManager {
     if (pressed) {
       this.heldCodes.add(code);
       const bit = this.keyMap[code];
-      if (bit !== undefined) this.keyboardMask |= bit;
+      if (bit !== undefined) {
+        this.keyboardMask |= bit;
+        this.markGameplayInput(bit);
+      }
       if (this.webGameMode && !wasHeld) {
         const d = codeToKeyDescriptor(code, key, keyCode);
         this.onRawKeyEvent?.(code, d.key, d.keyCode, true);
@@ -724,14 +760,15 @@ export class InputManager {
 
   public sampleLocalInput(): number {
     if (this.inputBlocked) return 0;
-    return (
+    const mask =
       this.keyboardMask |
       this.mouseButtonMask |
       this.mouseSteerMask |
       this.wheelPulseMask |
       this.virtualPadMask |
-      this.samplePhysicalGamepadMask()
-    );
+      this.samplePhysicalGamepadMask();
+    if (mask !== 0) this.markGameplayInput(mask);
+    return mask;
   }
 
   public triggerRumble(durationMs = 120, strongMagnitude = 0.45, weakMagnitude = 0.65): boolean {

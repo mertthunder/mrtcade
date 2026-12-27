@@ -1,7 +1,7 @@
 /**
  * Modern Console-Grade Tactile UI Click & Navigation SFX Engine (v3.4.0).
  * Replaces raw oscillator beeps with filtered percussive noise transients +
- * warm harmonic bodies inspired by PS5, Nintendo Switch, and Steam Deck.
+ * warm harmonic bodies for crisp, modern desktop and handheld navigation.
  */
 
 import { markUiAudioContext } from '../audio-tracker';
@@ -144,7 +144,7 @@ export function playUiSfx(
     return;
   }
 
-  // Default: 'console-glass' (PS5 / Nintendo Switch inspired)
+  // Default: 'console-glass' (crisp glass click body)
   if (kind === 'move') {
     playNoiseTick(ctx, now, 0.018, 'bandpass', 2500, 1900, 3.2, master * 0.52);
     playSoftTone(ctx, now, 0.024, 'sine', 920, 640, 2400, master * 0.36);

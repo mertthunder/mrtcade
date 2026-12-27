@@ -196,9 +196,14 @@ export interface AppSettings {
   gdriveEncrypt: boolean;
   gdriveAutoSync: boolean;
   gdriveEmail: string;
+  accountCloudSaves: boolean;
   ps1NativeSwanStation: boolean;
+  ps1SwanStationUpscale: 1 | 2 | 4;
+  rollingClipEnabled: boolean;
   webglShader: WebGlShaderMode;
   bpDynamicAccent: boolean;
+  rewindEnabled: boolean;
+  runAheadFrames: 0 | 1 | 2;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -312,9 +317,14 @@ export const DEFAULT_SETTINGS: AppSettings = {
   gdriveEncrypt: false,
   gdriveAutoSync: true,
   gdriveEmail: '',
+  accountCloudSaves: true,
   ps1NativeSwanStation: true,
+  ps1SwanStationUpscale: 2,
+  rollingClipEnabled: true,
   webglShader: 'none',
   bpDynamicAccent: true,
+  rewindEnabled: true,
+  runAheadFrames: 0,
 };
 
 export const AUDIO_BUFFER_SIZES: Record<AppSettings['audioLatency'], number> = {

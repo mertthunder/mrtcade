@@ -70,6 +70,10 @@ export class PcCoreNetplaySession {
     return this.active;
   }
 
+  public getCore(): PcHeavyCore {
+    return this.core;
+  }
+
   public async start(
     core: PcHeavyCore,
     romPath: string,

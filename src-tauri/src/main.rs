@@ -12,6 +12,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{Manager, Window};
 
 mod lrps2_host;
+mod swanstation_host;
 mod vlan_switch;
 
 const DISCORD_APP_ID: &str = "1581706896971145269";
@@ -187,6 +188,15 @@ fn station_config_path() -> PathBuf {
     let dir = base.join("mrtcade");
     let _ = fs::create_dir_all(&dir);
     dir.join("station.json")
+}
+
+fn highscores_file_path() -> PathBuf {
+    let base = std::env::var("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| std::env::temp_dir());
+    let dir = base.join("mrtcade");
+    let _ = fs::create_dir_all(&dir);
+    dir.join("highscores.json")
 }
 
 fn media_cache_path() -> PathBuf {
@@ -1772,6 +1782,21 @@ fn load_prefs(app: tauri::AppHandle) -> Result<String, String> {
 #[tauri::command]
 fn save_prefs(app: tauri::AppHandle, json: String) -> Result<(), String> {
     let path = prefs_file_path(&app)?;
+    fs::write(path, json).map_err(|e| format!("write error: {e}"))
+}
+
+#[tauri::command]
+fn load_highscores() -> Result<String, String> {
+    let path = highscores_file_path();
+    if !path.exists() {
+        return Ok("{}".to_string());
+    }
+    fs::read_to_string(path).map_err(|e| format!("read error: {e}"))
+}
+
+#[tauri::command]
+fn save_highscores(json: String) -> Result<(), String> {
+    let path = highscores_file_path();
     fs::write(path, json).map_err(|e| format!("write error: {e}"))
 }
 
@@ -5740,6 +5765,7 @@ mod win_tray {
     fn quit_app() {
         hide_tray();
         crate::lrps2_host::lrps2_stop();
+        crate::swanstation_host::swanstation_stop();
         if let Ok(st) = state().lock() {
             if let Some(ref app) = st.app {
                 app.exit(0);
@@ -5903,6 +5929,7 @@ fn window_close(app: tauri::AppHandle) -> serde_json::Value {
     #[cfg(windows)]
     win_tray::hide_tray();
     lrps2_host::lrps2_stop();
+    swanstation_host::swanstation_stop();
     app.exit(0);
     serde_json::json!({ "ok": true })
 }
@@ -5964,6 +5991,8 @@ fn main() {
             poll_native_gamepads,
             load_prefs,
             save_prefs,
+            load_highscores,
+            save_highscores,
             set_fullscreen,
             window_minimize,
             window_close,
@@ -6016,6 +6045,24 @@ fn main() {
             lrps2_host::lrps2_reset,
             lrps2_host::lrps2_save_state,
             lrps2_host::lrps2_load_state,
+            swanstation_host::swanstation_status,
+            swanstation_host::swanstation_install,
+            swanstation_host::swanstation_start,
+            swanstation_host::swanstation_stop,
+            swanstation_host::swanstation_poll_frame,
+            swanstation_host::swanstation_set_input,
+            swanstation_host::swanstation_read_ram,
+            swanstation_host::swanstation_write_ram,
+            swanstation_host::swanstation_save_state,
+            swanstation_host::swanstation_load_state,
+            swanstation_host::swanstation_swap_disc,
+            swanstation_host::swanstation_set_volume,
+            swanstation_host::swanstation_set_paused,
+            swanstation_host::swanstation_reset,
+            swanstation_host::swanstation_import_bios,
+            swanstation_host::swanstation_list_memcards,
+            swanstation_host::swanstation_read_memcard,
+            swanstation_host::swanstation_write_memcard,
             vlan_switch::vlan_start,
             vlan_switch::vlan_stop,
             vlan_switch::vlan_poll_tx,

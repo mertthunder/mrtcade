@@ -175,6 +175,10 @@ export interface EmulatorCore {
   getStateChecksum(): number;
   /** Optional read-only RAM peek for automatic speedrun splitters (e.g. NES $075F world counter) */
   readRamByte?(addr: number): number | null;
+  /** Optional live RAM write for solo cheats (strictly disabled online / hardcore / ranked) */
+  writeRamByte?(addr: number, val: number): boolean;
+  /** Optional contiguous RAM snapshot/view for ScoreFinder & Live RAM Watch */
+  getLiveRamView?(): Uint8Array | null;
   /** Mouse authority control for Flash/HTML5 games */
   setMouseAuthority?(isLocalAuthority: boolean): void;
   sampleLocalMouse?(): MouseFrameState;

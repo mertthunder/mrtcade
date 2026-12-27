@@ -32,6 +32,48 @@ export interface RaGameProgress {
   md5: string;
 }
 
+export interface RaLeaderboardEntry {
+  id: number;
+  title: string;
+  description: string;
+  format: string;
+  lowerIsBetter?: boolean;
+  mem: string;
+  valueFormula: string;
+}
+
+const EXCLUDED_LB_FORMATS = new Set(['TIME', 'FRAMES', 'MILLISECS', 'SECS', 'SECS_AS_MINS']);
+
+/**
+ * Picks the strongest RetroAchievements score memory formula (`VAL:...`) from a game's leaderboards.
+ * Prefers `SCORE`/`VALUE` formats (never time/frames), higher-is-better, and score/points titles.
+ */
+export function pickBestScoreFormula(leaderboards: RaLeaderboardEntry[]): string | null {
+  if (!Array.isArray(leaderboards) || leaderboards.length === 0) return null;
+  let best: { formula: string; rank: number } | null = null;
+  for (const lb of leaderboards) {
+    const formula = String(lb?.valueFormula || '').trim();
+    if (!formula) continue;
+    const fmt = String(lb?.format || 'VALUE').toUpperCase();
+    if (EXCLUDED_LB_FORMATS.has(fmt)) continue;
+    if (lb?.lowerIsBetter) continue;
+    const title = String(lb?.title || '');
+    let rank = 0;
+    if (fmt === 'SCORE') rank += 40;
+    else if (fmt === 'VALUE' || fmt === 'POINTS' || fmt === 'FIXED1' || fmt === 'FIXED2') rank += 20;
+    if (/^high\s*score$/i.test(title.trim())) rank += 60;
+    else if (/high\s*score/i.test(title)) rank += 45;
+    else if (/\bscore\b/i.test(title)) rank += 30;
+    else if (/\bpoints\b/i.test(title)) rank += 15;
+    if (/stage|level|round|speedrun|time|boss|damage|death|hits|lives|coins/i.test(title)) rank -= 25;
+    if (rank <= 0) continue;
+    if (!best || rank > best.rank) {
+      best = { formula, rank };
+    }
+  }
+  return best ? best.formula : null;
+}
+
 // Minimal pure-TS MD5 for official RetroAchievements ROM hashing
 function md5Bytes(input: Uint8Array): string {
   const len = input.length;
@@ -170,6 +212,8 @@ export function computeRaRomMd5(data: Uint8Array, consoleType: ConsoleType): str
 export class RetroAchievementsClient {
   private baseUrl: string;
   public currentGame: RaGameProgress | null = null;
+  public currentLeaderboards: RaLeaderboardEntry[] = [];
+  public currentScoreFormula: string | null = null;
 
   constructor(baseUrl: string) {
     this.baseUrl = baseUrl.replace(/\/+$/, '');
@@ -204,6 +248,8 @@ export class RetroAchievementsClient {
     apiKey: string
   ): Promise<RaGameProgress | null> {
     this.currentGame = null;
+    this.currentLeaderboards = [];
+    this.currentScoreFormula = null;
     if (!username.trim() || !apiKey.trim()) return null;
     const md5 = computeRaRomMd5(romData, consoleType);
     try {
@@ -217,6 +263,28 @@ export class RetroAchievementsClient {
       return g;
     } catch {
       return null;
+    }
+  }
+
+  public async fetchGameLeaderboards(
+    gameId: number,
+    username: string,
+    apiKey: string
+  ): Promise<RaLeaderboardEntry[]> {
+    this.currentLeaderboards = [];
+    this.currentScoreFormula = null;
+    if (!gameId || !username.trim() || !apiKey.trim()) return [];
+    try {
+      const u = `${this.baseUrl}/api/ra/leaderboards?g=${encodeURIComponent(String(gameId))}&u=${encodeURIComponent(username.trim())}&y=${encodeURIComponent(apiKey.trim())}`;
+      const r = await fetch(u, { cache: 'no-store' });
+      const d = await r.json();
+      if (!r.ok || !d?.ok || !Array.isArray(d.leaderboards)) return [];
+      const lbs = d.leaderboards as RaLeaderboardEntry[];
+      this.currentLeaderboards = lbs;
+      this.currentScoreFormula = pickBestScoreFormula(lbs);
+      return lbs;
+    } catch {
+      return [];
     }
   }
 }

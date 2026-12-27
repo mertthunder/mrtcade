@@ -215,8 +215,7 @@ const COMPACT_EXTENDED: CompactSpec[] = [
   ['gba-konami-arcade', 'gba', 'konami collector', 0x003800, 4, 'u32-le', 10],
   ['gba-atari-anniv', 'gba', 'atari', 0x003840, 4, 'u32-le', 10],
 
-  // ---- PlayStation 1 (20) ----
-  ['ps1-metal-slug-1', 'ps1', 'metal slug (', 0x09c1e8, 4, 'u32-le', 1],
+  // ---- PlayStation 1 (19; Metal Slug 1 handled by multi-encoding ScoreFinder) ----
   ['ps1-crash-1', 'ps1', 'crash bandicoot', 0x061904, 4, 'u32-le', 1],
   ['ps1-crash-2', 'ps1', 'cortex strikes back', 0x06b204, 4, 'u32-le', 1],
   ['ps1-crash-3', 'ps1', 'warped', 0x06d104, 4, 'u32-le', 1],

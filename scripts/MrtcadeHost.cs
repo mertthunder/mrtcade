@@ -674,6 +674,16 @@ namespace MrtcadeHost
             return Path.Combine(dir, "prefs.json");
         }
 
+        private static string GetHighScoresPath()
+        {
+            string dir = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "mrtcade"
+            );
+            Directory.CreateDirectory(dir);
+            return Path.Combine(dir, "highscores.json");
+        }
+
         private static void AcceptLoop(TcpListener listener)
         {
             while (_running)
@@ -748,6 +758,29 @@ namespace MrtcadeHost
                             else
                             {
                                 byte[] data = File.Exists(prefsPath) ? File.ReadAllBytes(prefsPath) : Encoding.UTF8.GetBytes("{}");
+                                WriteResponse(stream, "200 OK", "application/json", data);
+                            }
+                        }
+                        else if (path == "/api/highscores")
+                        {
+                            _closeRequested = false;
+                            string hsPath = GetHighScoresPath();
+                            if (method == "POST" && contentLength > 0 && contentLength <= 262144)
+                            {
+                                char[] chars = new char[contentLength];
+                                int read = 0;
+                                while (read < contentLength)
+                                {
+                                    int n = reader.Read(chars, read, contentLength - read);
+                                    if (n <= 0) break;
+                                    read += n;
+                                }
+                                File.WriteAllText(hsPath, new string(chars, 0, read), Encoding.UTF8);
+                                WriteResponse(stream, "200 OK", "application/json", Encoding.UTF8.GetBytes("{\"saved\":true}"));
+                            }
+                            else
+                            {
+                                byte[] data = File.Exists(hsPath) ? File.ReadAllBytes(hsPath) : Encoding.UTF8.GetBytes("{}");
                                 WriteResponse(stream, "200 OK", "application/json", data);
                             }
                         }

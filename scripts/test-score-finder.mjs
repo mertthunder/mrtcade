@@ -41,7 +41,7 @@ async function run() {
   ram[COUNTDOWN_IDX] = 9900;
   finder.feedSample(ram, 0);
 
-  const scoreSteps = [100, 200, 500, 100, 1000, 300, 200];
+  const scoreSteps = [100, 0, 200, 500, 0, 100, 1000, 300, 200];
   let curScore = 0;
   for (let t = 0; t < scoreSteps.length; t++) {
     curScore += scoreSteps[t];
@@ -138,7 +138,7 @@ async function run() {
   dbMod.resetScoreFinder('PAL_METAL_SLUG_X_HASH');
   // Initial tick: bogus 80,012,340 must be ignored -> returns null
   assert.equal(readScoreFromDb(fakePs1Core, 'Metal Slug X (Europe).chd', 'ps1', 'PAL_METAL_SLUG_X_HASH'), null);
-  for (const s of [100, 200, 200, 700, 1200]) {
+  for (const s of [100, 200, 200, 700, 700, 1200]) {
     ps1Dv.setUint32(PAL_SCORE_ADDR, s, true);
     readScoreFromDb(fakePs1Core, 'Metal Slug X (Europe).chd', 'ps1', 'PAL_METAL_SLUG_X_HASH');
   }
@@ -188,10 +188,11 @@ async function run() {
   const ps1Heap = new Uint8Array(6 * 1024 * 1024);
   const PS1_BASE = 0x200040;
   for (let i = 0; i < 0x200000; i += 4) {
-    ps1Heap[PS1_BASE + i] = (i * 13 + 7) & 0xff;
-    ps1Heap[PS1_BASE + i + 1] = (i * 29 + 3) & 0xff;
-    ps1Heap[PS1_BASE + i + 2] = (i * 43 + 11) & 0xff;
-    ps1Heap[PS1_BASE + i + 3] = (i * 59 + 17) & 0xff;
+    const hi = ((i >>> 8) * 31 + (i >>> 16) * 97) & 0xff;
+    ps1Heap[PS1_BASE + i] = ((i * 13 + 7) ^ hi) & 0xff;
+    ps1Heap[PS1_BASE + i + 1] = ((i * 29 + 3) ^ (hi * 3)) & 0xff;
+    ps1Heap[PS1_BASE + i + 2] = ((i * 43 + 11) ^ (hi * 5)) & 0xff;
+    ps1Heap[PS1_BASE + i + 3] = ((i * 59 + 17) ^ (hi * 7)) & 0xff;
   }
   const ps1HeapDv = new DataView(ps1Heap.buffer, PS1_BASE, 0x200000);
   ps1HeapDv.setUint32(0x0ee318, 0, true);
@@ -320,6 +321,539 @@ async function run() {
   const callsAfterFirst = cmdCalls;
   await unsupportedLib.readCoreMemory(0x100, 32);
   assert.equal(cmdCalls, callsAfterFirst, 'Unsupported READ_CORE_MEMORY must fail fast and stop retrying');
+
+  // --- Suite 11: pcsx_rearmed "STv4 PCSX" savestate at unaligned 0x9025 with HLE BIOS signatures ---
+  const stv4Size = 0x9025 + 0x200000 + 0x100;
+  const stv4 = new Uint8Array(stv4Size);
+  const stv4Dv = new DataView(stv4.buffer);
+  const hdrText = 'STv4 PCSXra test';
+  for (let i = 0; i < hdrText.length; i++) stv4[i] = hdrText.charCodeAt(i);
+  stv4Dv.setUint32(32, 0x8b410006, true); // SaveVersion
+  stv4[36] = 1; // Config.HLE = true (1 byte uint8_t boolean)
+  const PSXM_OFF = 0x9025;
+  // Write non-trivial HLE tables & trap signatures at exact offsets (0x00A0..0x00CC stays all zero!)
+  for (let i = 0; i < 64; i++) stv4[PSXM_OFF + 0x0200 + i] = (i * 7 + 3) & 0xff;
+  for (let i = 0; i < 64; i++) stv4[PSXM_OFF + 0x010000 + i] = (i * 13 + 9) & 0xff;
+  for (let i = 0; i < 64; i++) stv4[PSXM_OFF + 0x080000 + i] = (i * 17 + 1) & 0xff;
+  stv4Dv.setUint32(PSXM_OFF + 0x4b70, 0x03e00008, true);
+  stv4Dv.setUint32(PSXM_OFF + 0x4c54, 0x240e0001, true);
+  stv4Dv.setUint32(PSXM_OFF + 0x4c58, 0x03e00008, true);
+  // Put unique marker inside Metal Slug 1 work RAM
+  stv4Dv.setUint32(PSXM_OFF + 0x0181a6, 0x00001234, true);
+
+  const ps1HleCore = new LibretroWasmCore({ system: 'ps1' });
+  const extracted = await ps1HleCore.extractRamFromState(stv4);
+  assert.ok(extracted && extracted.length === 0x200000, 'Must extract exact 2MB psxM from STv4 PCSX savestate');
+  assert.equal(ps1HleCore.getDebugRamInfo().offset, 0x9025, 'Must lock exact unaligned offset 0x9025');
+  assert.equal(new DataView(extracted.buffer, extracted.byteOffset, extracted.byteLength).getUint32(0x0181a6, true), 0x00001234);
+
+  // Verify locateRamInHeap locks onto HLE psxM in HEAPU8 (even with 0x00A0 all zeros!)
+  const ps1HleHeap = new Uint8Array(4 * 1024 * 1024);
+  const HEAP_PSXM_BASE = 0x100000;
+  ps1HleHeap.set(extracted, HEAP_PSXM_BASE);
+  ps1HleCore.emscriptenModule = { HEAPU8: ps1HleHeap };
+  ps1HleCore.nostalgist = {};
+  await ps1HleCore.locateRamInHeap(extracted);
+  assert.equal(ps1HleCore.getDebugRamInfo().heapRamPtr, HEAP_PSXM_BASE, 'Must locate HLE PS1 psxM inside WASM heap');
+
+  // --- Suite 12: Metal Slug 1 2-byte aligned (0x0181A6) + 5 consecutive +100 soldier kills ---
+  const ms1Unaligned = new Uint8Array(0x200000);
+  const ms1UDv = new DataView(ms1Unaligned.buffer);
+  const UNALIGNED_SCORE_ADDR = 0x0181a6; // addr % 4 === 2!
+  const f12 = new ScoreFinder();
+  f12.reset('TEST_MS1_UNALIGNED_SOLDIERS');
+  f12.feedSample(ms1Unaligned, 0);
+  for (const val of [100, 200, 300, 400, 500, 500, 1000, 1000, 2000]) {
+    ms1UDv.setUint32(UNALIGNED_SCORE_ADDR, val, true);
+    f12.feedSample(ms1Unaligned, 0);
+  }
+  const best12 = f12.getBest(ms1Unaligned);
+  assert.ok(best12, 'ScoreFinder must lock onto 2-byte aligned Metal Slug 1 score across 5 consecutive +100 kills');
+  assert.equal(best12.addr, UNALIGNED_SCORE_ADDR, `Expected 0x0181a6, got 0x${best12.addr.toString(16)}`);
+  assert.equal(best12.enc, 'u32-le');
+  assert.equal(best12.score, 2000);
+
+  // --- Suite 13: Metal Slug 1 32-bit BCD (bcd32-le and bcd32-be) crossing carry 0x900 -> 0x1000 ---
+  const bcdLeBuf = new Uint8Array(0x100000);
+  const bcdLeDv = new DataView(bcdLeBuf.buffer);
+  const BCD_LE_ADDR = 0x018412; // 2-byte aligned BCD LE!
+  const f13le = new ScoreFinder();
+  f13le.reset('TEST_MS1_BCD_LE');
+  f13le.feedSample(bcdLeBuf, 0);
+  for (const w of [0x00000100, 0x00000200, 0x00000900, 0x00001000, 0x00001000, 0x00001500, 0x00001500]) {
+    bcdLeDv.setUint32(BCD_LE_ADDR, w, true);
+    f13le.feedSample(bcdLeBuf, 0);
+  }
+  const best13le = f13le.getBest(bcdLeBuf);
+  assert.ok(best13le, 'ScoreFinder must detect bcd32-le score crossing 0x900 -> 0x1000');
+  assert.equal(best13le.addr, BCD_LE_ADDR);
+  assert.equal(best13le.enc, 'bcd32-le');
+  assert.equal(best13le.score, 1500);
+
+  const bcdBeBuf = new Uint8Array(0x080000);
+  const bcdBeDv = new DataView(bcdBeBuf.buffer);
+  const BCD_BE_ADDR = 0x018422;
+  const f13be = new ScoreFinder();
+  f13be.reset('TEST_MS1_BCD_BE');
+  f13be.feedSample(bcdBeBuf, 0);
+  for (const w of [0x00000100, 0x00000200, 0x00000900, 0x00001000, 0x00001000, 0x00001500, 0x00001500]) {
+    bcdBeDv.setUint32(BCD_BE_ADDR, w, false); // big-endian!
+    f13be.feedSample(bcdBeBuf, 0);
+  }
+  const best13be = f13be.getBest(bcdBeBuf);
+  assert.ok(best13be, 'ScoreFinder must detect bcd32-be score crossing 0x900 -> 0x1000');
+  assert.equal(best13be.addr, BCD_BE_ADDR);
+  assert.equal(best13be.enc, 'bcd32-be');
+  assert.equal(best13be.score, 1500);
+
+  // --- Suite 14: Boot/CD-load poisoning + zero-reset resurrection (timers stay permanently dead!) ---
+  const resBuf = new Uint8Array(0x100000);
+  const resDv = new DataView(resBuf.buffer);
+  const RES_SCORE_ADDR = 0x018120;
+  const RES_TIMER_ADDR = 0x018200;
+  const f14 = new ScoreFinder();
+  f14.reset('TEST_RESURRECT');
+  // Boot phase: score slot holds garbage pointers & drops; timer ticks +590/+610/+600/+590
+  resDv.setUint32(RES_SCORE_ADDR, 0x12345678, true);
+  f14.feedSample(resBuf, 0);
+  for (const [sc, tm] of [[0x00009999, 590], [0x00001234, 1200], [0x00000500, 1800], [0, 2390]]) {
+    resDv.setUint32(RES_SCORE_ADDR, sc, true);
+    resDv.setUint32(RES_TIMER_ADDR, tm, true);
+    f14.feedSample(resBuf, 0);
+  }
+  // Timer resets to 0 too — MUST stay permanently dead (FLAG_TIMER_DEAD)!
+  resDv.setUint32(RES_TIMER_ADDR, 0, true);
+  f14.feedSample(resBuf, 0);
+  for (const [sc, tm] of [[100, 100], [200, 300], [200, 300], [700, 900], [700, 900]]) {
+    resDv.setUint32(RES_SCORE_ADDR, sc, true);
+    resDv.setUint32(RES_TIMER_ADDR, tm, true);
+    f14.feedSample(resBuf, 0);
+  }
+  const best14 = f14.getBest(resBuf);
+  assert.ok(best14, 'Resurrected score must be found after reset to 0');
+  assert.equal(best14.addr, RES_SCORE_ADDR, 'Must pick resurrected real score, never permanently killed timer');
+  assert.equal(best14.score, 700);
+  assert.ok(!f14.getTopCandidates(3).some((c) => c.addr === RES_TIMER_ADDR), 'Timer killed by jitter must NEVER resurrect');
+
+  // --- Suite 15: readScoreFromDb on Metal Slug (Japan).chd ignores bogus 0x09c1e8 & locks on 0x0181a6 ---
+  globalThis.window = globalThis;
+  assert.ok(!SCORE_RULES.some((r) => r.id === 'ps1-metal-slug-1'), 'Bogus ps1-metal-slug-1 rule must be removed');
+  const ms1Full = new Uint8Array(0x200000);
+  const ms1FDv = new DataView(ms1Full.buffer);
+  ms1Full[0x0100ba] = 0xff; // SLPS_009.50 in-stage active flag
+  ms1Full[0x0106a8] = 1;    // P1 active
+  ms1FDv.setUint32(0x09c1e8, 77770, true); // old bogus address must be ignored (rule removed!)
+  const ms1FullCore = {
+    consoleType: 'ps1',
+    readRamByte: (addr) => (addr >= 0 && addr < ms1Full.length ? ms1Full[addr] : null),
+    getLiveRamView: () => ms1Full,
+  };
+  dbMod.resetScoreFinder('TEST_MS1_FULL_JAPAN');
+  assert.equal(readScoreFromDb(ms1FullCore, 'Metal Slug (Japan).chd', 'ps1', 'TEST_MS1_FULL_JAPAN'), null);
+  assert.equal(globalThis.__mrtScoreDebug?.matchedRule, null, 'Bogus ps1-metal-slug-1 rule must be removed');
+  const tBench0 = performance.now();
+  for (const val of [100, 200, 300, 400, 500, 500, 1000, 1000]) {
+    ms1FDv.setUint32(0x0181a6, val, true);
+    readScoreFromDb(ms1FullCore, 'Metal Slug (Japan).chd', 'ps1', 'TEST_MS1_FULL_JAPAN');
+  }
+  const avgMs = (performance.now() - tBench0) / 8;
+  const ms1Got = readScoreFromDb(ms1FullCore, 'Metal Slug (Japan).chd', 'ps1', 'TEST_MS1_FULL_JAPAN');
+  assert.equal(ms1Got, 1000, 'readScoreFromDb must detect 2-byte aligned Metal Slug 1 score');
+  assert.equal(globalThis.__mrtScoreDebug?.activeAddress, 0x0181a6);
+  assert.equal(globalThis.__mrtScoreDebug?.activeEncoding, 'u32-le');
+  console.log(`Benchmark: 2MB 4-bank PS1 scan avg = ${avgMs.toFixed(1)} ms/tick`);
+  delete globalThis.window;
+
+  // --- Suite 16: Loading-screen immunity (allowScoring: false neutralizes CD/loading counters) ---
+  const loadBuf = new Uint8Array(0x200000);
+  const loadDv = new DataView(loadBuf.buffer);
+  const LOAD_SECTOR_ADDR = 0x018300;
+  const LOAD_PROG_ADDR = 0x018310;
+  const LOAD_REAL_SCORE = 0x018400;
+  const f16 = new ScoreFinder();
+  f16.reset('TEST_LOADING_IMMUNITY');
+  // 10 loading ticks: CD sectors jump +2048/+10240/+51200 and progress jumps +100/+200/+300
+  for (let t = 1; t <= 10; t++) {
+    loadDv.setUint32(LOAD_SECTOR_ADDR, t * 2048, true);
+    loadDv.setUint32(LOAD_PROG_ADDR, t * 100, true);
+    loadDv.setUint32(LOAD_REAL_SCORE, 0, true);
+    f16.feedSample(loadBuf, 0, { allowScoring: false, activeGameplay: false, requireMultipleOf100: true });
+    assert.equal(
+      f16.getBest(loadBuf, { allowScoring: false, activeGameplay: false, requireMultipleOf100: true }),
+      null,
+      'Loading screen must NEVER emit a score'
+    );
+  }
+  // Gameplay begins: loading counters keep ticking, real score rises from 0 with pauses
+  const gOpts = { allowScoring: true, activeGameplay: true, requireMultipleOf100: true };
+  const s16Trace = [100, 200, 200, 700, 700, 1200, 1200];
+  for (let t = 0; t < s16Trace.length; t++) {
+    loadDv.setUint32(LOAD_SECTOR_ADDR, (11 + t) * 2048, true);
+    loadDv.setUint32(LOAD_PROG_ADDR, (11 + t) * 100, true);
+    loadDv.setUint32(LOAD_REAL_SCORE, s16Trace[t], true);
+    f16.feedSample(loadBuf, 0, gOpts);
+  }
+  const best16 = f16.getBest(loadBuf, gOpts);
+  assert.ok(best16, 'Must lock real score after loading finishes');
+  assert.equal(best16.addr, LOAD_REAL_SCORE, 'Loading counters must stay dead and never win');
+  assert.equal(best16.score, 1200);
+
+  // --- Suite 17: PS1 Kernel/BIOS RAM (0x000000..0x00FFFF) exclusion ---
+  const biosBuf = new Uint8Array(0x200000);
+  const biosDv = new DataView(biosBuf.buffer);
+  const BIOS_DECOY = 0x001200;
+  const GAME_SCORE = 0x018200;
+  const f17 = new ScoreFinder();
+  f17.reset('TEST_BIOS_EXCLUSION');
+  f17.feedSample(biosBuf, 0, gOpts);
+  for (const [b, g] of [[500, 100], [1000, 200], [1000, 200], [2500, 700], [2500, 700], [4000, 1200], [4000, 1200]]) {
+    biosDv.setUint32(BIOS_DECOY, b, true);
+    biosDv.setUint32(GAME_SCORE, g, true);
+    f17.feedSample(biosBuf, 0, gOpts);
+  }
+  const best17 = f17.getBest(biosBuf, gOpts);
+  assert.ok(best17, 'Must lock game work RAM score');
+  assert.equal(best17.addr, GAME_SCORE, 'Must never scan PS1 kernel/BIOS RAM < 0x010000');
+
+  // --- Suite 18: Idle-without-input counter rejection ---
+  const idleBuf = new Uint8Array(0x200000);
+  const idleDv = new DataView(idleBuf.buffer);
+  const AUTO_TICK_ADDR = 0x018500;
+  const PLAYER_SCORE_ADDR = 0x018520;
+  const f18 = new ScoreFinder();
+  f18.reset('TEST_IDLE_REJECT');
+  f18.feedSample(idleBuf, 0, { allowScoring: true, activeGameplay: true, requireMultipleOf100: true });
+  // Counter rises while player is NOT touching controls -> permanently killed!
+  idleDv.setUint32(AUTO_TICK_ADDR, 100, true);
+  f18.feedSample(idleBuf, 0, { allowScoring: true, activeGameplay: false, requireMultipleOf100: true });
+  for (const [a, p] of [[200, 100], [500, 200], [500, 200], [1200, 700], [1200, 700], [1900, 1000], [1900, 1000]]) {
+    idleDv.setUint32(AUTO_TICK_ADDR, a, true);
+    idleDv.setUint32(PLAYER_SCORE_ADDR, p, true);
+    f18.feedSample(idleBuf, 0, gOpts);
+  }
+  const best18 = f18.getBest(idleBuf, gOpts);
+  assert.ok(best18 && best18.addr === PLAYER_SCORE_ADDR, 'Must kill counter that rises without gameplay input');
+
+  // --- Suite 19: DMA/CD-sector 1024-multiple rejection & Metal Slug %100 enforcement ---
+  const secBuf = new Uint8Array(0x200000);
+  const secDv = new DataView(secBuf.buffer);
+  const DMA_10240 = 0x018600;
+  const BAD_150 = 0x018610;
+  const REAL_MS = 0x018620;
+  const f19 = new ScoreFinder();
+  f19.reset('TEST_SECTOR_AND_100');
+  f19.feedSample(secBuf, 0, gOpts);
+  for (const [dma, b150, real] of [
+    [10240, 150, 100],
+    [10240, 150, 100],
+    [20480, 350, 600],
+    [20480, 350, 600],
+    [51200, 500, 1100],
+    [51200, 500, 1100],
+    [61440, 700, 2100],
+    [61440, 700, 2100],
+  ]) {
+    secDv.setUint32(DMA_10240, dma, true);
+    secDv.setUint32(BAD_150, b150, true);
+    secDv.setUint32(REAL_MS, real, true);
+    f19.feedSample(secBuf, 0, gOpts);
+  }
+  const top19 = f19.getTopCandidates(3, gOpts);
+  assert.ok(!top19.some((c) => c.addr === DMA_10240), '1024-multiple DMA/sector counter must be rejected');
+  assert.ok(!top19.some((c) => c.addr === BAD_150), 'Non-100-multiple must be rejected for Metal Slug');
+  const best19 = f19.getBest(secBuf, gOpts);
+  assert.ok(best19 && best19.addr === REAL_MS && best19.score === 2100, 'Must pick clean %100 Metal Slug score');
+
+  // --- Suite 20: Metal Slug 1 SLPS_009.50 in-stage guard (0x0100BA / 0x0106A8) ---
+  globalThis.window = globalThis;
+  const slpsBuf = new Uint8Array(0x200000);
+  const slpsDv = new DataView(slpsBuf.buffer);
+  const slpsCore = {
+    consoleType: 'ps1',
+    readRamByte: (addr) => (addr >= 0 && addr < slpsBuf.length ? slpsBuf[addr] : null),
+    getLiveRamView: () => slpsBuf,
+  };
+  dbMod.resetScoreFinder('TEST_SLPS_GUARD');
+  // Boot / loading screen: STG_ACTIVE = 0x00
+  slpsBuf[0x0100ba] = 0x00;
+  slpsBuf[0x0100b6] = 0;
+  slpsBuf[0x0100bf] = 0;
+  slpsBuf[0x0106a0] = 2;
+  slpsBuf[0x0106a8] = 0;
+  for (let t = 1; t <= 5; t++) {
+    slpsDv.setUint32(0x018700, t * 2048, true);
+    assert.equal(
+      readScoreFromDb(slpsCore, 'Metal Slug (Japan).chd', 'ps1', 'TEST_SLPS_GUARD', {
+        hasGameplayStarted: true,
+        hasRecentInput: true,
+      }),
+      null,
+      'SLPS_009.50 loading screen (0x0100BA=0x00) must return null even with input'
+    );
+  }
+  assert.equal(globalThis.__mrtScoreDebug?.ms1InStage, false);
+  // Enter Mission 1: STG_ACTIVE = 0xFF, P1_STATUS = 1
+  slpsBuf[0x0100ba] = 0xff;
+  slpsBuf[0x0106a8] = 1;
+  for (const val of [0, 100, 100, 600, 600, 1100, 1100, 1600, 1600]) {
+    slpsDv.setUint32(0x018720, val, true);
+    readScoreFromDb(slpsCore, 'Metal Slug (Japan).chd', 'ps1', 'TEST_SLPS_GUARD', {
+      hasGameplayStarted: true,
+      hasRecentInput: true,
+    });
+  }
+  const slpsScore = readScoreFromDb(slpsCore, 'Metal Slug (Japan).chd', 'ps1', 'TEST_SLPS_GUARD', {
+    hasGameplayStarted: true,
+    hasRecentInput: true,
+  });
+  assert.equal(slpsScore, 1600, 'SLPS_009.50 in-stage gameplay must report real score');
+  assert.equal(globalThis.__mrtScoreDebug?.ms1InStage, true);
+  delete globalThis.window;
+
+  // --- Suite 21: Metal Slug X first-boot 65,280 (0x0000FF00) & 51,200 (1024-mult) spike rejection ---
+  globalThis.window = globalThis;
+  const msxBootBuf = new Uint8Array(0x200000);
+  const msxBootDv = new DataView(msxBootBuf.buffer);
+  const msxBootCore = {
+    consoleType: 'ps1',
+    readRamByte: (addr) => (addr >= 0 && addr < msxBootBuf.length ? msxBootBuf[addr] : null),
+    getLiveRamView: () => msxBootBuf,
+  };
+  dbMod.resetScoreFinder('TEST_MSX_BOOT_65280');
+  assert.equal(readScoreFromDb(msxBootCore, 'Metal Slug X (USA).chd', 'ps1', 'TEST_MSX_BOOT_65280', { hasGameplayStarted: true, hasRecentInput: true }), null);
+  // Boot writes 0x0000FF00 (65,280) at 0x0ee318, 0x0ee320, and old unverified 0x0ee290
+  msxBootDv.setUint32(0x0ee318, 0x0000ff00, true);
+  msxBootDv.setUint32(0x0ee320, 0x0000ff00, true);
+  msxBootDv.setUint32(0x0ee290, 0x0000ff00, true);
+  assert.equal(readScoreFromDb(msxBootCore, 'Metal Slug X (USA).chd', 'ps1', 'TEST_MSX_BOOT_65280', { hasGameplayStarted: true, hasRecentInput: true }), null, 'Must reject 65,280 (0x0000FF00) boot mask');
+  // Boot write 51,200 (0xC800 = 50 * 1024, divisible by 100 AND 1024!)
+  msxBootDv.setUint32(0x0ee318, 51200, true);
+  msxBootDv.setUint32(0x0ee320, 0, true);
+  assert.equal(readScoreFromDb(msxBootCore, 'Metal Slug X (USA).chd', 'ps1', 'TEST_MSX_BOOT_65280', { hasGameplayStarted: true, hasRecentInput: true }), null, 'Must reject 51,200 (1024-multiple) boot spike');
+  // Mission 1 resets 0x0ee318 back to 0, then climbs cleanly 100 -> 200 -> 700 with active gameplay
+  msxBootDv.setUint32(0x0ee318, 0, true);
+  assert.equal(readScoreFromDb(msxBootCore, 'Metal Slug X (USA).chd', 'ps1', 'TEST_MSX_BOOT_65280', { hasGameplayStarted: true, hasRecentInput: true }), null);
+  msxBootDv.setUint32(0x0ee318, 100, true);
+  assert.equal(readScoreFromDb(msxBootCore, 'Metal Slug X (USA).chd', 'ps1', 'TEST_MSX_BOOT_65280', { hasGameplayStarted: true, hasRecentInput: true }), 100);
+  msxBootDv.setUint32(0x0ee318, 200, true);
+  assert.equal(readScoreFromDb(msxBootCore, 'Metal Slug X (USA).chd', 'ps1', 'TEST_MSX_BOOT_65280', { hasGameplayStarted: true, hasRecentInput: true }), 200);
+  msxBootDv.setUint32(0x0ee318, 700, true);
+  assert.equal(readScoreFromDb(msxBootCore, 'Metal Slug X (USA).chd', 'ps1', 'TEST_MSX_BOOT_65280', { hasGameplayStarted: true, hasRecentInput: true }), 700);
+  delete globalThis.window;
+
+  // --- Suite 22: Metal Slug X sustained combat, alternating +1000/+1100, Mission Clear +150k, and Continue reset ---
+  globalThis.window = globalThis;
+  const msxLongBuf = new Uint8Array(0x200000);
+  const msxLongDv = new DataView(msxLongBuf.buffer);
+  msxLongDv.setUint32(0x0ee320, 80000, true); // decoy at alt address
+  const msxLongCore = {
+    consoleType: 'ps1',
+    readRamByte: (addr) => (addr >= 0 && addr < msxLongBuf.length ? msxLongBuf[addr] : null),
+    getLiveRamView: () => msxLongBuf,
+  };
+  dbMod.resetScoreFinder('TEST_MSX_LONG_COMBAT');
+  const activeOpts = { hasGameplayStarted: true, hasRecentInput: true };
+  assert.equal(readScoreFromDb(msxLongCore, 'Metal Slug X (USA).chd', 'ps1', 'TEST_MSX_LONG_COMBAT', activeOpts), null);
+  // 1. 8 consecutive +100 soldier kills (previously killed at consecUps=6 / jitterStreak=4!)
+  for (let k = 1; k <= 8; k++) {
+    const expected = k * 100;
+    msxLongDv.setUint32(0x0ee318, expected, true);
+    msxLongDv.setUint32(0x019000, k * 1000, true); // rising decoy
+    assert.equal(
+      readScoreFromDb(msxLongCore, 'Metal Slug X (USA).chd', 'ps1', 'TEST_MSX_LONG_COMBAT', activeOpts),
+      expected,
+      `Kill ${k} must track exact 0x0ee318 score`
+    );
+    assert.equal(globalThis.__mrtScoreDebug?.activeAddress, 0x0ee318);
+  }
+  // 2. Alternating +1000, +1100, +1000, +1100 combat deltas
+  for (const expected of [1800, 2900, 3900, 5000]) {
+    msxLongDv.setUint32(0x0ee318, expected, true);
+    assert.equal(
+      readScoreFromDb(msxLongCore, 'Metal Slug X (USA).chd', 'ps1', 'TEST_MSX_LONG_COMBAT', activeOpts),
+      expected,
+      `Alternating combat delta -> ${expected}`
+    );
+    assert.equal(globalThis.__mrtScoreDebug?.activeAddress, 0x0ee318);
+  }
+  // 3. Hands-off Mission 1 Clear POW + Slug bonus (+150,000)
+  msxLongDv.setUint32(0x0ee318, 155000, true);
+  assert.equal(
+    readScoreFromDb(msxLongCore, 'Metal Slug X (USA).chd', 'ps1', 'TEST_MSX_LONG_COMBAT', {
+      hasGameplayStarted: true,
+      hasRecentInput: false,
+    }),
+    155000,
+    'Hands-off Mission Clear +150k bonus must stay locked on 0x0ee318'
+  );
+  assert.equal(globalThis.__mrtScoreDebug?.activeAddress, 0x0ee318);
+  // 4. Continue resets 0x0ee318 to 0 -> must return null (NEVER fall back to decoy 80,000!) then track new run
+  msxLongDv.setUint32(0x0ee318, 0, true);
+  assert.equal(
+    readScoreFromDb(msxLongCore, 'Metal Slug X (USA).chd', 'ps1', 'TEST_MSX_LONG_COMBAT', activeOpts),
+    null,
+    'Continue reset to 0 must return null, never 80,000 decoy'
+  );
+  msxLongDv.setUint32(0x0ee318, 100, true);
+  assert.equal(readScoreFromDb(msxLongCore, 'Metal Slug X (USA).chd', 'ps1', 'TEST_MSX_LONG_COMBAT', activeOpts), 100);
+  msxLongDv.setUint32(0x0ee318, 400, true);
+  assert.equal(readScoreFromDb(msxLongCore, 'Metal Slug X (USA).chd', 'ps1', 'TEST_MSX_LONG_COMBAT', activeOpts), 400);
+  assert.equal(globalThis.__mrtScoreDebug?.activeAddress, 0x0ee318);
+  delete globalThis.window;
+
+  // --- Suite 23: locatePs1RamByBiosSig picks LIVE mutating psxM over frozen savestate copy ---
+  {
+    const heap = new Uint8Array(0x600000);
+    const dv = new DataView(heap.buffer);
+    const STALE_BASE = 0x020000;
+    const LIVE_BASE = 0x260000;
+    const writeHleSig = (base) => {
+      dv.setUint32(base + 0x4b70, 0x03e00008, true);
+      dv.setUint32(base + 0x4c54, 0x240e0001, true);
+      dv.setUint32(base + 0x4c58, 0x03e00008, true);
+      dv.setUint32(base + 0x020000, 0x12345678, true);
+    };
+    writeHleSig(STALE_BASE);
+    writeHleSig(LIVE_BASE);
+    const core = new LibretroWasmCore({ system: 'ps1' });
+    core.emscriptenModule = { HEAPU8: heap };
+    const mutTimer = setTimeout(() => {
+      heap[LIVE_BASE + 0x030000] ^= 0xff;
+      heap[LIVE_BASE + 0x050000] ^= 0xaa;
+    }, 80);
+    const ok = await core.locatePs1RamByBiosSig();
+    clearTimeout(mutTimer);
+    assert.equal(ok, true, 'locatePs1RamByBiosSig must succeed without savestates');
+    assert.equal(core.getDebugRamInfo().heapRamPtr, LIVE_BASE, 'Must pick live mutating psxM over frozen copy');
+  }
+
+  // --- Suite 24: PS1 Metal Slug X recovers cleanly after >50k boot garbage & fast Continue restart ---
+  {
+    globalThis.window = globalThis;
+    const buf = new Uint8Array(0x200000);
+    const dv = new DataView(buf.buffer);
+    const core = {
+      consoleType: 'ps1',
+      readRamByte: (addr) => (addr >= 0 && addr < buf.length ? buf[addr] : null),
+      getLiveRamView: () => buf,
+    };
+    const opts = { hasGameplayStarted: true, hasRecentInput: true };
+    dbMod.resetScoreFinder('TEST_MSX_RECOVER_80K');
+    dv.setUint32(0x0ee318, 80000, true); // title garbage > 50k on first tick
+    assert.equal(readScoreFromDb(core, 'Metal Slug X (USA).chd', 'ps1', 'TEST_MSX_RECOVER_80K', opts), null);
+    dv.setUint32(0x0ee318, 0, true); // Mission 1 reset
+    assert.equal(readScoreFromDb(core, 'Metal Slug X (USA).chd', 'ps1', 'TEST_MSX_RECOVER_80K', opts), null);
+    dv.setUint32(0x0ee318, 100, true);
+    assert.equal(readScoreFromDb(core, 'Metal Slug X (USA).chd', 'ps1', 'TEST_MSX_RECOVER_80K', opts), 100);
+    dv.setUint32(0x0ee318, 700, true);
+    assert.equal(readScoreFromDb(core, 'Metal Slug X (USA).chd', 'ps1', 'TEST_MSX_RECOVER_80K', opts), 700);
+    dv.setUint32(0x0ee318, 45000, true);
+    assert.equal(readScoreFromDb(core, 'Metal Slug X (USA).chd', 'ps1', 'TEST_MSX_RECOVER_80K', opts), 45000);
+    // Fast Continue restart skipping observed 0 (45000 -> 100 -> 400)
+    dv.setUint32(0x0ee318, 100, true);
+    assert.equal(readScoreFromDb(core, 'Metal Slug X (USA).chd', 'ps1', 'TEST_MSX_RECOVER_80K', opts), 100);
+    dv.setUint32(0x0ee318, 400, true);
+    assert.equal(readScoreFromDb(core, 'Metal Slug X (USA).chd', 'ps1', 'TEST_MSX_RECOVER_80K', opts), 400);
+    delete globalThis.window;
+  }
+
+  // --- Suite 25: Metal Slug X tank rapid-fire (+10 hits) + kill on 0x0ee318 ---
+  {
+    globalThis.window = globalThis;
+    const buf = new Uint8Array(0x200000);
+    const dv = new DataView(buf.buffer);
+    dv.setUint32(0x0ee320, 80000, true); // decoy at alt address
+    dv.setUint32(0x019200, 0x00000800, true); // 00 08 00 00 tank bitflag decoy (BCD BE = 80,000)
+    const core = {
+      consoleType: 'ps1',
+      readRamByte: (addr) => (addr >= 0 && addr < buf.length ? buf[addr] : null),
+      getLiveRamView: () => buf,
+    };
+    const opts = { hasGameplayStarted: true, hasRecentInput: true };
+    dbMod.resetScoreFinder('TEST_MSX_TANK_10PTS');
+    assert.equal(readScoreFromDb(core, 'Metal Slug X (USA).chd', 'ps1', 'TEST_MSX_TANK_10PTS', opts), null);
+    for (const expected of [100, 200, 500, 1000, 1010, 1020, 1030, 1040, 1050, 1150, 1250, 2250]) {
+      dv.setUint32(0x0ee318, expected, true);
+      const got = readScoreFromDb(core, 'Metal Slug X (USA).chd', 'ps1', 'TEST_MSX_TANK_10PTS', opts);
+      assert.equal(got, expected, `Tank combat score must track exact ${expected} (got ${got})`);
+      assert.equal(globalThis.__mrtScoreDebug?.activeAddress, 0x0ee318);
+    }
+    delete globalThis.window;
+  }
+
+  // --- Suite 26: Metal Slug X non-US dump ScoreFinder fallback + tank +10 hits vs 80,000 BCD bitflag decoy ---
+  {
+    globalThis.window = globalThis;
+    const buf = new Uint8Array(0x200000);
+    const dv = new DataView(buf.buffer);
+    const core = {
+      consoleType: 'ps1',
+      readRamByte: (addr) => (addr >= 0 && addr < buf.length ? buf[addr] : null),
+      getLiveRamView: () => buf,
+    };
+    const opts = { hasGameplayStarted: true, hasRecentInput: true };
+    const REAL_ADDR = 0x0f1200;
+    const FLAG_ADDR = 0x019200;
+    dbMod.resetScoreFinder('TEST_MSX_NONUS_TANK');
+    const trace = [
+      [0, 0x00000000],
+      [100, 0x00000100], // BE 00 01 00 00 -> 10,000
+      [100, 0x00000100],
+      [600, 0x00000200], // BE 00 02 00 00 -> 20,000
+      [600, 0x00000200],
+      [1100, 0x00000400], // BE 00 04 00 00 -> 40,000
+      [1100, 0x00000400],
+      [1110, 0x00000800], // BE 00 08 00 00 -> 80,000
+      [1120, 0x00000800],
+      [1130, 0x00000800],
+      [1140, 0x00000800],
+      [1150, 0x00000800],
+      [2150, 0x00000800],
+    ];
+    let lastScore = null;
+    for (const [realVal, flagVal] of trace) {
+      dv.setUint32(0x0ee318, 0, true); // non-US dump leaves US addr at 0
+      dv.setUint32(REAL_ADDR, realVal, true);
+      dv.setUint32(FLAG_ADDR, flagVal, true);
+      const got = readScoreFromDb(core, 'Metal Slug X (Europe).chd', 'ps1', 'TEST_MSX_NONUS_TANK', opts);
+      assert.notEqual(got, 80000, 'BCD tank bitflag 0x00000800 must NEVER emit 80,000');
+      lastScore = got;
+    }
+    assert.equal(lastScore, 2150, 'Non-US Metal Slug X ScoreFinder must survive tank +10 hits and reach 2150');
+    assert.equal(globalThis.__mrtScoreDebug?.activeAddress, REAL_ADDR);
+    delete globalThis.window;
+  }
+
+  // --- Suite 27: Generic PS1 BCD single-bit power-of-2 bitflag rejection ---
+  {
+    const buf = new Uint8Array(0x200000);
+    const dv = new DataView(buf.buffer);
+    const REAL_ADDR = 0x018900;
+    const FLAG_ADDR = 0x018920;
+    const f27 = new ScoreFinder();
+    f27.reset('TEST_BCD_SINGLE_BIT_FLAG');
+    const gOpts27 = { allowScoring: true, activeGameplay: true, disableBcd: false };
+    const trace27 = [
+      [0, 0x00000000],
+      [100, 0x00000100], // BCD BE: 10,000
+      [100, 0x00000100],
+      [300, 0x00000200], // BCD BE: 20,000
+      [300, 0x00000200],
+      [800, 0x00000400], // BCD BE: 40,000
+      [800, 0x00000400],
+      [1500, 0x00000800], // BCD BE: 80,000
+      [1500, 0x00000800],
+    ];
+    for (const [rv, fv] of trace27) {
+      dv.setUint32(REAL_ADDR, rv, true);
+      dv.setUint32(FLAG_ADDR, fv, true);
+      f27.feedSample(buf, 0, gOpts27);
+    }
+    const top27 = f27.getTopCandidates(3, gOpts27);
+    assert.ok(!top27.some((c) => c.addr === FLAG_ADDR), 'Single-bit power-of-2 BCD bitflag must be rejected');
+    const best27 = f27.getBest(buf, gOpts27);
+    assert.ok(best27 && best27.addr === REAL_ADDR && best27.score === 1500, 'Must pick real score over BCD bitflag');
+  }
 
   console.log('PASS');
 }

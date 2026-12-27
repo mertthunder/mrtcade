@@ -31,6 +31,7 @@ export class NesEmulatorCore implements EmulatorCore {
   private buf32: Uint32Array | null = null;
 
   private shouldRenderCurrentFrame = true;
+  private ramViewBuf: Uint8Array | null = null;
 
   // Web Audio
   private audioCtx: AudioContext | null = null;
@@ -224,6 +225,22 @@ export class NesEmulatorCore implements EmulatorCore {
     if (!this.nes || !this.nes.cpu || !this.nes.cpu.mem) return null;
     const v = this.nes.cpu.mem[addr & 0x07ff];
     return typeof v === 'number' ? v & 0xff : null;
+  }
+
+  public writeRamByte(addr: number, val: number): boolean {
+    if (!this.nes || !this.nes.cpu || !this.nes.cpu.mem) return false;
+    this.nes.cpu.mem[addr & 0x07ff] = val & 0xff;
+    return true;
+  }
+
+  public getLiveRamView(): Uint8Array | null {
+    if (!this.nes || !this.nes.cpu || !this.nes.cpu.mem) return null;
+    const mem: number[] = this.nes.cpu.mem;
+    if (!this.ramViewBuf) this.ramViewBuf = new Uint8Array(0x0800);
+    for (let i = 0; i < 0x0800; i++) {
+      this.ramViewBuf[i] = (mem[i] ?? 0) & 0xff;
+    }
+    return this.ramViewBuf;
   }
 
   public reset(): void {

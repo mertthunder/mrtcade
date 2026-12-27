@@ -1,12 +1,17 @@
 /**
- * `.mrtrep` Deterministic Input Replay Recorder & Player (v3.4.0).
- * Stores RLE-encoded frame deltas ([deltaFrame, p1Mask, p2Mask]), typically < 20 KB per 10-min run.
+ * `.mrtr` / `.mrtrep` Deterministic Input Replay Recorder, Player & Ghost Split Comparator (v3.4.0).
+ * Stores RLE-encoded frame deltas ([frame, p1Mask, p2Mask]), typically < 20 KB per 10-min run.
  */
 
 export interface ReplayEvent {
   f: number; // Frame number
   p1: number;
   p2: number;
+}
+
+export interface ReplayCheckpoint {
+  f: number;
+  score: number;
 }
 
 export interface MrtReplayFile {
@@ -18,6 +23,7 @@ export interface MrtReplayFile {
   recordedAt: number;
   totalFrames: number;
   events: ReplayEvent[];
+  checkpoints?: ReplayCheckpoint[];
 }
 
 export class ReplayRecorder {
@@ -25,8 +31,10 @@ export class ReplayRecorder {
   private romName = '';
   private consoleType = '';
   private events: ReplayEvent[] = [];
+  private checkpoints: ReplayCheckpoint[] = [];
   private lastP1 = -1;
   private lastP2 = -1;
+  private lastScore = -1;
   private lastFrame = 0;
   private recording = false;
 
@@ -35,8 +43,10 @@ export class ReplayRecorder {
     this.romName = romName;
     this.consoleType = consoleType;
     this.events = [];
+    this.checkpoints = [];
     this.lastP1 = -1;
     this.lastP2 = -1;
+    this.lastScore = -1;
     this.lastFrame = 0;
     this.recording = true;
   }
@@ -53,6 +63,20 @@ export class ReplayRecorder {
     }
   }
 
+  public recordCheckpoint(frame: number, score: number): void {
+    if (!this.recording) return;
+    const s = Math.floor(score);
+    if (!Number.isFinite(s) || s <= this.lastScore || s < 0) return;
+    this.lastScore = s;
+    if (this.checkpoints.length >= 200) {
+      // Downsample older checkpoints cleanly while preserving start and latest
+      const compact: ReplayCheckpoint[] = [];
+      for (let i = 0; i < this.checkpoints.length; i += 2) compact.push(this.checkpoints[i]);
+      this.checkpoints = compact;
+    }
+    this.checkpoints.push({ f: frame, score: s });
+  }
+
   public stop(finalScore = 0): MrtReplayFile {
     this.recording = false;
     return {
@@ -60,10 +84,11 @@ export class ReplayRecorder {
       romHash: this.romHash,
       romName: this.romName,
       consoleType: this.consoleType,
-      score: finalScore,
+      score: Math.max(finalScore, this.lastScore > 0 ? this.lastScore : 0),
       recordedAt: Date.now(),
       totalFrames: this.lastFrame,
       events: this.events.slice(),
+      checkpoints: this.checkpoints.slice(),
     };
   }
 
@@ -76,14 +101,22 @@ export class ReplayRecorder {
   }
 
   public static parse(raw: string): MrtReplayFile | null {
-    try {
-      const obj = JSON.parse(raw);
-      if (obj?.magic !== 'MRTREP1' || !Array.isArray(obj.events)) return null;
-      return obj as MrtReplayFile;
-    } catch {
-      return null;
-    }
+    return parseReplayFile(raw);
   }
+}
+
+export function parseReplayFile(raw: string): MrtReplayFile | null {
+  try {
+    const obj = JSON.parse(raw);
+    if (obj?.magic !== 'MRTREP1' || !Array.isArray(obj.events)) return null;
+    return obj as MrtReplayFile;
+  } catch {
+    return null;
+  }
+}
+
+export function exportReplayFile(file: MrtReplayFile): Blob {
+  return new Blob([JSON.stringify(file)], { type: 'application/json' });
 }
 
 export class ReplayPlayer {
@@ -120,5 +153,38 @@ export class ReplayPlayer {
   public stop(): void {
     this.replay = null;
     this.cursor = 0;
+  }
+}
+
+export class GhostSplitComparator {
+  private checkpoints: ReplayCheckpoint[] = [];
+
+  public load(replay: MrtReplayFile | null): void {
+    if (!replay || !Array.isArray(replay.checkpoints)) {
+      this.checkpoints = [];
+      return;
+    }
+    this.checkpoints = replay.checkpoints
+      .filter((c) => c && typeof c.f === 'number' && typeof c.score === 'number')
+      .slice()
+      .sort((a, b) => a.f - b.f);
+  }
+
+  public isActive(): boolean {
+    return this.checkpoints.length > 0;
+  }
+
+  public compareAtFrame(
+    frame: number,
+    currentScore: number
+  ): { ghostScore: number; delta: number; ahead: boolean } | null {
+    if (this.checkpoints.length === 0) return null;
+    let ghostScore = 0;
+    for (let i = 0; i < this.checkpoints.length; i++) {
+      if (this.checkpoints[i].f <= frame) ghostScore = this.checkpoints[i].score;
+      else break;
+    }
+    const delta = Math.round(currentScore - ghostScore);
+    return { ghostScore, delta, ahead: delta >= 0 };
   }
 }

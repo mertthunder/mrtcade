@@ -94,9 +94,32 @@ import {
 import { createNanoidRoomCode, LobbyRoomItem, NanoidRoomSignaler } from './network/room-signaling';
 import { detectPlatform, getClientId, startPresence } from './network/presence';
 import { fetchSpeedrunComSplits, formatRunTime, readLiveGameScore, SpeedrunTimer } from './speedrun/speedrun-timer';
+import { purgeLegacyScoreAddrStorage } from './speedrun/score-finder';
+import { renderStageControlsPanel, syncOnScreenPadLayout, updateStageControlsLiveMask, type PlayStageSystem } from './ui/stage-controls-panel';
+import { renderVisualSaveSlotsGrid } from './ui/save-slots-view';
+import { deleteGameProfile, getGameProfile, saveGameProfile } from './storage/game-profiles';
+import { detectGameSeries, getGameMetaTag, matchesActiveShelf, setGameMetaTag, type CompletionStatus } from './storage/game-collections';
+import { renderCollectionsBar } from './ui/collections-bar';
 import { DeviceSyncManager, type AccountOnlineDevice, type DeviceCatalogEntry } from './network/device-sync';
 import { TournamentClient, buildTournamentWallSlots } from './tournaments/tournament-wall';
-import { RetroAchievementsClient, type RaGameProgress } from './retroachievements/ra-client';
+import { RetroAchievementsClient, pickBestScoreFormula, type RaGameProgress } from './retroachievements/ra-client';
+import { SwanStationNativeCore } from './cores/swanstation-native-core';
+import { CheatEngine } from './speedrun/cheat-ram-watch';
+import { setActiveRaScoreFormula } from './speedrun/score-db';
+import { CheatRamDrawerController } from './ui/cheat-ram-drawer';
+import { DiscMemcardPanelController } from './ui/disc-memcard-panel';
+import { RollingClipBuffer, saveMediaItem } from './storage/media-gallery';
+import { MediaGalleryController } from './ui/media-gallery-view';
+import {
+  GhostSplitComparator,
+  ReplayPlayer,
+  ReplayRecorder,
+  exportReplayFile,
+  type MrtReplayFile,
+} from './speedrun/replay-recorder';
+import { LeaderboardsViewController } from './ui/leaderboards-view';
+import { AccountCloudSavesClient } from './storage/cloud-saves-account';
+import { TouchAutoHideController } from './mobile/android-bridge-v33';
 import { canNativeCapture, codeToWinVk, getNativePadDriverStatus, SoloRemotePlayClient, SoloRemotePlayHost } from './network/solo-remote-play';
 import { FlashTouchControls, type FlashPresetId } from './ui/flash-touch-controls';
 import { ControllerVisualizer } from './ui/controller-visualizer';
@@ -111,10 +134,11 @@ import {
   trackedAudioContexts,
 } from './audio-tracker';
 import { BigPictureController, type BpArchiveRemoteItem } from './big-picture';
-import { AccountClient, type FriendPeer, type MrtcadeTrophy, type MrtcadeUser, type PublicPlayerProfile } from './account/account-client';
+import { AccountClient, type FriendPeer, type HighScoreEntry, type MrtcadeTrophy, type MrtcadeUser, type PublicPlayerProfile } from './account/account-client';
 import { P2PFriendChatManager } from './network/p2p-friend-chat';
 import { SettingsGamepadNavigator } from './ui/settings-gamepad';
 import { ProfileFxEngine, randomizeOutlineGen } from './ui/profile-fx';
+import { PROFILE_FRAME_ART, PROFILE_TITLES, RASTER_BG_IDS, ProfileStudioController, renderProfileComments } from './ui/profile-studio';
 import { applyCropToImg, openMediaCropper } from './ui/media-cropper';
 import { getPhysicalGamepads, startNativeGamepadBridge } from './input/native-gamepad-bridge';
 import type { AvatarFrameGenConfig, MediaCrop, ProfileMediaCrops } from './account/account-client';
@@ -312,7 +336,7 @@ class Mrtcade {
   private cmdPaletteDialog = $<HTMLDialogElement>('cmd-palette');
 
   // v2.4.0: Hybrid Concept A (Cinema Deck) + Concept B (Console Hub) state
-  private activeView: 'hub' | 'play' | 'devices' | 'archives' | 'tournaments' | 'downloads' | 'remote' = 'hub';
+  private activeView: 'hub' | 'play' | 'devices' | 'archives' | 'tournaments' | 'downloads' | 'media' | 'remote' = 'hub';
   private deviceSync: DeviceSyncManager | null = null;
   private selectedSyncDeviceId = '';
   private onlineSyncDevices: AccountOnlineDevice[] = [];
@@ -341,9 +365,24 @@ class Mrtcade {
   private desktopSettingsPadNav = new SettingsGamepadNavigator();
   private desktopPadPrev = new Set<number>();
   private profileFx = new ProfileFxEngine();
+  private profileStudio: ProfileStudioController | null = null;
   private roomHeartbeatTimer: number | null = null;
   private activeHostedRoomCode = '';
   private lastRenderFps = 60;
+  private hubActiveShelf = 'all';
+  private hubGroupBySeries = false;
+  private previewDrawerGameKey = '';
+  private sessionPlayStartAt = 0;
+  private activeFfFactor: 1 | 2 | 3 = 1;
+  private activeGameProfileKey = '';
+  private globalSettingsBackup: {
+    webglShader: AppSettings['webglShader'];
+    videoFilter: AppSettings['videoFilter'];
+    aspect: AppSettings['aspect'];
+    scanlines: boolean;
+    rewindEnabled: boolean;
+    runAheadFrames: 0 | 1 | 2;
+  } | null = null;
   private editingMediaCrop: ProfileMediaCrops = {};
   private appAuthMode: 'login' | 'register' = 'login';
   private appOtpChallengeId = '';
@@ -423,6 +462,19 @@ class Mrtcade {
   private konamiSeq: string[] = [];
   private tournaments = new TournamentClient('https://mrtcade.online', () => this.account.getToken());
   private raClient = new RetroAchievementsClient('https://mrtcade.online');
+  private cheatEngine = new CheatEngine();
+  private rollingClip = new RollingClipBuffer();
+  private cheatRamDrawer: CheatRamDrawerController | null = null;
+  private discMcPanel: DiscMemcardPanelController | null = null;
+  private mediaGallery: MediaGalleryController | null = null;
+  private currentPs1DiskPath = '';
+  private replayRecorder = new ReplayRecorder();
+  private replayPlayer = new ReplayPlayer();
+  private ghostComparator = new GhostSplitComparator();
+  private lastReplayFile: MrtReplayFile | null = null;
+  private leaderboardsView: LeaderboardsViewController | null = null;
+  private accountCloudClient = new AccountCloudSavesClient();
+  private touchAutoHide = new TouchAutoHideController();
   private flashTouch = new FlashTouchControls({
     onKey: (code, pressed, key, keyCode) => {
       if (this.core instanceof WebGameCore) {
@@ -595,6 +647,7 @@ class Mrtcade {
 
   private async hydrateExePrefs(): Promise<void> {
     const restored = await hydrateSettingsFromExeDisk();
+    void this.syncHighScoresWithDisk();
     if (!restored) return;
     this.settings = restored;
     if (this.settings.consoleKeyMap) this.input.loadKeyMap(this.settings.consoleKeyMap);
@@ -1710,6 +1763,38 @@ class Mrtcade {
       webCore.setPointerLockEnabled(this.settings.pointerLock);
       nextCore = webCore;
     } else {
+      const hasTauriPs1 = typeof (window as any).__TAURI_INTERNALS__?.invoke === 'function';
+      if (!connected && this.settings.ps1NativeSwanStation && hasTauriPs1 && this.currentPs1DiskPath) {
+        try {
+          const st = await SwanStationNativeCore.getStatus();
+          if (st?.installed) {
+            const swan = new SwanStationNativeCore(this.effectiveVolume(), this.settings.ps1SwanStationUpscale || 2);
+            swan.setRomPath(this.currentPs1DiskPath);
+            this.pendingCore = swan;
+            await swan.init(this.canvas);
+            if (loadSeq !== this.romLoadSeq) {
+              swan.destroy();
+              if (this.pendingCore === swan) this.pendingCore = null;
+              return;
+            }
+            await swan.loadRom(rom);
+            if (loadSeq !== this.romLoadSeq) {
+              swan.destroy();
+              if (this.pendingCore === swan) this.pendingCore = null;
+              return;
+            }
+            nextCore = swan;
+            $('console-plate').textContent = 'PS1 · NATIVE SWANSTATION';
+          }
+        } catch (err: any) {
+          if (this.pendingCore) {
+            try { this.pendingCore.destroy(); } catch {}
+            this.pendingCore = null;
+          }
+          this.setStatus(`Native SwanStation unavailable (${err?.message || err}) — falling back to WASM core.`, 'warn');
+        }
+      }
+      if (!nextCore) {
       const ps1Core = new Ps1LibretroCore(this.effectiveVolume(), '', !connected);
       this.pendingCore = ps1Core;
       try {
@@ -1732,6 +1817,7 @@ class Mrtcade {
         if (loadSeq !== this.romLoadSeq) return;
         this.setStatus(`PlayStation oyunu açılamadı: ${err?.message ?? err}`, 'err');
         return;
+      }
       }
     }
 
@@ -1770,11 +1856,25 @@ class Mrtcade {
     });
     this.engine.onFrameStepped = (frame, p1, p2) => {
       this.broadcastSpectatorInput(frame, p1, p2);
+      updateStageControlsLiveMask(p1);
+      if (this.core && this.currentRom) {
+        this.cheatEngine.applyFrame(this.core, this.currentRom.hash, this.isCheatSoloAllowed());
+        if (!this.statsConnectedSafe() && this.replayRecorder.isRecording()) {
+          this.replayRecorder.recordFrame(frame, p1, p2);
+        }
+      }
       if (this.settings.speedrunTimer && this.core) {
         this.speedrun.onFrame(this.core, Boolean(this.engine?.isPaused()));
       }
     };
+    this.sessionPlayStartAt = Date.now();
+    this.activeFfFactor = 1;
+    this.applyPerGameProfileForRom(rom.hash);
+    this.engine.setRewindEnabled(this.settings.rewindEnabled && !connected && !this.settings.raHardcore);
+    this.engine.setRunAheadFrames(connected ? 0 : (this.settings.runAheadFrames || 0));
     this.engine.start(connected);
+    this.syncRetroToolbarVisibility();
+    this.renderKeyLegend();
     resetScoreFinder(rom.hash);
     this.speedrun.attachGame(rom.hash, rom.name, rom.consoleType, this.core.targetFps ?? 60);
     if (this.settings.speedrunTimer) {
@@ -1786,15 +1886,30 @@ class Mrtcade {
     if (this.settings.scanlines && this.settings.bezel && this.settings.bezel !== 'none') {
       this.reportAchievementEvent('sec_crt_nostalgic');
     }
+    this.startRollingClipIfEnabled();
+    if (!connected && !isWebLike) {
+      this.replayRecorder.start(rom.hash, rom.name, rom.consoleType);
+      this.touchAutoHide.setMode(this.settings.touchPadMode);
+      syncOnScreenPadLayout(rom.consoleType as PlayStageSystem);
+      applyTouchProfileToDom(document.getElementById('touch-gamepad'), rom.consoleType);
+    }
     if (this.settings.raEnabled && this.settings.raUsername && this.settings.raApiKey && rom.consoleType !== 'flash') {
       this.raClient.setBaseUrl(this.resolveEffectiveServerUrl() || 'https://mrtcade.online');
-      void this.raClient.loadGameForRom(rom.data, rom.consoleType, this.settings.raUsername, this.settings.raApiKey).then((g) => {
+      const raUser = this.settings.raUsername;
+      const raKey = this.settings.raApiKey;
+      void this.raClient.loadGameForRom(rom.data, rom.consoleType, raUser, raKey).then((g) => {
         if (g) {
           this.setStatus(
             `RetroAchievements: ${g.title} · ${g.numAwardedToUser}/${g.numAchievements} unlocked (${g.earnedPoints}/${g.totalPoints} pts)`,
             'ok'
           );
           this.renderRaModal(g);
+          void this.raClient.fetchGameLeaderboards(g.gameId, raUser, raKey).then((lbs) => {
+            const formula = pickBestScoreFormula(lbs);
+            if (formula) {
+              setActiveRaScoreFormula(rom.hash, formula);
+            }
+          });
         }
       });
     }
@@ -1939,6 +2054,8 @@ class Mrtcade {
       btn.classList.toggle('active', active);
       btn.setAttribute('aria-selected', active ? 'true' : 'false');
     });
+    if (tab === 'controls') this.renderKeyLegend();
+    if (tab === 'game') this.syncGameProfileCard();
   }
 
   private setPanelMode(tab: 'host' | 'guest' | 'lobby'): void {
@@ -2975,6 +3092,9 @@ class Mrtcade {
       } else if (hk.quickLoad && e.code === hk.quickLoad && this.currentRom && !this.input.webGameMode) {
         e.preventDefault();
         void this.loadFromSlot(1);
+      } else if (e.altKey && e.code === 'F10' && this.activeView === 'play') {
+        e.preventDefault();
+        void this.saveLast30sHighlight();
       } else if (hk.screenshot && e.code === hk.screenshot) {
         e.preventDefault();
         this.takeScreenshot();
@@ -5340,6 +5460,8 @@ class Mrtcade {
       if (!this.saveSlotsDialog.open) this.saveSlotsDialog.showModal();
     });
     $('btn-close-saves').addEventListener('click', () => this.saveSlotsDialog.close());
+    this.bindRewindAndFastForward();
+    this.bindGameProfileCard();
     this.saveSlotsDialog.addEventListener('click', (e) => {
       if (e.target === this.saveSlotsDialog) this.saveSlotsDialog.close();
     });
@@ -5369,6 +5491,18 @@ class Mrtcade {
     const thumb = this.captureCanvasThumb();
     const frame = this.engine?.getCurrentFrame() ?? 0;
     await romCache.saveStateSlot(this.currentRom.hash, slot, bytes, thumb, frame);
+    if (slot === 1 && this.settings.accountCloudSaves && this.account.getToken()) {
+      const base = this.resolveEffectiveServerUrl() || 'https://mrtcade.online';
+      void this.accountCloudClient.uploadSlot(base, this.account.getToken()!, {
+        romHash: this.currentRom.hash,
+        gameName: this.currentRom.name.replace(/\.[^.]+$/, ''),
+        consoleType: this.currentRom.consoleType,
+        slotKind: 'slot1',
+        bytes,
+      }).then((r) => {
+        if (r.ok) void this.refreshAccountCloudSavesUi();
+      });
+    }
     if (this.settings.rumble) this.input.triggerRumble(60, 0.2, 0.3);
     this.setStatus(
       `${tr(this.settings.lang, 'slotSavedMsg').replace('{n}', String(slot))} (${(bytes.byteLength / 1024).toFixed(0)} KB)`,
@@ -5404,85 +5538,397 @@ class Mrtcade {
 
   private async renderSaveSlots(): Promise<void> {
     const grid = $('save-slots-grid');
-    grid.innerHTML = '';
-    const isTr = this.settings.lang === 'tr';
-    if (!this.currentRom || this.input.webGameMode) {
-      const empty = document.createElement('div');
-      empty.className = 'save-slots-empty';
-      empty.textContent = this.input.webGameMode
-        ? (isTr
-          ? 'Flash / Web oyunlarında anlık kayıt yuvaları desteklenmiyor (sadece NES, SNES, GBA, SEGA ve PS1).'
-          : 'Save slots are only supported for retro console ROMs (NES, SNES, GBA, SEGA, PS1).')
-        : (isTr
-          ? 'Önce bir oyun başlat — kayıt yuvaları burada görünecek.'
-          : 'Launch a retro game first to use save slots.');
-      grid.appendChild(empty);
+    const lang = this.settings.lang;
+    const rom = this.currentRom;
+    const existing = rom && !this.input.webGameMode ? await romCache.listStateSlots(rom.hash) : [];
+    const elapsedSec = this.sessionPlayStartAt > 0 ? Math.floor((Date.now() - this.sessionPlayStartAt) / 1000) : 0;
+    renderVisualSaveSlotsGrid({
+      container: grid,
+      romHash: rom?.hash || '',
+      romName: rom?.name || '',
+      webGameMode: this.input.webGameMode,
+      sessionElapsedSec: elapsedSec,
+      slots: existing,
+      t: (k, fb) => {
+        const v = tr(lang, k);
+        return v && v !== k ? v : fb;
+      },
+      onSave: async (slot) => this.saveToSlot(slot),
+      onLoad: async (slot) => this.loadFromSlot(slot),
+      onDelete: async (slot) => {
+        if (!this.currentRom) return;
+        await romCache.deleteStateSlot(this.currentRom.hash, slot);
+        void this.renderSaveSlots();
+      },
+      onExport: async (slot) => {
+        if (!this.currentRom) return;
+        const rec = await romCache.loadStateSlot(this.currentRom.hash, slot);
+        if (!rec) return;
+        const blob = new Blob([rec.bytes as unknown as BlobPart], { type: 'application/octet-stream' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        const safe = this.currentRom.name.replace(/[^a-z0-9_-]+/gi, '_').slice(0, 32);
+        a.href = url;
+        a.download = `${safe}-slot${slot}.mrtstate`;
+        a.click();
+        window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+      },
+      onImport: async (slot, file) => {
+        if (!this.currentRom) return;
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        if (!bytes.byteLength) return;
+        await romCache.saveStateSlot(this.currentRom.hash, slot, bytes, '', this.engine?.getCurrentFrame() ?? 0);
+        void this.renderSaveSlots();
+      },
+    });
+  }
+
+  private getActivePlaySystem(): PlayStageSystem {
+    if (this.pcCoreNetplay?.isActive()) {
+      return this.pcCoreNetplay.getCore() === 'xemu' ? 'xbox' : 'ps2';
+    }
+    const rawCon = String(this.currentRom?.consoleType || this.consoleType || 'nes').toLowerCase();
+    const allowed: PlayStageSystem[] = ['nes', 'snes', 'gba', 'sega', 'ps1', 'ps2', 'xbox', 'n64', 'psp', 'dc', 'flash', 'web'];
+    return (allowed.includes(rawCon as PlayStageSystem) ? rawCon : 'nes') as PlayStageSystem;
+  }
+
+  private syncRetroToolbarVisibility(): void {
+    const canSoloRetro = Boolean(
+      this.engine &&
+      this.core &&
+      this.core.supportsFastRollback &&
+      !this.connected &&
+      !this.input.webGameMode &&
+      !this.settings.raHardcore
+    );
+    document.getElementById('btn-rewind')?.classList.toggle('hidden', !canSoloRetro || !this.settings.rewindEnabled);
+    document.getElementById('btn-fast-forward')?.classList.toggle('hidden', !canSoloRetro);
+    const ffBtn = document.getElementById('btn-fast-forward');
+    if (ffBtn) {
+      ffBtn.textContent = `${this.activeFfFactor}x`;
+      ffBtn.classList.toggle('active', this.activeFfFactor > 1);
+    }
+  }
+
+  private bindRewindAndFastForward(): void {
+    const rwBtn = document.getElementById('btn-rewind');
+    const ffBtn = document.getElementById('btn-fast-forward');
+    const setRewind = (on: boolean) => {
+      if (!this.engine || this.connected) return;
+      this.engine.setRewinding(on);
+      rwBtn?.classList.toggle('active', on);
+    };
+    rwBtn?.addEventListener('pointerdown', (e) => { e.preventDefault(); setRewind(true); });
+    rwBtn?.addEventListener('pointerup', () => setRewind(false));
+    rwBtn?.addEventListener('pointerleave', () => setRewind(false));
+    rwBtn?.addEventListener('pointercancel', () => setRewind(false));
+
+    const cycleFf = () => {
+      if (!this.engine || this.connected) return;
+      this.activeFfFactor = this.activeFfFactor === 1 ? 2 : this.activeFfFactor === 2 ? 3 : 1;
+      this.engine.setFastForward(this.activeFfFactor);
+      if (ffBtn) {
+        ffBtn.textContent = `${this.activeFfFactor}x`;
+        ffBtn.classList.toggle('active', this.activeFfFactor > 1);
+      }
+    };
+    ffBtn?.addEventListener('click', cycleFf);
+
+    window.addEventListener('keydown', (e) => {
+      if (this.activeView !== 'play' || this.connected || this.input.webGameMode) return;
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (e.code === 'Backspace' && this.settings.rewindEnabled && !this.settings.raHardcore && this.core?.supportsFastRollback) {
+        e.preventDefault();
+        setRewind(true);
+      } else if (e.code === 'Tab' && !e.shiftKey && this.core?.supportsFastRollback) {
+        e.preventDefault();
+        cycleFf();
+      }
+    });
+    window.addEventListener('keyup', (e) => {
+      if (e.code === 'Backspace') setRewind(false);
+    });
+  }
+
+  private applyPerGameProfileForRom(gameKey: string): void {
+    this.restoreGlobalProfileBackup();
+    const prof = getGameProfile(gameKey);
+    if (!prof) {
+      this.activeGameProfileKey = gameKey;
+      this.syncGameProfileCard();
       return;
     }
-    const existing = await romCache.listStateSlots(this.currentRom.hash);
-    const bySlot = new Map(existing.map((s) => [s.slot, s]));
-    const lang = this.settings.lang;
+    this.globalSettingsBackup = {
+      webglShader: this.settings.webglShader,
+      videoFilter: this.settings.videoFilter,
+      aspect: this.settings.aspect,
+      scanlines: this.settings.scanlines,
+      rewindEnabled: this.settings.rewindEnabled,
+      runAheadFrames: this.settings.runAheadFrames,
+    };
+    if (prof.webglShader !== undefined) this.settings.webglShader = prof.webglShader;
+    if (prof.videoFilter !== undefined) this.settings.videoFilter = prof.videoFilter;
+    if (prof.aspect !== undefined) this.settings.aspect = prof.aspect;
+    if (prof.scanlines !== undefined) this.settings.scanlines = prof.scanlines;
+    if (prof.rewindEnabled !== undefined) this.settings.rewindEnabled = prof.rewindEnabled;
+    if (prof.runAheadFrames !== undefined) this.settings.runAheadFrames = prof.runAheadFrames;
+    this.activeGameProfileKey = gameKey;
+    this.applyDisplay();
+    this.syncGameProfileCard();
+  }
 
-    for (let slot = 1; slot <= 5; slot++) {
-      const meta = bySlot.get(slot);
-      const row = document.createElement('div');
-      row.className = 'save-slot-row';
+  private restoreGlobalProfileBackup(): void {
+    if (!this.globalSettingsBackup) return;
+    const b = this.globalSettingsBackup;
+    this.globalSettingsBackup = null;
+    this.settings.webglShader = b.webglShader;
+    this.settings.videoFilter = b.videoFilter;
+    this.settings.aspect = b.aspect;
+    this.settings.scanlines = b.scanlines;
+    this.settings.rewindEnabled = b.rewindEnabled;
+    this.settings.runAheadFrames = b.runAheadFrames;
+    this.applyDisplay();
+  }
 
-      const thumb = document.createElement('div');
-      thumb.className = 'save-slot-thumb';
-      if (meta?.thumbDataUrl) {
-        const img = document.createElement('img');
-        img.src = meta.thumbDataUrl;
-        thumb.appendChild(img);
-      } else {
-        thumb.textContent = `#${slot}`;
+  private syncGameProfileCard(): void {
+    const card = document.getElementById('stage-game-profile-card');
+    if (!card) return;
+    const key = this.currentRom?.hash || '';
+    card.classList.toggle('hidden', !key || this.input.webGameMode);
+    if (!key) return;
+    const prof = getGameProfile(key);
+    const shaderSel = document.getElementById('sgp-shader') as HTMLSelectElement | null;
+    const aspectSel = document.getElementById('sgp-aspect') as HTMLSelectElement | null;
+    const raSel = document.getElementById('sgp-runahead') as HTMLSelectElement | null;
+    const filterSel = document.getElementById('sgp-filter') as HTMLSelectElement | null;
+    const scanChk = document.getElementById('sgp-scanlines') as HTMLInputElement | null;
+    const rwChk = document.getElementById('sgp-rewind') as HTMLInputElement | null;
+    if (shaderSel) shaderSel.value = prof?.webglShader || '';
+    if (aspectSel) aspectSel.value = prof?.aspect || '';
+    if (raSel) raSel.value = prof?.runAheadFrames !== undefined ? String(prof.runAheadFrames) : '';
+    if (filterSel) filterSel.value = prof?.videoFilter || '';
+    if (scanChk) scanChk.checked = prof?.scanlines !== undefined ? prof.scanlines : this.settings.scanlines;
+    if (rwChk) rwChk.checked = prof?.rewindEnabled !== undefined ? prof.rewindEnabled : this.settings.rewindEnabled;
+  }
+
+  private bindGameProfileCard(): void {
+    const update = (patch: Partial<Omit<ReturnType<typeof getGameProfile> & {}, 'gameKey' | 'updatedAt'>>) => {
+      const key = this.currentRom?.hash || this.activeGameProfileKey;
+      if (!key) return;
+      saveGameProfile(key, patch as any);
+      this.applyPerGameProfileForRom(key);
+      if (this.engine) {
+        this.engine.setRewindEnabled(this.settings.rewindEnabled && !this.connected && !this.settings.raHardcore);
+        this.engine.setRunAheadFrames(this.connected ? 0 : (this.settings.runAheadFrames || 0));
       }
+      this.syncRetroToolbarVisibility();
+    };
+    document.getElementById('sgp-shader')?.addEventListener('change', (e) => {
+      const v = (e.target as HTMLSelectElement).value;
+      update({ webglShader: (v || undefined) as any });
+    });
+    document.getElementById('sgp-aspect')?.addEventListener('change', (e) => {
+      const v = (e.target as HTMLSelectElement).value;
+      update({ aspect: (v || undefined) as any });
+    });
+    document.getElementById('sgp-runahead')?.addEventListener('change', (e) => {
+      const v = (e.target as HTMLSelectElement).value;
+      update({ runAheadFrames: (v === '' ? undefined : Number(v)) as any });
+    });
+    document.getElementById('sgp-filter')?.addEventListener('change', (e) => {
+      const v = (e.target as HTMLSelectElement).value;
+      update({ videoFilter: (v || undefined) as any });
+    });
+    document.getElementById('sgp-scanlines')?.addEventListener('change', (e) => {
+      update({ scanlines: (e.target as HTMLInputElement).checked });
+    });
+    document.getElementById('sgp-rewind')?.addEventListener('change', (e) => {
+      update({ rewindEnabled: (e.target as HTMLInputElement).checked });
+    });
+    document.getElementById('btn-sgp-reset')?.addEventListener('click', () => {
+      const key = this.currentRom?.hash || this.activeGameProfileKey;
+      if (!key) return;
+      deleteGameProfile(key);
+      this.restoreGlobalProfileBackup();
+      this.syncGameProfileCard();
+      this.syncRetroToolbarVisibility();
+    });
+  }
 
-      const info = document.createElement('div');
-      info.className = 'save-slot-info';
-      const title = document.createElement('strong');
-      title.textContent = `Slot #${slot}${slot === 1 ? tr(lang, 'slotQuickTag') : ''}`;
-      const sub = document.createElement('small');
-      sub.textContent = meta
-        ? `${new Date(meta.savedAt).toLocaleTimeString()} · ${(meta.size / 1024).toFixed(0)} KB`
-        : tr(lang, 'slotSaveEmpty');
-      info.append(title, sub);
+  private isCheatSoloAllowed(): boolean {
+    return !this.connected && !this.settings.raHardcore && !this.activeScoreRace;
+  }
 
-      const btns = document.createElement('div');
-      btns.className = 'save-slot-btns';
-      const saveBtn = document.createElement('button');
-      saveBtn.type = 'button';
-      saveBtn.className = 'btn btn-sm btn-accent';
-      saveBtn.textContent = tr(lang, 'btnSave');
-      saveBtn.addEventListener('click', () => void this.saveToSlot(slot));
-      btns.appendChild(saveBtn);
+  private captureStageThumbDataUrl(): string {
+    try {
+      const useVideo = !this.remoteVideo.classList.contains('hidden') && this.remoteVideo.videoWidth > 0;
+      const t = document.createElement('canvas');
+      t.width = 240;
+      t.height = 135;
+      const ctx = t.getContext('2d');
+      if (!ctx) return '';
+      if (useVideo) ctx.drawImage(this.remoteVideo, 0, 0, t.width, t.height);
+      else ctx.drawImage(this.canvas, 0, 0, t.width, t.height);
+      return t.toDataURL('image/jpeg', 0.72);
+    } catch {
+      return '';
+    }
+  }
 
-      if (meta) {
-        const loadBtn = document.createElement('button');
-        loadBtn.type = 'button';
-        loadBtn.className = 'btn btn-sm';
-        loadBtn.textContent = tr(lang, 'btnLoad');
-        loadBtn.addEventListener('click', () => void this.loadFromSlot(slot));
-        const delBtn = document.createElement('button');
-        delBtn.type = 'button';
-        delBtn.className = 'btn btn-sm btn-ghost';
-        delBtn.textContent = '×';
-        delBtn.addEventListener('click', async () => {
-          if (!this.currentRom) return;
-          await romCache.deleteStateSlot(this.currentRom.hash, slot);
-          void this.renderSaveSlots();
-        });
-        btns.append(loadBtn, delBtn);
+  private startRollingClipIfEnabled(): void {
+    this.rollingClip.stop();
+    if (!this.settings.rollingClipEnabled) return;
+    try {
+      let stream: MediaStream | null = null;
+      if (!this.remoteVideo.classList.contains('hidden') && this.remoteVideo.srcObject instanceof MediaStream) {
+        stream = this.remoteVideo.srcObject;
+      } else if (typeof (this.canvas as any).captureStream === 'function') {
+        stream = (this.canvas as any).captureStream(30);
       }
+      if (stream) this.rollingClip.start(stream);
+    } catch {}
+  }
 
-      row.append(thumb, info, btns);
-      grid.appendChild(row);
+  private async saveLast30sHighlight(): Promise<void> {
+    if (this.activeView !== 'play') return;
+    const cap = await this.rollingClip.captureLast30s();
+    if (!cap || !cap.blob || cap.blob.size === 0) {
+      this.setStatus('Play a few seconds with Rolling 30s Clips enabled before saving a highlight.', 'warn');
+      return;
+    }
+    const gameName = (this.currentRom?.name || 'mrtcade').replace(/\.[^.]+$/, '');
+    const consoleType = this.currentRom?.consoleType || 'retro';
+    try {
+      await saveMediaItem({
+        kind: 'clip',
+        title: `${gameName} Highlight`,
+        gameName,
+        consoleType,
+        createdAt: Date.now(),
+        durationSec: cap.durationSec,
+        mimeType: cap.mimeType,
+        thumbDataUrl: this.captureStageThumbDataUrl(),
+        blob: cap.blob,
+      });
+      this.setStatus(`Saved last ${cap.durationSec}s highlight clip to Media Gallery.`, 'ok');
+    } catch {
+      this.setStatus('Could not save highlight clip to Media Gallery.', 'err');
     }
   }
 
   private bindCaptureControls(): void {
     $('btn-screenshot').addEventListener('click', () => this.takeScreenshot());
     $('btn-record-clip').addEventListener('click', () => void this.toggleRecordClip());
+    document.getElementById('btn-save-last-30s')?.addEventListener('click', () => void this.saveLast30sHighlight());
+
+    this.cheatRamDrawer = new CheatRamDrawerController({
+      cheatEngine: this.cheatEngine,
+      getLang: () => this.settings.lang,
+      getCore: () => this.core,
+      getRomInfo: () => this.currentRom ? { hash: this.currentRom.hash, name: this.currentRom.name, consoleType: this.currentRom.consoleType } : null,
+      isSoloAllowed: () => this.isCheatSoloAllowed(),
+      onStatus: (m, l) => this.setStatus(m, l),
+    });
+    this.cheatRamDrawer.bind();
+    document.getElementById('btn-cheat-ram')?.addEventListener('click', () => this.cheatRamDrawer?.open('ram'));
+
+    this.discMcPanel = new DiscMemcardPanelController({
+      getCore: () => this.core,
+      getLang: () => this.settings.lang,
+      getRomInfo: () => this.currentRom ? { name: this.currentRom.name, hash: this.currentRom.hash, consoleType: this.currentRom.consoleType, diskPath: this.currentPs1DiskPath || undefined } : null,
+      getKnownGameNames: () => this.getCombinedStationGames().map((g) => g.path || g.title || ''),
+      onStatus: (m, l) => this.setStatus(m, l),
+    });
+    this.discMcPanel.bind();
+    document.getElementById('btn-disc-swap')?.addEventListener('click', () => {
+      const con = this.currentRom?.consoleType;
+      this.discMcPanel?.open(con === 'ps1' || con === 'ps2' ? 'discs' : 'memcards');
+    });
+
+    this.mediaGallery = new MediaGalleryController({
+      getServerUrl: () => this.resolveEffectiveServerUrl() || 'https://mrtcade.online',
+      getLang: () => this.settings.lang,
+      getAuthToken: () => this.account.getToken(),
+      onStatus: (m, l) => this.setStatus(m, l),
+    });
+    this.mediaGallery.bind();
+    document.getElementById('btn-media-gallery')?.addEventListener('click', () => this.setView('media'));
+    document.getElementById('btn-replay-mrtr')?.addEventListener('click', () => {
+      const snap = this.replayRecorder.isRecording() ? this.replayRecorder.stop() : this.lastReplayFile;
+      if (!snap || snap.events.length === 0) {
+        this.setStatus('Play a solo retro game first to capture a .mrtr replay.', 'warn');
+        return;
+      }
+      this.lastReplayFile = snap;
+      const blob = exportReplayFile(snap);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      const base = (snap.romName || 'run').replace(/[^a-z0-9_-]+/gi, '_').slice(0, 32);
+      a.download = `${base}-${snap.score || 0}.mrtr`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1500);
+      this.setStatus('Exported .mrtr replay file.', 'ok');
+      if (this.currentRom && !this.connected) {
+        this.replayRecorder.start(this.currentRom.hash, this.currentRom.name, this.currentRom.consoleType);
+      }
+    });
+
+    // Account Cloud Saves UI (Zero-Config)
+    document.getElementById('btn-acct-cloud-sync')?.addEventListener('click', () => {
+      void this.refreshAccountCloudSavesUi();
+    });
+    void this.refreshAccountCloudSavesUi();
+
+    // Android touch auto-hide restore on screen tap
+    document.addEventListener('touchstart', () => {
+      if (this.touchAutoHide.onScreenTouch()) {
+        document.getElementById('touch-gamepad')?.classList.remove('touch-auto-hidden');
+      }
+    }, { passive: true });
+    window.setInterval(() => {
+      if (this.activeView !== 'play') return;
+      const tg = document.getElementById('touch-gamepad');
+      if (!tg || tg.classList.contains('hidden')) return;
+      const pads = typeof navigator.getGamepads === 'function' ? navigator.getGamepads() : [];
+      this.touchAutoHide.setMode(this.settings.touchPadMode);
+      if (this.touchAutoHide.onGamepadsPolled(pads)) {
+        tg.classList.add('touch-auto-hidden');
+      }
+    }, 250);
+  }
+
+  private statsConnectedSafe(): boolean {
+    return Boolean(this.connected);
+  }
+
+  private async refreshAccountCloudSavesUi(): Promise<void> {
+    const usageEl = document.getElementById('acct-cloud-usage');
+    const listEl = document.getElementById('acct-cloud-list');
+    const token = this.account.getToken();
+    if (!token) {
+      if (usageEl) usageEl.textContent = 'Sign in required';
+      if (listEl) listEl.innerHTML = '<div class="hint">Sign in to your mrtcade account to enable zero-config cloud saves.</div>';
+      return;
+    }
+    const base = this.resolveEffectiveServerUrl() || 'https://mrtcade.online';
+    const res = await this.accountCloudClient.listSaves(base, token);
+    if (!res.ok) {
+      if (usageEl) usageEl.textContent = 'Offline';
+      return;
+    }
+    if (usageEl) {
+      usageEl.textContent = `${(res.totalBytes / 1024).toFixed(0)} KB / ${Math.round(res.maxUserBytes / (1024 * 1024))} MB`;
+    }
+    if (!listEl) return;
+    if (res.items.length === 0) {
+      listEl.innerHTML = '<div class="hint">No cloud saves uploaded yet. Quick-save (F5) in any retro game to sync automatically.</div>';
+      return;
+    }
+    listEl.innerHTML = res.items.map((it) =>
+      `<div class="cr-row"><span><strong>${it.gameName.replace(/</g, '&lt;')}</strong> <span class="hint">${it.consoleType.toUpperCase()} · ${(it.size / 1024).toFixed(1)} KB · ${it.deviceName}</span></span><span class="hint">${new Date(it.updatedAt).toLocaleDateString()}</span></div>`
+    ).join('');
   }
 
   private takeScreenshot(): void {
@@ -5507,6 +5953,17 @@ class Mrtcade {
         a.download = `${base}-${Date.now()}.png`;
         a.click();
         setTimeout(() => URL.revokeObjectURL(url), 1500);
+        const gameName = (this.currentRom?.name || 'mrtcade').replace(/\.[^.]+$/, '');
+        void saveMediaItem({
+          kind: 'screenshot',
+          title: `${gameName} Screenshot`,
+          gameName,
+          consoleType: this.currentRom?.consoleType || 'retro',
+          createdAt: Date.now(),
+          mimeType: 'image/png',
+          thumbDataUrl: this.captureStageThumbDataUrl(),
+          blob,
+        }).catch(() => {});
         this.setStatus(tr(this.settings.lang, 'toastScreenshotSaved'), 'ok');
       }, 'image/png');
     } catch {
@@ -5554,6 +6011,17 @@ class Mrtcade {
         a.download = `mrtcade-clip-${Date.now()}.webm`;
         a.click();
         setTimeout(() => URL.revokeObjectURL(url), 2000);
+        const gameName = (this.currentRom?.name || 'mrtcade').replace(/\.[^.]+$/, '');
+        void saveMediaItem({
+          kind: 'clip',
+          title: `${gameName} Clip`,
+          gameName,
+          consoleType: this.currentRom?.consoleType || 'retro',
+          createdAt: Date.now(),
+          mimeType: 'video/webm',
+          thumbDataUrl: this.captureStageThumbDataUrl(),
+          blob,
+        }).catch(() => {});
         this.setStatus(tr(this.settings.lang, 'toastClipSaved'), 'ok');
       };
       rec.start(250);
@@ -7083,51 +7551,29 @@ class Mrtcade {
 
   private renderKeyLegend(): void {
     const lang = this.settings.lang;
-    const kbd = (labels: string[]) => labels.map((l) => `<kbd>${l}</kbd>`).join('');
-    if (this.consoleType === 'web' || this.consoleType === 'flash') {
-      if (this.settings.webKeyLayout === 'full-passthrough') {
-        const activeRemaps = this.settings.webKeyRemaps.filter((r) => r.from && r.to);
-        const remapSummary =
-          activeRemaps.length > 0
-            ? activeRemaps
-              .slice(0, 3)
-              .map((r) => `${formatCodeLabel(r.from, lang)}→${formatCodeLabel(r.to, lang)}`)
-            : [tr(lang, 'legendAllKeys')];
-        const rows: [string, string[]][] = [
-          [tr(lang, 'legendKeyboard'), [tr(lang, 'legendFullKeys')]],
-          [tr(lang, 'legendCustomRemaps'), remapSummary],
-          [tr(lang, 'legendMouseUi'), [tr(lang, 'legendSingleAuthority')]],
-        ];
-        $('key-legend').innerHTML = rows.map(([k, v]) => `<dt>${k}</dt><dd>${kbd(v)}</dd>`).join('');
-        return;
-      }
-
-      const p1First = this.settings.webKeyLayout !== 'auto-p1-arrows';
-      const spaceLbl = tr(lang, 'keySpace');
-      const rows: [string, string[]][] = [
-        [tr(lang, 'legendP1Move'), p1First ? ['W', 'A', 'S', 'D'] : ['↑', '←', '↓', '→']],
-        [tr(lang, 'legendP1Action'), p1First ? [spaceLbl, 'F', 'G'] : ['Enter', 'K', 'L']],
-        [tr(lang, 'legendP2Move'), p1First ? ['↑', '←', '↓', '→'] : ['W', 'A', 'S', 'D']],
-        [tr(lang, 'legendP2Action'), p1First ? ['Enter', 'K', 'L'] : [spaceLbl, 'F', 'G']],
-        [tr(lang, 'legendMouseUi'), [tr(lang, 'legendSingleAuthority')]],
-      ];
-      $('key-legend').innerHTML = rows.map(([k, v]) => `<dt>${k}</dt><dd>${kbd(v)}</dd>`).join('');
-      return;
-    }
-
+    const sys = this.getActivePlaySystem();
+    const pads = this.input.getConnectedPads();
     const first = (bit: number) => {
       const codes = this.input.getCodesForButton(bit).filter((c) => !c.startsWith('Mouse'));
       return codes[0] ? formatCodeLabel(codes[0], lang) : '—';
     };
-    const rows: [string, string[]][] = [
-      [tr(lang, 'legendDpad'), [first(RETRO_BUTTON.UP), first(RETRO_BUTTON.LEFT), first(RETRO_BUTTON.DOWN), first(RETRO_BUTTON.RIGHT)]],
-      ['A / B', [first(RETRO_BUTTON.A), first(RETRO_BUTTON.B)]],
-      ['X / Y', [first(RETRO_BUTTON.X), first(RETRO_BUTTON.Y)]],
-      ['L1 / R1', [first(RETRO_BUTTON.L1), first(RETRO_BUTTON.R1)]],
-      ['Start / Select', [first(RETRO_BUTTON.START), first(RETRO_BUTTON.SELECT)]],
-      [tr(lang, 'legendMouse'), [formatCodeLabel('Mouse0', lang), formatCodeLabel('Mouse2', lang)]],
-    ];
-    $('key-legend').innerHTML = rows.map(([k, v]) => `<dt>${k}</dt><dd>${kbd(v)}</dd>`).join('');
+    const activeRemaps = this.settings.webKeyRemaps.filter((r) => r.from && r.to);
+    const webRemapSummary = activeRemaps.slice(0, 3).map((r) => `${formatCodeLabel(r.from, lang)}→${formatCodeLabel(r.to, lang)}`);
+    renderStageControlsPanel({
+      system: sys,
+      padConnected: pads.length > 0,
+      padName: pads[0]?.id,
+      webKeyLayout: this.settings.webKeyLayout,
+      webRemapSummary,
+      getKeyForBit: first,
+      mouseLeftLabel: formatCodeLabel('Mouse0', lang),
+      mouseRightLabel: formatCodeLabel('Mouse2', lang),
+      t: (k, fb) => {
+        const v = tr(lang, k);
+        return v && v !== k ? v : fb;
+      },
+    });
+    syncOnScreenPadLayout(sys);
   }
 
   private populatePadSelect(): void {
@@ -7392,7 +7838,16 @@ class Mrtcade {
     this.lastLaunchKey = '';
     this.lastLaunchAt = 0;
 
-    // Stop active clip recording if running
+    // Finalize .mrtr replay recording if active
+    if (this.replayRecorder.isRecording()) {
+      const finalized = this.replayRecorder.stop();
+      if (finalized.events.length > 0) this.lastReplayFile = finalized;
+    }
+    this.ghostComparator.load(null);
+    document.getElementById('stage-ghost-pill')?.classList.add('hidden');
+    // Stop active & rolling clip recorders if running
+    this.rollingClip.stop();
+    this.currentPs1DiskPath = '';
     try {
       if (this.mediaRecorder && this.mediaRecorder.state === 'recording') {
         this.mediaRecorder.stop();
@@ -7410,6 +7865,7 @@ class Mrtcade {
     this.spectatorPcs.clear();
 
     // Stop NetplayEngine loop and destroy BOTH pending (in-flight) and active emulator cores
+    updateStageControlsLiveMask(0);
     this.flashTouch.unmount();
     this.engine?.stop();
     this.engine = null;
@@ -7470,7 +7926,7 @@ class Mrtcade {
     this.updateWebMouseToolbar();
   }
 
-  private setView(view: 'hub' | 'play' | 'devices' | 'archives' | 'tournaments' | 'downloads' | 'remote'): void {
+  private setView(view: 'hub' | 'play' | 'devices' | 'archives' | 'tournaments' | 'downloads' | 'media' | 'remote'): void {
     const returningToMenu =
       view !== 'play' &&
       (this.activeView === 'play' ||
@@ -7487,6 +7943,11 @@ class Mrtcade {
       this.flushHighScoresToServer();
       void this.captureAndFlushFinalScore();
       if (this.pcCoreNetplay?.isActive()) void this.stopPcCoreEmbedSession();
+      this.restoreGlobalProfileBackup();
+      this.activeGameProfileKey = '';
+      this.activeFfFactor = 1;
+      document.getElementById('btn-rewind')?.classList.add('hidden');
+      document.getElementById('btn-fast-forward')?.classList.add('hidden');
       this.closeActiveGame();
       document.getElementById('speedrun-hud')?.classList.add('hidden');
       document.getElementById('stage-score-pill')?.classList.add('hidden');
@@ -7523,6 +7984,9 @@ class Mrtcade {
       if (card && host && card.parentElement !== host) host.appendChild(card);
     }
 
+    if (this.activeView === 'media' && view !== 'media') {
+      this.mediaGallery?.onLeaveTab();
+    }
     this.activeView = view;
     const shell = $('app-shell');
     shell.classList.toggle('view-hub', view === 'hub');
@@ -7532,11 +7996,13 @@ class Mrtcade {
     shell.classList.toggle('view-tournaments', view === 'tournaments');
     shell.classList.toggle('view-remote', view === 'remote');
     shell.classList.toggle('view-downloads', view === 'downloads');
+    shell.classList.toggle('view-media', view === 'media');
     document.getElementById('view-devices')?.classList.toggle('hidden', view !== 'devices');
     document.getElementById('view-archives')?.classList.toggle('hidden', view !== 'archives');
     document.getElementById('view-tournaments')?.classList.toggle('hidden', view !== 'tournaments');
     document.getElementById('view-remote')?.classList.toggle('hidden', view !== 'remote');
     document.getElementById('view-downloads')?.classList.toggle('hidden', view !== 'downloads');
+    document.getElementById('view-media')?.classList.toggle('hidden', view !== 'media');
     document.getElementById('nm-nav-hub')?.classList.toggle('active', view === 'hub');
     document.getElementById('nm-nav-play')?.classList.toggle('active', view === 'play');
     document.getElementById('nm-nav-devices')?.classList.toggle('active', view === 'devices');
@@ -7544,6 +8010,10 @@ class Mrtcade {
     document.getElementById('nm-nav-tournaments')?.classList.toggle('active', view === 'tournaments');
     document.getElementById('nm-nav-remote')?.classList.toggle('active', view === 'remote');
     document.getElementById('nm-nav-downloads')?.classList.toggle('active', view === 'downloads');
+    document.getElementById('nm-nav-media')?.classList.toggle('active', view === 'media');
+    if (view === 'media') {
+      this.mediaGallery?.onEnterTab();
+    }
     if (view !== 'hub') {
       document.body.classList.remove('mob-tab-lobby');
       document.getElementById('mb-tab-lobby')?.classList.remove('active');
@@ -8107,18 +8577,73 @@ class Mrtcade {
       }
     }
 
-    $('hub-grid-count').textContent = `${entries.length} ${tr(this.settings.lang, 'hubGamesWord')}`;
+    const colHost = document.getElementById('hub-collections-bar');
+    if (colHost) {
+      renderCollectionsBar({
+        host: colHost,
+        activeShelf: this.hubActiveShelf,
+        groupBySeries: this.hubGroupBySeries,
+        t: (k, fb) => {
+          const v = tr(this.settings.lang, k);
+          return v && v !== k ? v : fb;
+        },
+        onSelectShelf: (shelfId) => {
+          this.hubActiveShelf = shelfId;
+          this.renderHubGrid();
+        },
+        onToggleGroupSeries: (enabled) => {
+          this.hubGroupBySeries = enabled;
+          this.renderHubGrid();
+        },
+      });
+    }
+
+    const getEntryKey = (e: HubEntry): string => {
+      if (e.kind === 'local') return e.meta.hash;
+      if (e.kind === 'station') return `station:${e.game.id}`;
+      return `server:${e.item.id}`;
+    };
+    const getEntryTitle = (e: HubEntry): string => {
+      if (e.kind === 'local') return e.meta.name.replace(/\.(nes|sfc|smc|gba|gb|gbc|md|gen|smd|chd|pbp|iso|bin|swf|html)$/i, '');
+      if (e.kind === 'station') return e.game.title;
+      return e.item.title;
+    };
+    const filteredEntries = entries.filter((e) =>
+      matchesActiveShelf(this.hubActiveShelf, getEntryKey(e), e.kind === 'local' ? e.meta.favorite : false)
+    );
+    if (this.hubGroupBySeries) {
+      filteredEntries.sort((a, b) => {
+        const sa = detectGameSeries(getEntryTitle(a)) || 'zzz';
+        const sb = detectGameSeries(getEntryTitle(b)) || 'zzz';
+        if (sa !== sb) return sa.localeCompare(sb);
+        return getEntryTitle(a).localeCompare(getEntryTitle(b));
+      });
+    }
+
+    $('hub-grid-count').textContent = `${filteredEntries.length} ${tr(this.settings.lang, 'hubGamesWord')}`;
 
     if (this.previewHoverTimer !== null) {
       clearTimeout(this.previewHoverTimer);
       this.previewHoverTimer = null;
     }
-    if (entries.length === 0) {
+    if (filteredEntries.length === 0) {
       grid.innerHTML = `<div class="flib-empty" style="grid-column:1/-1;">${tr(this.settings.lang, 'hubGridEmpty')}</div>`;
       return;
     }
 
-    for (const entry of entries) {
+    let lastSeriesHeader = '__INIT__';
+    for (const entry of filteredEntries) {
+      if (this.hubGroupBySeries) {
+        const sName = detectGameSeries(getEntryTitle(entry)) || 'Other Games';
+        if (sName !== lastSeriesHeader) {
+          lastSeriesHeader = sName;
+          const sh = document.createElement('div');
+          sh.className = 'hub-series-head';
+          const cnt = filteredEntries.filter((x) => (detectGameSeries(getEntryTitle(x)) || 'Other Games') === sName).length;
+          sh.innerHTML = `<span>${sName}</span><small>${cnt}</small>`;
+          grid.appendChild(sh);
+        }
+      }
       const card = document.createElement('div');
       card.className = 'gcard';
       card.tabIndex = 0;
@@ -8255,6 +8780,17 @@ class Mrtcade {
       tag.className = 'gcard-tag';
       tag.textContent = con.toUpperCase();
       coverDiv.appendChild(tag);
+      const entryMetaKey = isLocal ? entry.meta.hash : isStation ? `station:${entry.game.id}` : `server:${entry.item.id}`;
+      const metaTag = getGameMetaTag(entryMetaKey);
+      if (metaTag.status !== 'none' || metaTag.rating > 0) {
+        const mp = document.createElement('span');
+        mp.className = `hub-meta-pill ${metaTag.status}`;
+        const parts: string[] = [];
+        if (metaTag.status !== 'none') parts.push(metaTag.status === 'mastered' ? '100%' : metaTag.status.toUpperCase());
+        if (metaTag.rating > 0) parts.push(`${metaTag.rating}/5`);
+        mp.textContent = parts.join(' · ');
+        coverDiv.appendChild(mp);
+      }
 
       // Download-without-launching quick button for uncached server games
       const isAlreadyCached = !isLocal && !isStation && (
@@ -8393,6 +8929,25 @@ class Mrtcade {
             return;
           }
           this.bigPicture?.pauseBackgroundMedia();
+          if (
+            !entry.game.remoteHostDeviceId &&
+            entry.game.system === 'ps1' &&
+            this.settings.ps1NativeSwanStation &&
+            typeof (window as any).__TAURI_INTERNALS__?.invoke === 'function'
+          ) {
+            const ss = await SwanStationNativeCore.getStatus();
+            if (ss?.installed) {
+              this.currentPs1DiskPath = entry.game.path;
+              await this.selectAndSyncRom({
+                name: entry.game.title || entry.game.path.split(/[\\/]/).pop() || 'PS1 Game',
+                size: entry.game.size || 0,
+                hash: entry.game.id || entry.game.path,
+                consoleType: 'ps1',
+                data: new Uint8Array(0),
+              });
+              return;
+            }
+          }
           if (
             !entry.game.remoteHostDeviceId &&
             (entry.game.system === 'ps2' || entry.game.system === 'xbox') &&
@@ -9916,18 +10471,61 @@ class Mrtcade {
       if (this.activeView === 'tournaments') this.setView('hub');
     };
 
+    if (!this.leaderboardsView) {
+      this.leaderboardsView = new LeaderboardsViewController({
+        getServerUrl: () => this.resolveEffectiveServerUrl() || 'https://mrtcade.online',
+        getLang: () => this.settings.lang,
+        getAuthToken: () => this.account.getToken(),
+        getLastReplay: () => this.lastReplayFile,
+        getBestScoreForGame: (gameName) => {
+          const low = gameName.toLowerCase();
+          const hit = this.getLocalHighScores().find((x) => x.game.toLowerCase().includes(low));
+          return hit ? hit.score : 0;
+        },
+        onStartReplay: (file) => {
+          if (!this.engine || this.connected) {
+            this.setStatus('Load the matching game in solo mode first to watch this replay.', 'warn');
+            return;
+          }
+          this.replayPlayer.load(file);
+          this.engine.setReplayPlayback(this.replayPlayer, () => {
+            this.setStatus('Replay finished.', 'ok');
+          });
+          this.setStatus(`Playing .mrtr replay: ${file.romName}`, 'ok');
+          this.setView('play');
+        },
+        onStartGhost: (file) => {
+          this.ghostComparator.load(file);
+          this.setStatus(`Ghost splits armed for ${file.romName} (${file.score.toLocaleString()} pts).`, 'ok');
+        },
+        onStatus: (m, l) => this.setStatus(m, l),
+      });
+      this.leaderboardsView.bind();
+    }
     const tabActive = document.getElementById('btn-tourn-tab-active');
     const tabCreate = document.getElementById('btn-tourn-tab-create');
+    const tabLb = document.getElementById('btn-tourn-tab-leaderboards');
+    const tabWeekly = document.getElementById('btn-tourn-tab-weekly');
     const paneActive = document.getElementById('tourn-pane-active');
     const paneCreate = document.getElementById('tourn-pane-create');
-    const setTournTab = (tab: 'active' | 'create') => {
+    const paneLb = document.getElementById('tourn-pane-leaderboards');
+    const paneWeekly = document.getElementById('tourn-pane-weekly');
+    const setTournTab = (tab: 'active' | 'create' | 'leaderboards' | 'weekly') => {
       tabActive?.classList.toggle('active', tab === 'active');
       tabCreate?.classList.toggle('active', tab === 'create');
+      tabLb?.classList.toggle('active', tab === 'leaderboards');
+      tabWeekly?.classList.toggle('active', tab === 'weekly');
       paneActive?.classList.toggle('hidden', tab !== 'active');
       paneCreate?.classList.toggle('hidden', tab !== 'create');
+      paneLb?.classList.toggle('hidden', tab !== 'leaderboards');
+      paneWeekly?.classList.toggle('hidden', tab !== 'weekly');
+      if (tab === 'leaderboards') void this.leaderboardsView?.refreshLeaderboards();
+      if (tab === 'weekly') void this.leaderboardsView?.refreshWeekly();
     };
     tabActive?.addEventListener('click', () => setTournTab('active'));
     tabCreate?.addEventListener('click', () => setTournTab('create'));
+    tabLb?.addEventListener('click', () => setTournTab('leaderboards'));
+    tabWeekly?.addEventListener('click', () => setTournTab('weekly'));
 
     const modeInput = document.getElementById('tourn-match-mode') as HTMLInputElement | null;
     const durSel = document.getElementById('tourn-race-duration') as HTMLSelectElement | null;
@@ -10089,19 +10687,30 @@ class Mrtcade {
     if (this.liveScoreTimer !== null) clearInterval(this.liveScoreTimer);
     this.liveScoreBootAt = Date.now();
     this.lastRamSnapAt = 0;
+    this.input.resetGameplayInputTracking();
+    purgeLegacyScoreAddrStorage();
     const scorePill = document.getElementById('stage-score-pill');
     const scoreVal = document.getElementById('stage-score-val');
     if (scorePill) scorePill.classList.add('hidden');
     if (scoreVal) scoreVal.textContent = '0';
     let polling = false;
+    let gameplayCalibReset = false;
     this.liveScoreTimer = window.setInterval(async () => {
       if (polling) return;
       if (this.activeView !== 'play' || !this.core || !this.currentRom) return;
-      if (Date.now() - this.liveScoreBootAt < 2500) return;
+      const bootWaitMs = this.currentRom.consoleType === 'ps1' ? 4000 : 2500;
+      if (Date.now() - this.liveScoreBootAt < bootWaitMs) return;
       polling = true;
       try {
+        if (!gameplayCalibReset && this.input.hasGameplayStarted()) {
+          gameplayCalibReset = true;
+          if (this.core instanceof LibretroWasmCore && !this.core.hasLiveRam()) {
+            this.core.resetRamCalibrationRetries();
+            this.lastRamSnapAt = 0;
+          }
+        }
         // Skip periodic snapshots once heap-pointer calibration has live RAM or retries exhausted.
-        // Uses zero-hitch READ_CORE_MEMORY first (safe even online); savestate fallback only when solo.
+        // Uses zero-hitch BIOS sig scan (PS1) / READ_CORE_MEMORY first; savestate fallback only when solo.
         if (this.core instanceof LibretroWasmCore && this.core.canRetryRamCalibration()) {
           const snapEveryMs = this.currentRom.consoleType === 'ps1' ? 6000 : 4000;
           const nowMs = Date.now();
@@ -10114,7 +10723,11 @@ class Mrtcade {
           this.core,
           this.currentRom.name,
           this.currentRom.consoleType,
-          this.currentRom.hash
+          this.currentRom.hash,
+          {
+            hasGameplayStarted: this.input.hasGameplayStarted(),
+            hasRecentInput: this.input.hasRecentGameplayInput(4500),
+          }
         );
         if (liveScore && liveScore > 0) {
           if (scorePill && scoreVal) {
@@ -10122,6 +10735,17 @@ class Mrtcade {
             scoreVal.textContent = liveScore.toLocaleString();
           }
           this.recordLocalHighScore(this.currentRom.name.replace(/\.[^.]+$/, ''), this.currentRom.consoleType, liveScore);
+          const curF = this.engine?.getCurrentFrame() ?? 0;
+          if (this.replayRecorder.isRecording()) this.replayRecorder.recordCheckpoint(curF, liveScore);
+          const ghostPill = document.getElementById('stage-ghost-pill');
+          if (ghostPill && this.ghostComparator.isActive()) {
+            const cmp = this.ghostComparator.compareAtFrame(curF, liveScore);
+            if (cmp) {
+              ghostPill.classList.remove('hidden');
+              ghostPill.classList.toggle('behind', !cmp.ahead);
+              ghostPill.textContent = `GHOST ${cmp.delta >= 0 ? '+' : ''}${cmp.delta.toLocaleString()}`;
+            }
+          }
           if (this.activeScoreRace) {
             this.activeScoreRace.bestScore = Math.max(this.activeScoreRace.bestScore, liveScore);
             const now = Date.now();
@@ -10149,6 +10773,8 @@ class Mrtcade {
               }).catch(() => { });
             }
           }
+        } else {
+          if (scorePill) scorePill.classList.add('hidden');
         }
         if (this.activeScoreRace) {
           const timerEl = document.getElementById('srace-timer');
@@ -10294,13 +10920,188 @@ class Mrtcade {
     }, 50);
   }
 
-  private getLocalHighScores(): Array<{ game: string; consoleType: string; score: number; updatedAt: number }> {
+  private getHighScoresClearedAt(): number {
+    try {
+      return Number(localStorage.getItem('mrtcade.highscoresClearedAt.v1') || 0) || 0;
+    } catch {
+      return 0;
+    }
+  }
+
+  private setHighScoresClearedAt(ts: number): void {
+    try {
+      if (ts > 0) localStorage.setItem('mrtcade.highscoresClearedAt.v1', String(Math.floor(ts)));
+      else localStorage.removeItem('mrtcade.highscoresClearedAt.v1');
+    } catch { }
+  }
+
+  private mergeHighScoreLists(a: HighScoreEntry[], b: HighScoreEntry[], clearedAt = 0): HighScoreEntry[] {
+    const map = new Map<string, HighScoreEntry>();
+    for (const raw of [...(Array.isArray(a) ? a : []), ...(Array.isArray(b) ? b : [])]) {
+      if (!raw || typeof raw !== 'object') continue;
+      const game = String(raw.game || '').trim().slice(0, 64);
+      const consoleType = String(raw.consoleType || 'nes').trim().toLowerCase().slice(0, 16);
+      const score = Math.floor(Number(raw.score) || 0);
+      const updatedAt = Math.floor(Number(raw.updatedAt) || 0);
+      if (!game || score <= 0) continue;
+      if (game.toLowerCase().includes('contra') && score >= 5_000_000) continue;
+      if (game.toLowerCase().includes('metal slug') && score % 100 !== 0) continue;
+      if (clearedAt > 0 && updatedAt < clearedAt) continue;
+      const key = `${consoleType}:${game.toLowerCase()}`;
+      const prev = map.get(key);
+      if (!prev || score > prev.score || (score === prev.score && updatedAt > prev.updatedAt)) {
+        map.set(key, { game, consoleType, score, updatedAt });
+      }
+    }
+    return Array.from(map.values()).sort((x, y) => y.score - x.score).slice(0, 30);
+  }
+
+  private saveLocalHighScores(rows: HighScoreEntry[]): void {
+    try {
+      localStorage.setItem('mrtcade.highscores.v1', JSON.stringify(rows));
+    } catch { }
+  }
+
+  private highScoresEqual(a: HighScoreEntry[], b: HighScoreEntry[]): boolean {
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+      if (
+        a[i].game.toLowerCase() !== b[i].game.toLowerCase() ||
+        a[i].consoleType !== b[i].consoleType ||
+        a[i].score !== b[i].score
+      ) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private async loadDiskHighScores(): Promise<{ updatedAt: number; clearedAt: number; items: HighScoreEntry[] } | null> {
+    try {
+      const tauriInv = (window as any).__TAURI_INTERNALS__?.invoke;
+      if (typeof tauriInv === 'function') {
+        const rawStr = await tauriInv('load_highscores');
+        if (typeof rawStr === 'string' && rawStr.trim().length >= 2) {
+          const parsed = JSON.parse(rawStr);
+          if (parsed && typeof parsed === 'object') {
+            return {
+              updatedAt: Number(parsed.updatedAt) || 0,
+              clearedAt: Number(parsed.clearedAt) || 0,
+              items: Array.isArray(parsed.items) ? parsed.items : [],
+            };
+          }
+        }
+        return { updatedAt: 0, clearedAt: 0, items: [] };
+      }
+    } catch {
+      return null;
+    }
+    try {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('mode') !== 'exe' && params.get('mode') !== 'web') return null;
+      const res = await fetch('/api/highscores', { cache: 'no-store' });
+      if (!res.ok) return null;
+      const parsed = await res.json();
+      if (parsed && typeof parsed === 'object') {
+        return {
+          updatedAt: Number(parsed.updatedAt) || 0,
+          clearedAt: Number(parsed.clearedAt) || 0,
+          items: Array.isArray(parsed.items) ? parsed.items : [],
+        };
+      }
+      return { updatedAt: 0, clearedAt: 0, items: [] };
+    } catch {
+      return null;
+    }
+  }
+
+  private saveDiskHighScores(items: HighScoreEntry[], clearedAt?: number): void {
+    const payload = JSON.stringify({
+      updatedAt: Date.now(),
+      clearedAt: clearedAt ?? this.getHighScoresClearedAt(),
+      items,
+    });
+    try {
+      const tauriInv = (window as any).__TAURI_INTERNALS__?.invoke;
+      if (typeof tauriInv === 'function') {
+        void tauriInv('save_highscores', { json: payload }).catch(() => { });
+        return;
+      }
+    } catch { }
+    try {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('mode') === 'exe' || params.get('mode') === 'web') {
+        void fetch('/api/highscores', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: payload,
+          keepalive: true,
+        }).catch(() => { });
+      }
+    } catch { }
+  }
+
+  private async syncHighScoresWithDisk(): Promise<void> {
+    const disk = await this.loadDiskHighScores();
+    if (!disk) return;
+    const localClearedAt = this.getHighScoresClearedAt();
+    const maxClearedAt = Math.max(localClearedAt, disk.clearedAt || 0);
+    if (maxClearedAt > localClearedAt) this.setHighScoresClearedAt(maxClearedAt);
+    const local = this.getLocalHighScores();
+    const merged = this.mergeHighScoreLists(local, disk.items, maxClearedAt);
+    const localChanged = !this.highScoresEqual(local, merged);
+    const diskChanged = !this.highScoresEqual(disk.items, merged) || maxClearedAt !== (disk.clearedAt || 0);
+    if (localChanged) this.saveLocalHighScores(merged);
+    if (diskChanged) this.saveDiskHighScores(merged, maxClearedAt);
+    if (localChanged) {
+      this.renderHubGrid();
+      if (this.bigPicture?.isActive()) this.bigPicture.renderCurrentTab();
+    }
+  }
+
+  private syncHighScoresWithAccount(serverRows?: HighScoreEntry[]): void {
+    const server = Array.isArray(serverRows) ? serverRows : [];
+    const local = this.getLocalHighScores();
+    const clearedAt = this.getHighScoresClearedAt();
+    const newestServerAt = server.reduce((m, r) => Math.max(m, Number(r?.updatedAt) || 0), 0);
+    const effectiveClearedAt = clearedAt > 0 && clearedAt >= newestServerAt ? clearedAt : 0;
+    const merged = this.mergeHighScoreLists(local, server, effectiveClearedAt);
+    const localChanged = !this.highScoresEqual(local, merged);
+    if (localChanged) {
+      this.saveLocalHighScores(merged);
+      this.saveDiskHighScores(merged);
+    }
+    const serverMap = new Map<string, number>();
+    for (const s of server) {
+      if (!s?.game) continue;
+      serverMap.set(`${String(s.consoleType || 'nes').toLowerCase()}:${s.game.trim().toLowerCase()}`, Number(s.score) || 0);
+    }
+    const needsPush = merged.some((m) => {
+      const k = `${m.consoleType.toLowerCase()}:${m.game.trim().toLowerCase()}`;
+      return m.score > (serverMap.get(k) || 0);
+    });
+    if (needsPush && this.account.getToken()) {
+      void this.flushHighScoresToServer(merged);
+    }
+    if (localChanged) {
+      this.renderHubGrid();
+      if (this.bigPicture?.isActive()) this.bigPicture.renderCurrentTab();
+    }
+  }
+
+  private getLocalHighScores(): HighScoreEntry[] {
     try {
       const raw = localStorage.getItem('mrtcade.highscores.v1');
       const arr = raw ? JSON.parse(raw) : [];
       if (!Array.isArray(arr)) return [];
       // Purge bogus uninitialized-RAM scores (e.g. 0xFFFF * 100 = 6,553,500 on Contra)
-      const cleaned = arr.filter((x) => !(String(x?.game || '').toLowerCase().includes('contra') && Number(x?.score) >= 5_000_000));
+      const cleaned = arr.filter((x) => {
+        const g = String(x?.game || '').toLowerCase();
+        const s = Number(x?.score);
+        if (g.includes('contra') && s >= 5_000_000) return false;
+        if (g.includes('metal slug') && s % 100 !== 0) return false;
+        return true;
+      });
       if (cleaned.length !== arr.length) {
         localStorage.setItem('mrtcade.highscores.v1', JSON.stringify(cleaned));
       }
@@ -10316,29 +11117,28 @@ class Mrtcade {
     const list = this.getLocalHighScores();
     const idx = list.findIndex((x) => x.game.toLowerCase() === cleanGame.toLowerCase() && x.consoleType === consoleType);
     if (idx >= 0 && list[idx].score >= score) return;
-    const entry = { game: cleanGame, consoleType, score, updatedAt: Date.now() };
+    const entry: HighScoreEntry = { game: cleanGame, consoleType, score, updatedAt: Date.now() };
     if (idx >= 0) list[idx] = entry;
     else list.push(entry);
     list.sort((a, b) => b.score - a.score);
     const trimmed = list.slice(0, 30);
-    try {
-      localStorage.setItem('mrtcade.highscores.v1', JSON.stringify(trimmed));
-    } catch { }
+    this.saveLocalHighScores(trimmed);
+    this.saveDiskHighScores(trimmed);
     const now = Date.now();
     if (this.account.getToken() && now - this.lastScoreSyncAt > 2500) {
       this.lastScoreSyncAt = now;
-      this.flushHighScoresToServer(trimmed);
+      void this.flushHighScoresToServer(trimmed);
     }
   }
 
-  private flushHighScoresToServer(scores?: Array<{ game: string; consoleType: string; score: number; updatedAt: number }>): Promise<void> {
+  private flushHighScoresToServer(scores?: HighScoreEntry[]): Promise<void> {
     const token = this.account.getToken();
     if (!token) return Promise.resolve();
     const rows = scores ?? this.getLocalHighScores();
     if (!rows.length) return Promise.resolve();
-    const base = (this.resolveEffectiveServerUrl() || 'https://mrtcade.online').replace(/\/+$/, '');
+    const base = (this.resolveSignalingServerUrl() || 'https://mrtcade.online').replace(/\/+$/, '');
     const ctrl = new AbortController();
-    const t = window.setTimeout(() => ctrl.abort(), 2000);
+    const t = window.setTimeout(() => ctrl.abort(), 8000);
     return fetch(`${base}/api/user/profile`, {
       method: 'POST',
       headers: {
@@ -10347,6 +11147,7 @@ class Mrtcade {
       },
       body: JSON.stringify({ highScores: rows }),
       signal: ctrl.signal,
+      keepalive: true,
     }).then(() => { }).catch(() => { }).finally(() => clearTimeout(t));
   }
 
@@ -10355,7 +11156,10 @@ class Mrtcade {
       if (this.core && this.currentRom) {
         const canReadNow = !(this.core instanceof LibretroWasmCore) || this.core.hasLiveRam();
         if (canReadNow) {
-          const s = readLiveGameScore(this.core, this.currentRom.name, this.currentRom.consoleType, this.currentRom.hash);
+          const s = readLiveGameScore(this.core, this.currentRom.name, this.currentRom.consoleType, this.currentRom.hash, {
+            hasGameplayStarted: this.input.hasGameplayStarted(),
+            hasRecentInput: this.input.hasRecentGameplayInput(4500),
+          });
           if (s && s > 0) {
             this.recordLocalHighScore(this.currentRom.name.replace(/\.[^.]+$/, ''), this.currentRom.consoleType, s);
           }
@@ -10555,6 +11359,38 @@ class Mrtcade {
     setText('hpd-spec-size', spec.sizeLabel);
     setText('hpd-spec-time', spec.playtimeLabel);
     setText('hpd-spec-score', spec.bestScoreLabel);
+    const metaKey = (spec as any).metaKey || spec.title.toLowerCase();
+    this.previewDrawerGameKey = metaKey;
+    const hpdTag = getGameMetaTag(metaKey);
+    const statusSel = document.getElementById('hpd-status-sel') as HTMLSelectElement | null;
+    if (statusSel) {
+      statusSel.value = hpdTag.status;
+      statusSel.onchange = () => {
+        setGameMetaTag(this.previewDrawerGameKey, { status: statusSel.value as CompletionStatus });
+        this.renderHubGrid();
+      };
+    }
+    const starsEl = document.getElementById('hpd-stars');
+    if (starsEl) {
+      const renderStars = (r: number) => {
+        starsEl.innerHTML = '';
+        for (let i = 1; i <= 5; i++) {
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.className = 'hpd-star' + (i <= r ? ' on' : '');
+          b.textContent = '*';
+          b.title = `${i}/5`;
+          b.onclick = () => {
+            const next = (r === i ? 0 : i) as 0 | 1 | 2 | 3 | 4 | 5;
+            setGameMetaTag(this.previewDrawerGameKey, { rating: next });
+            renderStars(next);
+            this.renderHubGrid();
+          };
+          starsEl.appendChild(b);
+        }
+      };
+      renderStars(hpdTag.rating);
+    }
 
     this.previewDrawerPlayFn = () => {
       this.closeHubPreviewDrawer();
@@ -10738,6 +11574,9 @@ class Mrtcade {
         return;
       }
       this.setView('downloads');
+    });
+    document.getElementById('nm-nav-media')?.addEventListener('click', () => {
+      this.setView('media');
     });
     document.getElementById('nm-nav-bp')?.addEventListener('click', () => {
       this.closeHubPreviewDrawer();
@@ -11443,6 +12282,7 @@ class Mrtcade {
     this.accountTrophies = me.trophies || [];
 
     if (this.accountUser) {
+      this.syncHighScoresWithAccount(this.accountUser.highScores);
       this.p2pChat.connect(this.resolveSignalingServerUrl(), tok, this.accountUser.id, this.accountUser.username);
       if (syncProfileToLocal || this.settings.nick === 'Oyuncu') {
         this.settings.nick = this.accountUser.username;
@@ -11722,12 +12562,21 @@ class Mrtcade {
       const customBgUrl = (document.getElementById('spf-edit-bg-url') as HTMLInputElement | null)?.value.trim() || '';
       const customBannerUrl = (document.getElementById('spf-edit-banner-url') as HTMLInputElement | null)?.value.trim() || '';
       document.getElementById('spf-outline-gen-box')?.classList.toggle('hidden', frame !== 'custom-gen');
+      this.profileStudio?.syncFromLegacy({ profileBg: bg, avatarFrame: frame, profileAccent: accent });
+      const stL = this.profileStudio?.getState();
       this.applySteamProfileVisuals({
         bannerTheme: banner,
         profileBg: bg,
         avatarFrame: frame,
         avatarFrameGen: readGenConfig(),
         profileAccent: accent,
+        profileTheme: stL?.profileTheme,
+        profileOpacity: stL?.profileOpacity,
+        profileBgBlur: stL?.profileBgBlur,
+        profileBgDim: stL?.profileBgDim,
+        profileBgFit: stL?.profileBgFit,
+        avatarRadius: stL?.avatarRadius,
+        profileTitle: stL?.profileTitle,
         customBgUrl,
         customBannerUrl,
         mediaCrop: this.editingMediaCrop,
@@ -11857,14 +12706,24 @@ class Mrtcade {
       const favNote = (document.getElementById('spf-edit-favnote') as HTMLInputElement | null)?.value.trim() || '';
       const bio = (document.getElementById('spf-edit-bio') as HTMLTextAreaElement | null)?.value.trim() || '';
       try {
+        const stV2 = this.profileStudio?.getState();
         const updated = await this.account.updateProfile({
           statusText,
           favoriteConsole,
           bannerTheme,
-          profileBg,
-          avatarFrame,
+          profileBg: stV2?.profileBg ?? profileBg,
+          avatarFrame: stV2?.avatarFrame ?? avatarFrame,
           avatarFrameGen,
-          profileAccent,
+          profileAccent: stV2?.profileAccent ?? profileAccent,
+          profileTheme: stV2?.profileTheme,
+          profileOpacity: stV2?.profileOpacity,
+          profileBgBlur: stV2?.profileBgBlur,
+          profileBgDim: stV2?.profileBgDim,
+          profileBgFit: stV2?.profileBgFit,
+          avatarRadius: stV2?.avatarRadius,
+          profileTitle: stV2?.profileTitle,
+          specialPackId: stV2?.specialPackId,
+          commentsPolicy: stV2?.commentsPolicy,
           customBgUrl,
           customBannerUrl,
           mediaCrop: this.editingMediaCrop,
@@ -12182,42 +13041,99 @@ class Mrtcade {
     avatarFrame?: string;
     avatarFrameGen?: AvatarFrameGenConfig | null;
     profileAccent?: string;
+    profileTheme?: string;
+    profileOpacity?: number;
+    profileBgBlur?: number;
+    profileBgDim?: number;
+    profileBgFit?: 'cover' | 'framed';
+    avatarRadius?: 'rounded' | 'sharp' | 'circle';
+    profileTitle?: string;
     customBgUrl?: string;
     customBannerUrl?: string;
     mediaCrop?: ProfileMediaCrops;
   }): void {
     const card = document.getElementById('spf-card');
+    const bgLayer = document.getElementById('spf-bg-layer');
+    const avRad = v.avatarRadius === 'sharp' || v.avatarRadius === 'circle' ? v.avatarRadius : 'rounded';
+    const bgId = v.profileBg || 'none';
+    const frId = v.avatarFrame || 'none';
     if (card) {
       card.dataset.banner = v.bannerTheme || 'classic';
-      card.dataset.bg = v.profileBg || 'none';
-      card.dataset.accent = v.profileAccent || 'default';
+      card.dataset.bg = bgId;
+      card.dataset.theme = v.profileTheme || 'default';
+      if (typeof v.profileAccent === 'string' && /^#[0-9a-f]{6}$/i.test(v.profileAccent)) {
+        card.dataset.accent = 'custom';
+        card.style.setProperty('--spf-accent', v.profileAccent);
+      } else {
+        card.dataset.accent = v.profileAccent || 'default';
+        card.style.removeProperty('--spf-accent');
+      }
+      const op = Number.isFinite(Number(v.profileOpacity)) ? Number(v.profileOpacity) : 82;
+      const bl = Number.isFinite(Number(v.profileBgBlur)) ? Number(v.profileBgBlur) : 0;
+      const dm = Number.isFinite(Number(v.profileBgDim)) ? Number(v.profileBgDim) : 28;
+      card.style.setProperty('--spf-alpha', (Math.max(25, Math.min(98, op)) / 100).toFixed(2));
+      card.style.setProperty('--spf-bg-blur', `${Math.max(0, Math.min(12, bl))}px`);
+      card.style.setProperty('--spf-bg-dim', (Math.max(0, Math.min(75, dm)) / 100).toFixed(2));
     }
-    const frameEl = document.getElementById('spf-av-frame');
-    if (frameEl) frameEl.dataset.frame = v.avatarFrame || 'none';
+    if (bgLayer) bgLayer.classList.toggle('framed', v.profileBgFit === 'framed');
 
-    // Drive 60fps Canvas procedural Banner FX (8-bit Sakura Fall, Aurora, Starfield, Cyber Rain, etc.)
-    // & Procedural Avatar Outline FX (Sakura Bloom, Pixel Fire, Electric Arcs, Cyber HUD, Custom Generator)
+    const titlePill = document.getElementById('spf-title-pill');
+    if (titlePill) {
+      const found = PROFILE_TITLES.find((t) => t.id === v.profileTitle);
+      const tLbl = found ? found.label : String(v.profileTitle || '');
+      titlePill.textContent = tLbl;
+      titlePill.classList.toggle('hidden', !tLbl);
+    }
+
+    const frameEl = document.getElementById('spf-av-frame');
+    if (frameEl) {
+      frameEl.dataset.frame = frId;
+      frameEl.dataset.radius = avRad;
+    }
+    const frameArtImg = document.getElementById('spf-frame-art') as HTMLImageElement | null;
+    const frameArtUri = PROFILE_FRAME_ART[frId] || '';
+    if (frameArtImg) {
+      if (frameArtUri) {
+        if (frameArtImg.src !== frameArtUri) frameArtImg.src = frameArtUri;
+        frameArtImg.classList.remove('hidden');
+      } else {
+        frameArtImg.removeAttribute('src');
+        frameArtImg.classList.add('hidden');
+      }
+    }
+
+    // Drive 60fps Canvas procedural Banner FX, Frame Bezel Micro-FX & Ambient Weather Overlay
     this.profileFx.attach(
       document.getElementById('spf-banner-canvas') as HTMLCanvasElement | null,
       document.getElementById('spf-frame-canvas') as HTMLCanvasElement | null,
+      document.getElementById('spf-bg-canvas') as HTMLCanvasElement | null,
     );
-    this.profileFx.configure(v.bannerTheme || 'classic', v.avatarFrame || 'none', v.avatarFrameGen || null);
+    this.profileFx.configure(v.bannerTheme || 'classic', frId, v.avatarFrameGen || null, bgId, avRad);
     if (!document.getElementById('steam-profile-modal')?.classList.contains('hidden')) {
       this.profileFx.start();
     }
 
     const bgArt = document.getElementById('spf-bg-art');
     const bgImg = document.getElementById('spf-bg-img') as HTMLImageElement | null;
+    const isRasterBg = RASTER_BG_IDS.has(bgId);
+    if (bgLayer) bgLayer.classList.toggle('has-raster', isRasterBg);
     if (bgArt && bgImg) {
       const rawBg = this.account.resolveMediaUrl(v.customBgUrl || '');
-      const safeBg = v.profileBg === 'custom' && /^(https?:\/\/|data:image\/)/i.test(rawBg) ? rawBg : '';
+      const safeBg = bgId === 'custom' && /^(https?:\/\/|data:image\/)/i.test(rawBg) ? rawBg : '';
       if (safeBg) {
         if (bgImg.src !== safeBg) bgImg.src = safeBg;
         applyCropToImg(bgImg, v.mediaCrop?.bg);
+        bgArt.classList.remove('raster');
         bgArt.classList.add('active');
+      } else if (isRasterBg) {
+        const rUrl = this.account.resolveMediaUrl(`/profile-art/bgs/${bgId}.webp`);
+        if (bgImg.src !== rUrl) bgImg.src = rUrl;
+        bgImg.style.objectPosition = 'center center';
+        bgImg.style.transform = '';
+        bgArt.classList.add('raster', 'active');
       } else {
         bgImg.removeAttribute('src');
-        bgArt.classList.remove('active');
+        bgArt.classList.remove('raster', 'active');
       }
     }
     const banArt = document.getElementById('spf-banner-art');
@@ -12276,6 +13192,13 @@ class Mrtcade {
       avatarFrame: p.avatarFrame,
       avatarFrameGen: p.avatarFrameGen || null,
       profileAccent: p.profileAccent,
+      profileTheme: p.profileTheme,
+      profileOpacity: p.profileOpacity,
+      profileBgBlur: p.profileBgBlur,
+      profileBgDim: p.profileBgDim,
+      profileBgFit: p.profileBgFit,
+      avatarRadius: p.avatarRadius,
+      profileTitle: p.profileTitle,
       customBgUrl: p.customBgUrl,
       customBannerUrl: p.customBannerUrl,
       mediaCrop: p.mediaCrop,
@@ -12428,6 +13351,52 @@ class Mrtcade {
           if (banSel) Array.from(banSel.options).forEach((o) => { o.disabled = !isSupporter && suppBanners.has(o.value); });
           if (bgSel) Array.from(bgSel.options).forEach((o) => { o.disabled = !isSupporter && suppBgs.has(o.value); });
           if (frSel) Array.from(frSel.options).forEach((o) => { o.disabled = !isSupporter && suppFrames.has(o.value); });
+          if (!this.profileStudio) {
+            this.profileStudio = new ProfileStudioController(
+              (u) => this.account.resolveMediaUrl(u),
+              (st) => {
+                if (bgSel && Array.from(bgSel.options).some((o) => o.value === st.profileBg)) bgSel.value = st.profileBg;
+                if (frSel && Array.from(frSel.options).some((o) => o.value === st.avatarFrame)) frSel.value = st.avatarFrame;
+                if (accSel && Array.from(accSel.options).some((o) => o.value === st.profileAccent)) accSel.value = st.profileAccent;
+                this.applySteamProfileVisuals({
+                  bannerTheme: banSel?.value || p.bannerTheme || 'classic',
+                  profileBg: st.profileBg,
+                  avatarFrame: st.avatarFrame,
+                  avatarFrameGen: p.avatarFrameGen || null,
+                  profileAccent: st.profileAccent,
+                  profileTheme: st.profileTheme,
+                  profileOpacity: st.profileOpacity,
+                  profileBgBlur: st.profileBgBlur,
+                  profileBgDim: st.profileBgDim,
+                  profileBgFit: st.profileBgFit,
+                  avatarRadius: st.avatarRadius,
+                  profileTitle: st.profileTitle,
+                  customBgUrl: bgUrlInp?.value.trim() || p.customBgUrl,
+                  customBannerUrl: banUrlInp?.value.trim() || p.customBannerUrl,
+                  mediaCrop: this.editingMediaCrop,
+                });
+              },
+            );
+          }
+          this.profileStudio.mount(
+            document.getElementById('spf-studio-host'),
+            {
+              specialPackId: p.specialPackId || '',
+              avatarFrame: p.avatarFrame || 'none',
+              profileBg: p.profileBg || 'none',
+              profileTheme: p.profileTheme || 'default',
+              profileAccent: p.profileAccent || 'default',
+              profileOpacity: Number.isFinite(Number(p.profileOpacity)) ? Number(p.profileOpacity) : 82,
+              profileBgBlur: Number.isFinite(Number(p.profileBgBlur)) ? Number(p.profileBgBlur) : 0,
+              profileBgDim: Number.isFinite(Number(p.profileBgDim)) ? Number(p.profileBgDim) : 28,
+              profileBgFit: p.profileBgFit === 'framed' ? 'framed' : 'cover',
+              avatarRadius: p.avatarRadius === 'sharp' || p.avatarRadius === 'circle' ? p.avatarRadius : 'rounded',
+              profileTitle: p.profileTitle || '',
+              commentsPolicy: p.commentsPolicy === 'friends' || p.commentsPolicy === 'off' ? p.commentsPolicy : 'public',
+            },
+            p.unlockedCosmetics || null,
+            this.account.resolveMediaUrl(p.avatarDataUrl || ''),
+          );
         });
         actsEl.appendChild(editBtn);
       } else {
@@ -12510,27 +13479,28 @@ class Mrtcade {
     const hsList = document.getElementById('spf-highscores');
     const hsCount = document.getElementById('spf-hs-count');
     if (hsSec && hsList) {
-      const serverHs: Array<{ game: string; consoleType: string; score: number }> = Array.isArray((p as any).highScores)
+      const serverHs: HighScoreEntry[] = Array.isArray((p as any).highScores)
         ? (p as any).highScores
         : [];
-      const mergedMap = new Map<string, { game: string; consoleType: string; score: number }>();
       const localHs = isSelf ? this.getLocalHighScores() : [];
-      for (const item of [...serverHs, ...localHs]) {
-        if (!item?.game || !(item.score > 0)) continue;
-        const k = `${item.consoleType}:${item.game.toLowerCase()}`;
-        const prev = mergedMap.get(k);
-        if (!prev || item.score > prev.score) mergedMap.set(k, item);
+      const mergedAll = this.mergeHighScoreLists(serverHs, localHs, 0);
+      if (isSelf && !this.highScoresEqual(localHs, mergedAll)) {
+        this.saveLocalHighScores(mergedAll);
+        this.saveDiskHighScores(mergedAll);
       }
-      const rows = Array.from(mergedMap.values()).sort((a, b) => b.score - a.score).slice(0, 10);
+      const rows = mergedAll.slice(0, 10);
       hsSec.classList.remove('hidden');
       if (hsCount) hsCount.textContent = String(rows.length);
       const resetHsBtn = document.getElementById('btn-spf-hs-reset');
       if (resetHsBtn) {
         resetHsBtn.classList.toggle('hidden', !isSelf || rows.length === 0);
         resetHsBtn.onclick = async () => {
+          const now = Date.now();
+          this.setHighScoresClearedAt(now);
           try { localStorage.removeItem('mrtcade.highscores.v1'); } catch { }
+          this.saveDiskHighScores([], now);
           if (this.account.getToken()) {
-            const base = (this.resolveEffectiveServerUrl() || 'https://mrtcade.online').replace(/\/+$/, '');
+            const base = (this.resolveSignalingServerUrl() || 'https://mrtcade.online').replace(/\/+$/, '');
             await fetch(`${base}/api/user/profile`, {
               method: 'POST',
               headers: {
@@ -12538,6 +13508,7 @@ class Mrtcade {
                 Authorization: `Bearer ${this.account.getToken()}`,
               },
               body: JSON.stringify({ clearHighScores: true }),
+              keepalive: true,
             }).catch(() => { });
           }
           hsList.innerHTML = '<div class="hint" style="font-size:12px;">High scores cleared! Play Contra, Super Mario Bros., or Tetris to set a new personal best.</div>';
@@ -12546,16 +13517,8 @@ class Mrtcade {
         };
       }
       hsList.innerHTML = '';
-      if (isSelf && localHs.length > 0 && this.account.getToken()) {
-        const base = (this.resolveEffectiveServerUrl() || 'https://mrtcade.online').replace(/\/+$/, '');
-        void fetch(`${base}/api/user/profile`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${this.account.getToken()}`,
-          },
-          body: JSON.stringify({ highScores: rows }),
-        }).catch(() => { });
+      if (isSelf && mergedAll.length > 0 && this.account.getToken()) {
+        void this.flushHighScoresToServer(mergedAll);
       }
       if (rows.length === 0) {
         hsList.innerHTML = '<div class="hint" style="font-size:12px;">No recorded high scores yet — play Contra, Super Mario Bros., or Tetris to record your personal best!</div>';
@@ -12770,6 +13733,36 @@ class Mrtcade {
         }
       }
     }
+
+    // Live Profile Comments Wall (XSS-safe textContent rendering + policy enforcement)
+    const cmtList = Array.isArray(p.comments) ? [...p.comments] : [];
+    const pol = p.commentsPolicy || 'public';
+    const meId = this.accountUser?.id || '';
+    const isAdmin = this.accountUser?.role === 'admin';
+    const canPostCmt = Boolean(meId && (isSelf || isAdmin || pol === 'public' || (pol === 'friends' && p.friendshipStatus === 'friends')));
+    const renderCmts = () => {
+      renderProfileComments({
+        container: document.getElementById('spf-comments-sec'),
+        comments: cmtList,
+        profileOwnerId: p.id,
+        currentUserId: meId,
+        isAdmin,
+        canPost: canPostCmt,
+        policyNote: !meId ? 'Sign in to leave a comment.' : pol === 'off' ? 'Comments are disabled on this profile.' : pol === 'friends' ? 'Only friends can leave comments.' : '',
+        onPost: async (txt) => {
+          const added = await this.account.postProfileComment(p.id, txt);
+          cmtList.unshift(added);
+          renderCmts();
+        },
+        onDelete: async (cid) => {
+          await this.account.deleteProfileComment(p.id, cid);
+          const idx = cmtList.findIndex((x) => x.id === cid);
+          if (idx >= 0) cmtList.splice(idx, 1);
+          renderCmts();
+        },
+      });
+    };
+    renderCmts();
   }
 
   private renderAccountUi(): void {
@@ -13420,9 +14413,23 @@ class Mrtcade {
 
   private async refreshPcCoreStatusUi(): Promise<void> {
     if (!this.station.isDesktopHostAvailable()) return;
+    const ps1El = document.getElementById('pcc-swanstation-status');
     const ps2El = document.getElementById('pcc-pcsx2-status');
     const xboxEl = document.getElementById('pcc-xemu-status');
     const st = await this.station.getPcCoreStatus();
+    if (ps1El) {
+      const ss = await SwanStationNativeCore.getStatus();
+      if (ss?.installed) {
+        ps1El.textContent = ss.biosReady ? `SwanStation Ready · BIOS: ${ss.biosName || 'OK'}` : 'SwanStation Ready · HLE BIOS Active';
+        ps1El.style.color = 'var(--phos)';
+      } else if (ss) {
+        ps1El.textContent = 'Not installed yet — click Install (~3 MB)';
+        ps1El.style.color = '#fbbf24';
+      } else {
+        ps1El.textContent = 'Native Rust app required (using WASM fallback)';
+        ps1El.style.color = 'var(--mute)';
+      }
+    }
     if (ps2El) {
       ps2El.textContent = st.pcsx2Installed
         ? (st.pcsx2BiosReady ? 'PCSX2 Ready · BIOS Ready' : 'PCSX2 Installed · Needs PS2 BIOS')
@@ -13486,6 +14493,28 @@ class Mrtcade {
       });
     };
 
+    document.getElementById('btn-pcc-swanstation-install')?.addEventListener('click', async () => {
+      const inv = (window as any).__TAURI_INTERNALS__?.invoke;
+      if (typeof inv !== 'function') {
+        setMsg('Native Rust desktop app (mrtcade-rust.exe) required for SwanStation.', '#fbbf24');
+        return;
+      }
+      setMsg('Downloading SwanStation PS1 Libretro core (~3 MB)...', 'var(--signal)');
+      const res = await SwanStationNativeCore.install();
+      if (res.ok) setMsg('SwanStation installed! Native PS1 + PGXP + Direct 2MB RAM active.', 'var(--phos)');
+      else setMsg(`Could not install SwanStation: ${res.error || 'Unknown error'}`, 'var(--hot)');
+      void this.refreshPcCoreStatusUi();
+    });
+    document.getElementById('btn-pcc-swanstation-bios')?.addEventListener('click', async () => {
+      const inv = (window as any).__TAURI_INTERNALS__?.invoke;
+      if (typeof inv !== 'function') return;
+      const picked = await this.station.pickFile('Select PS1 BIOS (scph*.bin)', 'game');
+      if (!picked) return;
+      const res = await inv('swanstation_import_bios', { path: picked });
+      if (res?.ok) setMsg(`PS1 BIOS imported: ${res.name}`, 'var(--phos)');
+      else setMsg(`PS1 BIOS import failed: ${res?.error || 'Unknown error'}`, 'var(--hot)');
+      void this.refreshPcCoreStatusUi();
+    });
     hookInstall('btn-pcc-pcsx2-install', 'pcsx2', 'PCSX2 (PS2)');
     hookInstall('btn-pcc-xemu-install', 'xemu', 'Xemu (Xbox)');
     hookBios('btn-pcc-pcsx2-bios', 'pcsx2', 'PS2');
@@ -13787,6 +14816,7 @@ class Mrtcade {
       return;
     }
     this.startPcCoreEmbedSync();
+    this.renderKeyLegend();
     $<HTMLButtonElement>('btn-resync').disabled = false;
     this.setStatus(`${game.title} running on Play Stage! Click Share Screen to watch from Tablet.`, 'ok');
   }
@@ -13848,6 +14878,7 @@ class Mrtcade {
     };
     $('rom-name-label').textContent = game.title;
     $('console-plate').textContent = `${core.toUpperCase()} · WAN HOST-STREAM (P1–P4)`;
+    this.renderKeyLegend();
 
     const preset = this.settings.roomConnChoice === 'relay' ? 'relay' : 'direct-p2p';
     // Register the lobby FIRST & force Public so friends and Android/Web guests always see it in Live Rooms!

@@ -23,6 +23,13 @@ export interface AvatarFrameGenConfig {
   speed: number;
 }
 
+export interface HighScoreEntry {
+  game: string;
+  consoleType: string;
+  score: number;
+  updatedAt: number;
+}
+
 export interface MrtcadeUser {
   id: string;
   email: string;
@@ -44,10 +51,30 @@ export interface MrtcadeUser {
   favoriteGame?: FavoriteGameShowcase;
   favoriteConsole?: string;
   statusText?: string;
+  profileTheme?: string;
+  profileOpacity?: number;
+  profileBgBlur?: number;
+  profileBgDim?: number;
+  profileBgFit?: 'cover' | 'framed';
+  avatarRadius?: 'rounded' | 'sharp' | 'circle';
+  profileTitle?: string;
+  specialPackId?: string;
+  commentsPolicy?: 'public' | 'friends' | 'off';
+  highScores?: HighScoreEntry[];
   customBadges?: { id: string; label: string; color: string }[];
   manualTrophies?: string[];
   createdAt: number;
   lastLoginAt?: number | null;
+}
+
+export interface ProfileCommentEntry {
+  id: string;
+  authorId: string;
+  authorName: string;
+  authorAvatar?: string;
+  authorFrame?: string;
+  text: string;
+  createdAt: number;
 }
 
 export interface PublicPlayerProfile {
@@ -68,6 +95,18 @@ export interface PublicPlayerProfile {
   favoriteGame?: FavoriteGameShowcase;
   favoriteConsole?: string;
   statusText?: string;
+  profileTheme?: string;
+  profileOpacity?: number;
+  profileBgBlur?: number;
+  profileBgDim?: number;
+  profileBgFit?: 'cover' | 'framed';
+  avatarRadius?: 'rounded' | 'sharp' | 'circle';
+  profileTitle?: string;
+  specialPackId?: string;
+  commentsPolicy?: 'public' | 'friends' | 'off';
+  unlockedCosmetics?: import('../shared/profile-catalog').UnlockedCosmetics;
+  comments?: ProfileCommentEntry[];
+  highScores?: HighScoreEntry[];
   customBadges?: { id: string; label: string; color: string }[];
   createdAt: number;
   lastLoginAt?: number | null;
@@ -337,9 +376,34 @@ export class AccountClient {
     favoriteGame?: FavoriteGameShowcase;
     favoriteConsole?: string;
     statusText?: string;
+    profileTheme?: string;
+    profileOpacity?: number;
+    profileBgBlur?: number;
+    profileBgDim?: number;
+    profileBgFit?: 'cover' | 'framed';
+    avatarRadius?: 'rounded' | 'sharp' | 'circle';
+    profileTitle?: string;
+    specialPackId?: string;
+    commentsPolicy?: 'public' | 'friends' | 'off';
   }): Promise<MrtcadeUser> {
     const res = await this.api<{ ok: boolean; user: MrtcadeUser }>('/api/user/profile', 'POST', patch);
     return res.user;
+  }
+
+  public async postProfileComment(userId: string, text: string): Promise<ProfileCommentEntry> {
+    const res = await this.api<{ ok: boolean; comment: ProfileCommentEntry }>(
+      `/api/users/${encodeURIComponent(userId)}/comments`,
+      'POST',
+      { text },
+    );
+    return res.comment;
+  }
+
+  public async deleteProfileComment(userId: string, commentId: string): Promise<void> {
+    await this.api(
+      `/api/users/${encodeURIComponent(userId)}/comments/${encodeURIComponent(commentId)}`,
+      'DELETE',
+    );
   }
 
   public async uploadProfileMedia(

@@ -10,6 +10,7 @@ export type WorkspaceViewId =
   | 'archives'
   | 'tournaments'
   | 'downloads'
+  | 'media'
   | 'remote';
 
 export interface AndroidEmulatorInfo {
@@ -482,7 +483,8 @@ export function handleAndroidHardwareBack(ctx: AndroidBackContext): void {
     ctx.activeView === 'archives' ||
     ctx.activeView === 'tournaments' ||
     ctx.activeView === 'remote' ||
-    ctx.activeView === 'downloads'
+    ctx.activeView === 'downloads' ||
+    ctx.activeView === 'media'
   ) {
     ctx.setView('hub');
     return;
@@ -506,4 +508,73 @@ export function handleAndroidHardwareBack(ctx: AndroidBackContext): void {
   }
   lastRootBackPressAt = now;
   ctx.onShowExitToast?.(ctx.exitToastLabel || 'Press back again to minimize mrtcade');
+}
+
+/**
+ * Pure state machine that auto-hides the on-screen touch gamepad when a verified
+ * physical Bluetooth/USB gamepad sends input, and immediately restores it on touch.
+ * Ignores phantom Android fingerprint/sensor/uinput devices via `isRealPhysicalGamepad`.
+ */
+export class TouchAutoHideController {
+  public mode: 'auto' | 'always' | 'hidden' = 'auto';
+  public hiddenByPhysicalPad = false;
+  public lastPhysicalInputAt = 0;
+
+  public setMode(mode: 'auto' | 'always' | 'hidden'): void {
+    this.mode = mode;
+    if (mode !== 'auto') this.hiddenByPhysicalPad = false;
+  }
+
+  public onGamepadsPolled(pads: ReadonlyArray<Gamepad | null | undefined>, nowMs = Date.now()): boolean {
+    if (this.mode !== 'auto') return false;
+    let activeInput = false;
+    for (const p of pads) {
+      if (!isRealPhysicalGamepad(p)) continue;
+      if (p.buttons.some((b) => Boolean(b && (b.pressed || b.value > 0.5)))) {
+        activeInput = true;
+        break;
+      }
+      if (p.axes.some((a) => typeof a === 'number' && Math.abs(a) > 0.35)) {
+        activeInput = true;
+        break;
+      }
+    }
+    if (!activeInput) return false;
+    this.lastPhysicalInputAt = nowMs;
+    if (!this.hiddenByPhysicalPad) {
+      this.hiddenByPhysicalPad = true;
+      return true;
+    }
+    return false;
+  }
+
+  public onScreenTouch(): boolean {
+    if (!this.hiddenByPhysicalPad) return false;
+    this.hiddenByPhysicalPad = false;
+    return true;
+  }
+
+  public shouldShowTouchPad(): boolean {
+    if (this.mode === 'always') return true;
+    if (this.mode === 'hidden') return false;
+    return !this.hiddenByPhysicalPad;
+  }
+}
+
+export function formatLanQuickJoin(lanIp: string, port: number, roomCode: string): string {
+  const ip = String(lanIp || '').trim();
+  const safePort = Math.max(1, Math.min(65535, Math.floor(Number(port) || 8787)));
+  const code = String(roomCode || '').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+  return `lan://${ip}:${safePort}/${code}`;
+}
+
+export function parseLanRoomCode(input: string): { ip: string; port: number; roomCode: string } | null {
+  const s = String(input || '').trim().replace(/^lan:\/\//i, '');
+  const m = s.match(/^(\d{1,3}(?:\.\d{1,3}){3})(?::(\d{1,5}))?\/([A-Za-z0-9_-]{2,24})$/);
+  if (!m) return null;
+  const octets = m[1].split('.').map(Number);
+  if (octets.some((o) => !Number.isFinite(o) || o < 0 || o > 255)) return null;
+  const port = m[2] ? Number(m[2]) : 8787;
+  if (!Number.isFinite(port) || port < 1 || port > 65535) return null;
+  return { ip: m[1], port, roomCode: m[3].toUpperCase() };
 }

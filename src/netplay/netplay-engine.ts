@@ -8,6 +8,8 @@ import {
   PlayerRole,
 } from '../types';
 import { InputBundlePacket, WebRtcP2PTransport } from '../network/webrtc-transport';
+import { RewindManager } from './rewind-manager';
+import type { ReplayPlayer } from '../speedrun/replay-recorder';
 
 const MAX_ROLLBACK_FRAMES = 10;
 const STATE_BUFFER_SIZE = 24;
@@ -81,6 +83,15 @@ export class NetplayEngine {
   private onStatsUpdate: (stats: NetplayStats) => void;
   public onFrameStepped?: (frame: number, p1: number, p2: number) => void;
 
+  // Solo-only Rewind, Fast-Forward & Run-Ahead state (v3.4.0 Wave 1)
+  private rewind = new RewindManager();
+  private rewindEnabled = false;
+  private rewinding = false;
+  private fastForwardFactor: 1 | 2 | 3 = 1;
+  private runAheadFrames: 0 | 1 | 2 = 0;
+  private replayPlayer: ReplayPlayer | null = null;
+  private onReplayEnded: (() => void) | null = null;
+
   constructor(options: {
     core: EmulatorCore;
     transport: WebRtcP2PTransport;
@@ -114,6 +125,16 @@ export class NetplayEngine {
   /** Supplies Port 3 / Port 4 bitmasks from MultiPeerRoomManager for 4-player couch co-op. */
   public setExtraPortMask(portIndex: 2 | 3, mask: number): void {
     this.extraPortMasks[portIndex - 2] = mask & 0xffff;
+  }
+
+  public setReplayPlayback(player: ReplayPlayer | null, onEnded?: () => void): void {
+    if (this.stats.connected) return;
+    this.replayPlayer = player;
+    this.onReplayEnded = onEnded ?? null;
+    if (player) {
+      this.rewind.reset();
+      this.rewinding = false;
+    }
   }
 
   public start(connected: boolean): void {
@@ -202,6 +223,43 @@ export class NetplayEngine {
 
   public setConnected(connected: boolean): void {
     this.stats.connected = connected;
+    if (connected) {
+      this.rewinding = false;
+      this.fastForwardFactor = 1;
+      this.rewind.reset();
+    }
+  }
+
+  public setRewindEnabled(enabled: boolean): void {
+    this.rewindEnabled = Boolean(enabled);
+    if (!this.rewindEnabled) {
+      this.rewinding = false;
+      this.rewind.reset();
+    }
+  }
+
+  public setRewinding(active: boolean): void {
+    if (this.stats.connected || !this.rewindEnabled || !this.core.loadStateSync) {
+      this.rewinding = false;
+      return;
+    }
+    this.rewinding = Boolean(active);
+  }
+
+  public setFastForward(factor: 1 | 2 | 3): void {
+    if (this.stats.connected) {
+      this.fastForwardFactor = 1;
+      return;
+    }
+    this.fastForwardFactor = factor === 3 ? 3 : factor === 2 ? 2 : 1;
+  }
+
+  public setRunAheadFrames(frames: 0 | 1 | 2): void {
+    this.runAheadFrames = frames === 2 ? 2 : frames === 1 ? 1 : 0;
+  }
+
+  public getRewindDepthSec(): number {
+    return this.rewind.getDepthSeconds(this.core.targetFps ?? 60);
   }
 
   public setPlayersSwapped(swapped: boolean): void {
@@ -327,6 +385,19 @@ export class NetplayEngine {
     const delta = Math.min(100, now - this.lastTickTime);
     this.lastTickTime = now;
 
+    // Solo Rewind playback: pop one snapshot per frame tick without advancing simulation forward
+    if (!this.stats.connected && this.rewinding && this.rewindEnabled && this.core.loadStateSync) {
+      const snap = this.rewind.popSnapshot();
+      if (snap) {
+        this.core.loadStateSync(snap.bytes);
+        this.core.stepFrame(0, 0, true);
+        this.currentFrame = snap.frame;
+        this.stats.currentFrame = this.currentFrame;
+      }
+      this.timeAccumulator = 0;
+      return;
+    }
+
     const rawAdvantage = this.currentFrame - (this.highestRemoteFrame - this.frameDelay);
     this.stats.frameAdvantage = rawAdvantage;
 
@@ -338,14 +409,17 @@ export class NetplayEngine {
       } else if (rawAdvantage < -2) {
         frameDuration = baseDuration * 0.948;
       }
+    } else if (this.fastForwardFactor > 1) {
+      frameDuration = baseDuration / this.fastForwardFactor;
     }
 
     this.timeAccumulator += delta;
 
-    const maxSteps = 2;
+    const maxSteps = !this.stats.connected && this.fastForwardFactor > 1 ? this.fastForwardFactor : 2;
     let stepsThisTick = 0;
     while (this.timeAccumulator >= frameDuration && stepsThisTick < maxSteps) {
-      const advanced = this.stepSimulation(true);
+      const shouldRender = !(!this.stats.connected && this.fastForwardFactor > 1 && stepsThisTick < maxSteps - 1);
+      const advanced = this.stepSimulation(shouldRender);
       if (!advanced) {
         this.timeAccumulator = Math.min(this.timeAccumulator, frameDuration * 1.5);
         break;
@@ -487,11 +561,54 @@ export class NetplayEngine {
     const remoteMask = this.resolveRemoteInputForRollback(this.currentFrame);
     const rawP1 = this.role === 'host' ? localMask : remoteMask;
     const rawP2 = this.role === 'host' ? remoteMask : localMask;
-    const p1 = this.playersSwapped ? rawP2 : rawP1;
-    const p2 = this.playersSwapped ? rawP1 : rawP2;
+    let p1 = this.playersSwapped ? rawP2 : rawP1;
+    let p2 = this.playersSwapped ? rawP1 : rawP2;
+    if (!this.stats.connected && this.replayPlayer?.isActive()) {
+      const rp = this.replayPlayer.sampleFrame(this.currentFrame);
+      p1 = rp.p1;
+      p2 = rp.p2;
+      if (rp.done) {
+        this.replayPlayer.stop();
+        const cb = this.onReplayEnded;
+        this.onReplayEnded = null;
+        this.replayPlayer = null;
+        cb?.();
+      }
+    }
+
+    if (
+      !this.stats.connected &&
+      this.rewindEnabled &&
+      this.core.supportsFastRollback &&
+      this.core.saveStateSync &&
+      this.currentFrame % this.rewind.captureIntervalFrames === 0
+    ) {
+      const snap = this.core.saveStateSync();
+      if (snap instanceof Uint8Array && snap.byteLength > 0) {
+        this.rewind.pushSnapshot(this.currentFrame, snap);
+      }
+    }
 
     const curF = this.currentFrame;
-    this.core.stepFrame(p1, p2, render);
+    if (
+      !this.stats.connected &&
+      this.runAheadFrames > 0 &&
+      render &&
+      this.core.supportsFastRollback &&
+      this.core.saveStateSync &&
+      this.core.loadStateSync
+    ) {
+      // 1-2 frame solo Run-Ahead: advance real frame silently, save, speculate forward & render, restore
+      this.core.stepFrame(p1, p2, false);
+      const base = this.core.saveStateSync();
+      for (let ra = 1; ra < this.runAheadFrames; ra++) {
+        this.core.stepFrame(p1, p2, false);
+      }
+      this.core.stepFrame(p1, p2, true);
+      this.core.loadStateSync(base);
+    } else {
+      this.core.stepFrame(p1, p2, render);
+    }
     this.onFrameStepped?.(curF, p1, p2);
     this.currentFrame++;
 

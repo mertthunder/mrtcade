@@ -118,8 +118,164 @@ export class LibretroWasmCore implements EmulatorCore {
   private ramCmdUnsupported = false;
   private ramCalibSource: 'none' | 'direct' | 'cmd' | 'savestate' = 'none';
   private ramCalibAttempts = 0;
-  private readonly maxRamCalibAttempts = 3;
+  private readonly maxRamCalibAttempts = 10;
   private ramCalibNextTryAt = 0;
+
+  public resetRamCalibrationRetries(): void {
+    this.ramCalibAttempts = 0;
+    this.ramCalibNextTryAt = 0;
+    if (this.heapCalibState === 'failed') {
+      this.heapCalibState = 'idle';
+    }
+  }
+
+  /**
+   * Direct PS1 2MB psxM heap locator using immutable HLE / Real Sony BIOS signatures.
+   * Zero savestates required; compares live mutation across 260ms to reject frozen state copies.
+   */
+  public async locatePs1RamByBiosSig(): Promise<boolean> {
+    if (this.consoleType !== 'ps1' || this.heapRamPtr > 0 || this.heapCalibState === 'running' || this.destroyed) {
+      return this.heapRamPtr > 0;
+    }
+    const m = this.emscriptenModule;
+    if (!m || !m.HEAPU8 || m.HEAPU8.length < 0x200000) return false;
+    this.heapCalibState = 'running';
+    try {
+      const ramLen = 0x200000;
+      const candidates: Array<{ base: number; kind: 'hle' | 'bios' }> = [];
+      const CHUNK_WORDS = 2_000_000;
+      let wordIdx = 0;
+      while (!this.destroyed && candidates.length < 8) {
+        const heapU8: Uint8Array | undefined = this.emscriptenModule?.HEAPU8;
+        if (!heapU8 || heapU8.length < ramLen) break;
+        const heapU32 = new Uint32Array(heapU8.buffer, heapU8.byteOffset, heapU8.byteLength >>> 2);
+        const maxWord = (heapU8.length - ramLen) >>> 2;
+        if (wordIdx >= maxWord) break;
+        const endWord = Math.min(maxWord, wordIdx + CHUNK_WORDS);
+        for (let wi = wordIdx; wi < endWord; wi++) {
+          const w = heapU32[wi];
+          // Check HLE BIOS signature: base + 0x4b70 === 0x03e00008, +0x4c54 === 0x240e0001, +0x4c58 === 0x03e00008
+          if (w === 0x03e00008 && wi >= (0x4b70 >>> 2)) {
+            const baseW = wi - (0x4b70 >>> 2);
+            if (
+              baseW > 0 &&
+              baseW + (ramLen >>> 2) <= heapU32.length &&
+              heapU32[baseW + (0x4c54 >>> 2)] === 0x240e0001 &&
+              heapU32[baseW + (0x4c58 >>> 2)] === 0x03e00008
+            ) {
+              const base = baseW * 4;
+              if (!candidates.some((c) => c.base === base)) {
+                candidates.push({ base, kind: 'hle' });
+                if (candidates.length >= 8) break;
+              }
+            }
+          }
+          // Check Real Sony BIOS signature: +0x00a8, +0x00b8, +0x00c8 === 0x01000008
+          if (w === 0x01000008 && wi >= (0x00a8 >>> 2)) {
+            const baseW = wi - (0x00a8 >>> 2);
+            if (
+              baseW > 0 &&
+              baseW + (ramLen >>> 2) <= heapU32.length &&
+              heapU32[baseW + (0x00b8 >>> 2)] === 0x01000008 &&
+              heapU32[baseW + (0x00c8 >>> 2)] === 0x01000008
+            ) {
+              const base = baseW * 4;
+              if (!candidates.some((c) => c.base === base)) {
+                candidates.push({ base, kind: 'bios' });
+                if (candidates.length >= 8) break;
+              }
+            }
+          }
+        }
+        wordIdx = endWord;
+        if (wordIdx < maxWord && candidates.length < 8) {
+          await new Promise<void>((r) => setTimeout(r, 0));
+        }
+      }
+
+      if (candidates.length === 0 || this.destroyed) {
+        this.heapCalibState = 'idle';
+        return false;
+      }
+
+      const sampleOffs: number[] = [];
+      for (let off = 0x010000; off < 0x1f0000; off += 0x004000) {
+        sampleOffs.push(off);
+      }
+      const heapBefore: Uint8Array = this.emscriptenModule.HEAPU8;
+      const snaps = candidates.map((cand) => {
+        const vals = new Uint8Array(sampleOffs.length);
+        let nonZero = 0;
+        for (let i = 0; i < sampleOffs.length; i++) {
+          const b = heapBefore[cand.base + sampleOffs[i]];
+          vals[i] = b;
+          if (b !== 0) nonZero++;
+        }
+        return { cand, vals, nonZero };
+      });
+
+      // Wait briefly so LIVE psxM mutates while frozen savestate buffers stay unchanged
+      await new Promise<void>((r) => setTimeout(r, 260));
+      if (this.destroyed) {
+        this.heapCalibState = 'idle';
+        return false;
+      }
+      const heapAfter: Uint8Array | undefined = this.emscriptenModule?.HEAPU8;
+      if (!heapAfter || heapAfter.length < ramLen) {
+        this.heapCalibState = 'idle';
+        return false;
+      }
+
+      let best: { base: number; kind: 'hle' | 'bios'; mutated: number; nonZero: number } | null = null;
+      for (const s of snaps) {
+        if (s.cand.base + ramLen > heapAfter.length) continue;
+        // Re-verify BIOS signature still intact
+        const readU32 = (off: number) =>
+          (heapAfter[s.cand.base + off] |
+            (heapAfter[s.cand.base + off + 1] << 8) |
+            (heapAfter[s.cand.base + off + 2] << 16) |
+            (heapAfter[s.cand.base + off + 3] << 24)) >>> 0;
+        const sigOk =
+          s.cand.kind === 'hle'
+            ? readU32(0x4b70) === 0x03e00008 && readU32(0x4c54) === 0x240e0001 && readU32(0x4c58) === 0x03e00008
+            : readU32(0x00a8) === 0x01000008 && readU32(0x00b8) === 0x01000008 && readU32(0x00c8) === 0x01000008;
+        if (!sigOk) continue;
+
+        let mutated = 0;
+        for (let i = 0; i < sampleOffs.length; i++) {
+          if (heapAfter[s.cand.base + sampleOffs[i]] !== s.vals[i]) mutated++;
+        }
+        if (
+          !best ||
+          (mutated > 0 && best.mutated === 0) ||
+          (mutated === best.mutated && s.nonZero > best.nonZero) ||
+          (mutated > best.mutated)
+        ) {
+          best = { base: s.cand.base, kind: s.cand.kind, mutated, nonZero: s.nonZero };
+        }
+      }
+
+      if (best && (best.mutated > 0 || (candidates.length === 1 && best.nonZero > 4))) {
+        this.heapRamPtr = best.base;
+        this.cachedRamLen = ramLen;
+        this.heapCalibState = 'ok';
+        this.heapCalibMatchRatio = 1;
+        this.ramCalibSource = 'direct';
+        this.ramCalibAttempts = 0;
+        this.lastHeapVerifyAt = Date.now();
+        const vOff = best.kind === 'hle' ? 0x4b70 : 0x00a8;
+        this.heapVerifyProbes = [
+          { offset: vOff, bytes: heapAfter.slice(best.base + vOff, best.base + vOff + 8) },
+        ];
+        return true;
+      }
+      this.heapCalibState = 'idle';
+      return false;
+    } catch {
+      this.heapCalibState = 'idle';
+      return false;
+    }
+  }
 
   private static activeInstance: LibretroWasmCore | null = null;
   private static virtualPadsInstalled = false;
@@ -674,6 +830,22 @@ export class LibretroWasmCore implements EmulatorCore {
       this.heapVerifyProbes = [];
       return;
     }
+    // PS1 fast-path: immutable BIOS / HLE trap signatures stay constant across stage transitions
+    if (this.consoleType === 'ps1' && this.heapRamPtr + 0x4c5c <= heap.length) {
+      const readU32 = (off: number) =>
+        (heap[this.heapRamPtr + off] |
+          (heap[this.heapRamPtr + off + 1] << 8) |
+          (heap[this.heapRamPtr + off + 2] << 16) |
+          (heap[this.heapRamPtr + off + 3] << 24)) >>> 0;
+      const hleOk =
+        readU32(0x4b70) === 0x03e00008 &&
+        readU32(0x4c54) === 0x240e0001 &&
+        readU32(0x4c58) === 0x03e00008;
+      const biosOk =
+        readU32(0x00a8) === 0x01000008 &&
+        readU32(0x00b8) === 0x01000008;
+      if (hleOk || biosOk) return;
+    }
     let matched = 0;
     let total = 0;
     for (const p of this.heapVerifyProbes) {
@@ -898,10 +1070,7 @@ export class LibretroWasmCore implements EmulatorCore {
       let chosen: { base: number; ratio: number } | null = null;
       if (candidates.length > 0 && !this.destroyed) {
         if (volatileCheck && (candidates.length > 1 || volatileCheck.offsets.length > 0)) {
-          // Wait briefly so LIVE emulator RAM mutates while stale savestate copies stay frozen
-          await new Promise<void>((r) => setTimeout(r, 250));
-          const heapU8: Uint8Array | undefined = this.emscriptenModule?.HEAPU8;
-          if (heapU8 && !this.destroyed) {
+          const checkCandidates = (heapU8: Uint8Array) => {
             let bestLive: { base: number; ratio: number; mutated: number; notPrevCopy: boolean } | null = null;
             for (const cand of candidates) {
               if (cand.base <= 0 || cand.base + ramLen > heapU8.length) continue;
@@ -934,11 +1103,23 @@ export class LibretroWasmCore implements EmulatorCore {
                 bestLive = { base: cand.base, ratio: cand.ratio, mutated, notPrevCopy };
               }
             }
-            if (bestLive) {
-              // If we have volatile offsets and only a single candidate stayed frozen identically to snapshot B/A, reject stale copy when another wait can't prove liveness
-              if (candidates.length > 1 || bestLive.mutated > 0 || volatileCheck.offsets.length === 0 || bestLive.notPrevCopy) {
-                chosen = { base: bestLive.base, ratio: bestLive.ratio };
+            return bestLive;
+          };
+
+          // Wait briefly so LIVE emulator RAM mutates while stale savestate copies stay frozen
+          await new Promise<void>((r) => setTimeout(r, 250));
+          let heapU8: Uint8Array | undefined = this.emscriptenModule?.HEAPU8;
+          if (heapU8 && !this.destroyed) {
+            let bestLive = checkCandidates(heapU8);
+            if (volatileCheck.offsets.length > 0 && (!bestLive || bestLive.mutated === 0) && !this.destroyed) {
+              await new Promise<void>((r) => setTimeout(r, 350));
+              heapU8 = this.emscriptenModule?.HEAPU8;
+              if (heapU8 && !this.destroyed) {
+                bestLive = checkCandidates(heapU8);
               }
+            }
+            if (bestLive && (volatileCheck.offsets.length === 0 || bestLive.mutated > 0)) {
+              chosen = { base: bestLive.base, ratio: bestLive.ratio };
             }
           }
         } else {
@@ -997,7 +1178,7 @@ export class LibretroWasmCore implements EmulatorCore {
     // PS1 / SNES / GBA / SEGA: fetch non-trivial 32-byte probe windows via READ_CORE_MEMORY & lock heapRamPtr directly!
     const candidateOffsets =
       this.consoleType === 'ps1'
-        ? [0x0000a0, 0x000100, 0x010000, 0x030000, 0x060000, 0x0a0000, 0x0ee000, 0x120000, 0x180000]
+        ? [0x000200, 0x000874, 0x004c50, 0x010000, 0x018000, 0x030000, 0x060000, 0x080000, 0x0a0000, 0x0ee000, 0x120000, 0x180000]
         : this.consoleType === 'snes'
           ? [0x000040, 0x000400, 0x001000, 0x002000, 0x008000, 0x010000]
           : this.consoleType === 'gba'
@@ -1023,9 +1204,22 @@ export class LibretroWasmCore implements EmulatorCore {
 
     const locked = await this.locateProbesInHeap(probes, ramLen);
     if (locked && this.heapRamPtr > 0) {
-      // Cross-verify with a fresh readCoreMemory check at an extra offset
-      const verifyOff = this.consoleType === 'ps1' ? 0x0000b0 : probes[0].offset;
-      const fresh = await this.readCoreMemory(verifyOff, 16);
+      // Cross-verify with a fresh readCoreMemory check at a non-trivial offset (avoiding 0x0000b0 which is zero under HLE BIOS)
+      const verifyCandidates =
+        this.consoleType === 'ps1'
+          ? [0x004c50, 0x010020, 0x030020, probes[probes.length - 1].offset]
+          : [probes[0].offset];
+      let verifyOff = verifyCandidates[0];
+      let fresh: Uint8Array | null = null;
+      for (const vo of verifyCandidates) {
+        if (vo + 16 > ramLen) continue;
+        const sample = await this.readCoreMemory(vo, 16);
+        if (sample && !isTrivialSlice(sample)) {
+          verifyOff = vo;
+          fresh = sample;
+          break;
+        }
+      }
       const heap: Uint8Array | undefined = this.emscriptenModule?.HEAPU8;
       if (fresh && heap && this.heapRamPtr + verifyOff + 16 <= heap.length) {
         let same = 0;
@@ -1086,10 +1280,17 @@ export class LibretroWasmCore implements EmulatorCore {
     };
 
     if (this.consoleType === 'ps1') {
-      addProbeNear(0x00a0, true);
-      addProbeNear(Math.floor(ram.length * 0.12), true);
-      addProbeNear(Math.floor(ram.length * 0.42), true);
-      addProbeNear(Math.floor(ram.length * 0.72), true);
+      // Prioritize HLE BIOS tables/traps + game RAM (0x00A0 is zeroed under pcsx_rearmed HLE BIOS)
+      addProbeNear(0x000200, true);
+      addProbeNear(0x004c50, true);
+      addProbeNear(0x010000, true);
+      addProbeNear(Math.floor(ram.length * 0.25), true);
+      if (probes.length < 4) addProbeNear(Math.floor(ram.length * 0.55), true);
+      if (probes.length < 4) addProbeNear(0x0000a0, true);
+      if (probes.length < 2) {
+        addProbeNear(0x000200, false);
+        addProbeNear(0x010000, false);
+      }
     } else if (this.consoleType === 'nes') {
       // Skip volatile zero-page $0000..$00FF for stable probes so active gameplay vars don't break locks
       addProbeNear(0x0100, true);
@@ -1119,8 +1320,36 @@ export class LibretroWasmCore implements EmulatorCore {
     let volatileCheck: { prevRam: Uint8Array; offsets: number[] } | undefined;
     if (hasRef && stableRamA) {
       const offsets: number[] = [];
-      for (let i = 0; i < ram.length && offsets.length < 8; i++) {
-        if (ram[i] !== stableRamA[i]) offsets.push(i);
+      const MAX_VOLATILE = 32;
+      if (this.consoleType === 'ps1' && ram.length > 0x010000) {
+        const gameLen = ram.length - 0x010000;
+        const step = Math.max(1, Math.floor(gameLen / 4096));
+        for (let off = 0x010000; off < ram.length && offsets.length < MAX_VOLATILE; off += step) {
+          if (ram[off] !== stableRamA[off]) offsets.push(off);
+        }
+        for (let off = 0; off < 0x010000 && offsets.length < MAX_VOLATILE; off += 64) {
+          if (ram[off] !== stableRamA[off]) offsets.push(off);
+        }
+        if (offsets.length < MAX_VOLATILE) {
+          for (let off = 0x010000; off < ram.length && offsets.length < MAX_VOLATILE; off++) {
+            if (ram[off] !== stableRamA[off] && !offsets.includes(off)) offsets.push(off);
+          }
+        }
+        if (offsets.length < MAX_VOLATILE) {
+          for (let off = 0; off < 0x010000 && offsets.length < MAX_VOLATILE; off++) {
+            if (ram[off] !== stableRamA[off] && !offsets.includes(off)) offsets.push(off);
+          }
+        }
+      } else {
+        const step = Math.max(1, Math.floor(ram.length / 512));
+        for (let i = 0; i < ram.length && offsets.length < MAX_VOLATILE; i += step) {
+          if (ram[i] !== stableRamA[i]) offsets.push(i);
+        }
+        if (offsets.length < MAX_VOLATILE) {
+          for (let i = 0; i < ram.length && offsets.length < MAX_VOLATILE; i++) {
+            if (ram[i] !== stableRamA[i] && !offsets.includes(i)) offsets.push(i);
+          }
+        }
       }
       volatileCheck = { prevRam: stableRamA, offsets };
     }
@@ -1152,6 +1381,52 @@ export class LibretroWasmCore implements EmulatorCore {
       return this.cachedRam[addr] & 0xff;
     }
     return null;
+  }
+
+  public writeRamByte(addr: number, val: number): boolean {
+    if (addr < 0) return false;
+    const byte = val & 0xff;
+    const m = this.emscriptenModule;
+    if (m && m.HEAPU8) {
+      try {
+        const getMem = m._retro_get_memory_data || m.retro_get_memory_data;
+        const getSize = m._retro_get_memory_size || m.retro_get_memory_size;
+        if (typeof getMem === 'function') {
+          const ptr = Number(getMem(2)) >>> 0;
+          const sz = typeof getSize === 'function' ? Number(getSize(2)) >>> 0 : 0x20000;
+          if (ptr > 0 && addr < sz && ptr + addr < m.HEAPU8.length) {
+            m.HEAPU8[ptr + addr] = byte;
+            if (this.cachedRam && addr < this.cachedRam.length) this.cachedRam[addr] = byte;
+            return true;
+          }
+        }
+      } catch {}
+      if (this.heapRamPtr > 0 && addr < this.cachedRamLen && this.heapRamPtr + addr < m.HEAPU8.length) {
+        m.HEAPU8[this.heapRamPtr + addr] = byte;
+        if (this.cachedRam && addr < this.cachedRam.length) this.cachedRam[addr] = byte;
+        return true;
+      }
+      if (typeof m.EmscriptenSendCommand === 'function') {
+        try {
+          m.EmscriptenSendCommand(
+            `WRITE_CORE_MEMORY ${addr.toString(16)} ${byte.toString(16).padStart(2, '0')}`
+          );
+          if (this.cachedRam && addr < this.cachedRam.length) this.cachedRam[addr] = byte;
+          return true;
+        } catch {}
+      }
+    }
+    return false;
+  }
+
+  public sendDiskCommand(cmd: 'DISK_EJECT_TOGGLE' | 'DISK_NEXT' | 'DISK_PREV'): boolean {
+    try {
+      if (this.nostalgist && typeof (this.nostalgist as any).sendCommand === 'function') {
+        (this.nostalgist as any).sendCommand(cmd);
+        return true;
+      }
+    } catch {}
+    return false;
   }
 
   public getDebugRamInfo(): {
@@ -1211,20 +1486,58 @@ export class LibretroWasmCore implements EmulatorCore {
       return null;
     }
     if (this.consoleType === 'ps1') {
-      // Exact PS1 psxM (2MB RAM) locator: scan 0..0x20000 for PS1 BIOS kernel stubs at 0xA0/0xB0/0xC0!
+      // Exact PS1 psxM (2MB RAM) locator supporting BOTH pcsx_rearmed HLE BIOS and real Sony BIOS
       const ramLen = 0x200000;
       const readU32 = (off: number) =>
         (raw[off] | (raw[off + 1] << 8) | (raw[off + 2] << 16) | (raw[off + 3] << 24)) >>> 0;
+      const isHleBiosSig = (off: number) =>
+        off + 0x4c5c <= raw.length &&
+        readU32(off + 0x4b70) === 0x03e00008 &&
+        readU32(off + 0x4c54) === 0x240e0001 &&
+        readU32(off + 0x4c58) === 0x03e00008;
+      const isRealBiosSig = (off: number) => {
+        if (off + 0x00cc > raw.length) return false;
+        let hits = 0;
+        if (readU32(off + 0x00a8) === 0x01000008) hits++;
+        if (readU32(off + 0x00b8) === 0x01000008) hits++;
+        if (readU32(off + 0x00c8) === 0x01000008) hits++;
+        return hits >= 2;
+      };
+
+      // 1. Exact pcsx_rearmed "STv4 PCSX" header path:
+      // PcsxHeader[32] + SaveVersion(4) + Config.HLE(uint8_t=1) + EX_SCREENPIC_SIZE(0x9000) => psxM at 0x9025!
+      const isStv4 =
+        raw.length >= 0x9025 + ramLen &&
+        raw[0] === 0x53 && raw[1] === 0x54 && raw[2] === 0x76 && raw[3] === 0x34 &&
+        raw[4] === 0x20 && raw[5] === 0x50 && raw[6] === 0x43 && raw[7] === 0x53 && raw[8] === 0x58;
+      if (isStv4) {
+        for (const cand of [0x9025, 0x9028]) {
+          if (cand + ramLen <= raw.length && (isHleBiosSig(cand) || isRealBiosSig(cand))) {
+            this.cachedRamOffset = cand;
+            return raw.slice(cand, cand + ramLen);
+          }
+        }
+        if (readU32(32) === 0x8b410006 && raw[36] <= 1) {
+          this.cachedRamOffset = 0x9025;
+          return raw.slice(0x9025, 0x9025 + ramLen);
+        }
+      }
+
+      // 2. Generic byte-by-byte fallback scan (supports unaligned offsets like 0x9025 and non-pcsx cores)
       const maxScan = Math.min(0x20000, raw.length - ramLen);
       let bestOff = -1;
       let bestScore = 0;
 
-      for (let off = 0; off <= maxScan; off += 4) {
-        let score = 0;
-        if (readU32(off + 0x00a8) === 0x01000008) score += 5;
-        if (readU32(off + 0x00b8) === 0x01000008) score += 5;
-        if (readU32(off + 0x00c8) === 0x01000008) score += 5;
-        if (score >= 10) {
+      for (let off = 0; off <= maxScan; off++) {
+        if (isHleBiosSig(off)) {
+          this.cachedRamOffset = off;
+          return raw.slice(off, off + ramLen);
+        }
+        if (isRealBiosSig(off)) {
+          let score = 0;
+          if (readU32(off + 0x00a8) === 0x01000008) score += 5;
+          if (readU32(off + 0x00b8) === 0x01000008) score += 5;
+          if (readU32(off + 0x00c8) === 0x01000008) score += 5;
           for (const vec of [0x00a0, 0x00b0, 0x00c0]) {
             const w = readU32(off + vec);
             const hi = (w >>> 16) & 0xffff;
@@ -1312,9 +1625,14 @@ export class LibretroWasmCore implements EmulatorCore {
 
     this.ramRefreshInFlight = true;
     this.ramCalibAttempts++;
-    const backoffs = [5000, 12000, 30000];
+    const backoffs = [4000, 6000, 8000, 10000];
     this.ramCalibNextTryAt = Date.now() + backoffs[Math.min(backoffs.length - 1, this.ramCalibAttempts - 1)];
     try {
+      // PS1 fast zero-savestate path: locate live 2MB psxM directly via HLE / Sony BIOS signature
+      if (this.consoleType === 'ps1') {
+        const biosOk = await this.locatePs1RamByBiosSig();
+        if (biosOk && this.heapRamPtr > 0) return;
+      }
       // Primary path: RetroArch native READ_CORE_MEMORY command (zero savestate hitch, works in solo & online!)
       const cmdOk = await this.calibrateHeapViaCommand();
       if (cmdOk && (this.heapRamPtr > 0 || this.consoleType === 'nes')) {
