@@ -8721,6 +8721,12 @@ button.bp-prof:focus-visible {
 .spf-banner-art.active {
   opacity: 0.52;
 }
+.spf-banner-art.raster.active {
+  opacity: 0.94;
+}
+.spf-banner.has-raster .spf-banner-canvas {
+  opacity: 0;
+}
 .spf-banner-canvas {
   position: absolute;
   inset: 0;
@@ -13730,7 +13736,8 @@ body.is-apk .pc-only-card {
   border-radius: 12px;
   padding: 10px;
 }
-.spf-st-tabs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; margin-bottom: 10px; }
+.spf-st-tabs { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 6px; margin-bottom: 10px; }
+@media (max-width: 680px) { .spf-st-tabs { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 .spf-st-tab {
   padding: 6px 8px;
   border-radius: 7px;

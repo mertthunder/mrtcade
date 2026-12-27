@@ -1,11 +1,13 @@
 // Steam-Style Profile Customization Studio (Copyright-safe Special Sets, Frames, BGs, Theme/Glass, Comments)
 import {
   PROFILE_BGS,
+  PROFILE_BANNERS,
   PROFILE_FRAMES,
   PROFILE_MINI_BGS,
   PROFILE_THEMES,
   PROFILE_TITLES,
   RASTER_BG_IDS,
+  RASTER_BANNER_IDS,
   RASTER_MINI_BG_IDS,
   SPECIAL_PROFILE_PACKS,
   type UnlockedCosmetics,
@@ -14,12 +16,13 @@ import { PROFILE_FRAME_ART } from '../shared/profile-frame-art';
 import { renderMiniCardMarkup } from './mini-profile-card';
 import type { ProfileCommentEntry } from '../account/account-client';
 
-export { PROFILE_FRAME_ART, RASTER_BG_IDS, RASTER_MINI_BG_IDS, PROFILE_TITLES };
+export { PROFILE_FRAME_ART, RASTER_BG_IDS, RASTER_BANNER_IDS, RASTER_MINI_BG_IDS, PROFILE_TITLES };
 
 export interface StudioState {
   specialPackId: string;
   avatarFrame: string;
   profileBg: string;
+  bannerTheme: string;
   miniBg: string;
   customMiniBgUrl?: string;
   profileTheme: string;
@@ -62,6 +65,7 @@ const GEN_FRAME_SWATCH: Record<string, string> = {
 export interface StudioLabels {
   tabSets: string;
   tabFrames: string;
+  tabBanner: string;
   tabBgs: string;
   tabMini: string;
   tabTheme: string;
@@ -81,6 +85,7 @@ export interface StudioLabels {
 const DEFAULT_LABELS: StudioLabels = {
   tabSets: 'Special Sets',
   tabFrames: 'Frames',
+  tabBanner: 'Banner',
   tabBgs: 'Backgrounds',
   tabMini: 'Mini-BG',
   tabTheme: 'Theme & Glass',
@@ -99,8 +104,9 @@ const DEFAULT_LABELS: StudioLabels = {
 
 export class ProfileStudioController {
   private host: HTMLElement | null = null;
-  private tab: 'sets' | 'frames' | 'bgs' | 'mini' | 'theme' = 'sets';
+  private tab: 'sets' | 'frames' | 'banner' | 'bgs' | 'mini' | 'theme' = 'sets';
   private frameFilter: 'all' | 'special' | 'owned' | 'locked' = 'all';
+  private bannerFilter: 'all' | 'special' | 'art' | 'animated' = 'all';
   private bgFilter: 'all' | 'special' | 'general' = 'all';
   private state: StudioState;
   private equipped: StudioState;
@@ -117,6 +123,7 @@ export class ProfileStudioController {
       specialPackId: '',
       avatarFrame: 'none',
       profileBg: 'none',
+      bannerTheme: 'classic',
       miniBg: 'none',
       profileTheme: 'default',
       profileAccent: 'default',
@@ -167,6 +174,12 @@ export class ProfileStudioController {
     return this.unlocked.isSupporter || this.unlocked.bgs.includes(id);
   }
 
+  private hasBanner(id: string): boolean {
+    if (id === this.equipped.bannerTheme) return true;
+    if (!this.unlocked) return true;
+    return this.unlocked.isSupporter || (this.unlocked.banners || []).includes(id);
+  }
+
   private hasMiniBg(id: string): boolean {
     if (id === this.equipped.miniBg) return true;
     if (!this.unlocked) return true;
@@ -209,6 +222,11 @@ export class ProfileStudioController {
     return this.resolveMedia(`/profile-art/bgs/${id}.webp`);
   }
 
+  private bannerImgUrl(id: string): string {
+    if (!RASTER_BANNER_IDS.has(id)) return '';
+    return this.resolveMedia(`/profile-art/banners/${id}.webp`);
+  }
+
   private miniImgUrl(id: string): string {
     if (!RASTER_MINI_BG_IDS.has(id)) return '';
     return this.resolveMedia(`/profile-art/mini/${id}.webp`);
@@ -229,6 +247,7 @@ export class ProfileStudioController {
     const lockWarn =
       (!this.hasFrame(this.state.avatarFrame) ||
         !this.hasBg(this.state.profileBg) ||
+        !this.hasBanner(this.state.bannerTheme) ||
         !this.hasMiniBg(this.state.miniBg) ||
         !this.hasTheme(this.state.profileTheme) ||
         (this.state.specialPackId && !this.hasPack2(this.state.specialPackId)));
@@ -283,6 +302,30 @@ export class ProfileStudioController {
         <div class="spf-st-filters">
           ${(['rounded', 'sharp', 'circle'] as const).map((r) => `<button type="button" class="spf-st-chip ${this.state.avatarRadius === r ? 'active' : ''}" data-rad="${r}">${r}</button>`).join('')}
         </div>
+      </div>`;
+    } else if (this.tab === 'banner') {
+      const filtered = PROFILE_BANNERS.filter((b) => {
+        if (this.bannerFilter === 'special') return b.group === 'special';
+        if (this.bannerFilter === 'art') return b.group === 'general';
+        if (this.bannerFilter === 'animated') return b.group === 'starter' || b.group === 'legacy-supporter' || b.group === 'custom';
+        return true;
+      });
+      bodyHtml = `<div class="spf-st-filters">
+        ${(['all', 'special', 'art', 'animated'] as const).map((k) => `<button type="button" class="spf-st-chip ${this.bannerFilter === k ? 'active' : ''}" data-banf="${k}">${k === 'all' ? 'All' : k === 'special' ? 'Sets (12)' : k === 'art' ? 'Art (6)' : 'Animated'}</button>`).join('')}
+      </div>
+      <div class="spf-st-grid">
+        ${filtered.map((b) => {
+          const ok = this.hasBanner(b.id);
+          const url = this.bannerImgUrl(b.id);
+          const thumb = url
+            ? `<img class="spf-st-bg-th" src="${this.esc(url)}" alt="" />`
+            : `<span class="spf-st-bg-th" style="background:${this.esc(b.swatch || '#1c1a18')}"></span>`;
+          return `<button type="button" class="spf-st-item ${this.state.bannerTheme === b.id ? 'active' : ''} ${ok ? '' : 'locked'}" data-ban="${b.id}">
+            ${thumb}
+            <span class="spf-st-item-txt"><b>${this.esc(b.label)}</b><small>${ok ? 'Owned' : this.esc(b.reqLabel)}</small></span>
+            ${ok ? '' : LOCK_SVG}
+          </button>`;
+        }).join('')}
       </div>`;
     } else if (this.tab === 'bgs') {
       const filtered = PROFILE_BGS.filter((b) => {
@@ -388,6 +431,7 @@ export class ProfileStudioController {
       <div class="spf-st-tabs">
         <button type="button" class="spf-st-tab ${this.tab === 'sets' ? 'active' : ''}" data-tab="sets">${this.esc(this.labels.tabSets)}</button>
         <button type="button" class="spf-st-tab ${this.tab === 'frames' ? 'active' : ''}" data-tab="frames">${this.esc(this.labels.tabFrames)}</button>
+        <button type="button" class="spf-st-tab ${this.tab === 'banner' ? 'active' : ''}" data-tab="banner">${this.esc(this.labels.tabBanner)}</button>
         <button type="button" class="spf-st-tab ${this.tab === 'bgs' ? 'active' : ''}" data-tab="bgs">${this.esc(this.labels.tabBgs)}</button>
         <button type="button" class="spf-st-tab ${this.tab === 'mini' ? 'active' : ''}" data-tab="mini">${this.esc(this.labels.tabMini)}</button>
         <button type="button" class="spf-st-tab ${this.tab === 'theme' ? 'active' : ''}" data-tab="theme">${this.esc(this.labels.tabTheme)}</button>
@@ -405,6 +449,9 @@ export class ProfileStudioController {
     this.host.querySelectorAll<HTMLButtonElement>('[data-bf]').forEach((b) =>
       b.addEventListener('click', () => { this.bgFilter = b.dataset.bf as any; this.render(); }),
     );
+    this.host.querySelectorAll<HTMLButtonElement>('[data-banf]').forEach((b) =>
+      b.addEventListener('click', () => { this.bannerFilter = b.dataset.banf as any; this.render(); }),
+    );
     this.host.querySelectorAll<HTMLButtonElement>('[data-pack]').forEach((b) =>
       b.addEventListener('click', () => {
         const pk = SPECIAL_PROFILE_PACKS.find((x) => x.id === b.dataset.pack);
@@ -412,6 +459,7 @@ export class ProfileStudioController {
         this.state.specialPackId = pk.id;
         this.state.avatarFrame = pk.frameId;
         this.state.profileBg = pk.bgId;
+        this.state.bannerTheme = pk.bannerId;
         this.state.miniBg = pk.miniBgId;
         this.state.profileTheme = pk.themeId;
         this.state.profileAccent = pk.accent;
@@ -432,6 +480,13 @@ export class ProfileStudioController {
       b.addEventListener('click', () => {
         this.state.profileBg = b.dataset.bg || 'none';
         this.state.specialPackId = '';
+        this.emit();
+        this.render();
+      }),
+    );
+    this.host.querySelectorAll<HTMLButtonElement>('[data-ban]').forEach((b) =>
+      b.addEventListener('click', () => {
+        this.state.bannerTheme = b.dataset.ban || 'classic';
         this.emit();
         this.render();
       }),

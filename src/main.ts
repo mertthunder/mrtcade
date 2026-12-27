@@ -138,7 +138,7 @@ import { AccountClient, type FriendPeer, type HighScoreEntry, type MrtcadeTrophy
 import { P2PFriendChatManager } from './network/p2p-friend-chat';
 import { SettingsGamepadNavigator } from './ui/settings-gamepad';
 import { ProfileFxEngine, randomizeOutlineGen } from './ui/profile-fx';
-import { PROFILE_FRAME_ART, PROFILE_TITLES, RASTER_BG_IDS, ProfileStudioController, renderProfileComments } from './ui/profile-studio';
+import { PROFILE_FRAME_ART, PROFILE_TITLES, RASTER_BG_IDS, RASTER_BANNER_IDS, ProfileStudioController, renderProfileComments } from './ui/profile-studio';
 import { applyMiniBgToRow, MiniProfileHoverController } from './ui/mini-profile-card';
 import { PpssppNativeCore, type PpssppAdhocConfig } from './cores/ppsspp-native-core';
 import { applyCropToImg, openMediaCropper } from './ui/media-cropper';
@@ -12705,7 +12705,7 @@ class Mrtcade {
       const customBgUrl = (document.getElementById('spf-edit-bg-url') as HTMLInputElement | null)?.value.trim() || '';
       const customBannerUrl = (document.getElementById('spf-edit-banner-url') as HTMLInputElement | null)?.value.trim() || '';
       document.getElementById('spf-outline-gen-box')?.classList.toggle('hidden', frame !== 'custom-gen');
-      this.profileStudio?.syncFromLegacy({ profileBg: bg, avatarFrame: frame, profileAccent: accent });
+      this.profileStudio?.syncFromLegacy({ bannerTheme: banner, profileBg: bg, avatarFrame: frame, profileAccent: accent });
       const stL = this.profileStudio?.getState();
       this.applySteamProfileVisuals({
         bannerTheme: banner,
@@ -12853,7 +12853,7 @@ class Mrtcade {
         const updated = await this.account.updateProfile({
           statusText,
           favoriteConsole,
-          bannerTheme,
+          bannerTheme: stV2?.bannerTheme ?? bannerTheme,
           profileBg: stV2?.profileBg ?? profileBg,
           miniBg: stV2?.miniBg,
           avatarFrame: stV2?.avatarFrame ?? avatarFrame,
@@ -13284,18 +13284,29 @@ class Mrtcade {
         bgArt.classList.remove('raster', 'active');
       }
     }
+    const banEl = document.getElementById('spf-banner');
     const banArt = document.getElementById('spf-banner-art');
     const banImg = document.getElementById('spf-banner-img') as HTMLImageElement | null;
+    const banId = v.bannerTheme || 'classic';
+    const isRasterBan = RASTER_BANNER_IDS.has(banId);
+    if (banEl) banEl.classList.toggle('has-raster', isRasterBan);
     if (banArt && banImg) {
       const rawBan = this.account.resolveMediaUrl(v.customBannerUrl || '');
-      const safeBan = v.bannerTheme === 'custom' && /^(https?:\/\/|data:image\/)/i.test(rawBan) ? rawBan : '';
+      const safeBan = banId === 'custom' && /^(https?:\/\/|data:image\/)/i.test(rawBan) ? rawBan : '';
       if (safeBan) {
         if (banImg.src !== safeBan) banImg.src = safeBan;
         applyCropToImg(banImg, v.mediaCrop?.banner);
+        banArt.classList.remove('raster');
         banArt.classList.add('active');
+      } else if (isRasterBan) {
+        const bUrl = this.account.resolveMediaUrl(`/profile-art/banners/${banId}.webp`);
+        if (banImg.src !== bUrl) banImg.src = bUrl;
+        banImg.style.objectPosition = 'center center';
+        banImg.style.transform = '';
+        banArt.classList.add('raster', 'active');
       } else {
         banImg.removeAttribute('src');
-        banArt.classList.remove('active');
+        banArt.classList.remove('raster', 'active');
       }
     }
 
@@ -13504,10 +13515,11 @@ class Mrtcade {
               (u) => this.account.resolveMediaUrl(u),
               (st) => {
                 if (bgSel && Array.from(bgSel.options).some((o) => o.value === st.profileBg)) bgSel.value = st.profileBg;
+                if (banSel && Array.from(banSel.options).some((o) => o.value === st.bannerTheme)) banSel.value = st.bannerTheme;
                 if (frSel && Array.from(frSel.options).some((o) => o.value === st.avatarFrame)) frSel.value = st.avatarFrame;
                 if (accSel && Array.from(accSel.options).some((o) => o.value === st.profileAccent)) accSel.value = st.profileAccent;
                 this.applySteamProfileVisuals({
-                  bannerTheme: banSel?.value || p.bannerTheme || 'classic',
+                  bannerTheme: st.bannerTheme,
                   profileBg: st.profileBg,
                   avatarFrame: st.avatarFrame,
                   avatarFrameGen: p.avatarFrameGen || null,
@@ -13532,6 +13544,7 @@ class Mrtcade {
               specialPackId: p.specialPackId || '',
               avatarFrame: p.avatarFrame || 'none',
               profileBg: p.profileBg || 'none',
+              bannerTheme: p.bannerTheme || 'classic',
               miniBg: p.miniBg || 'none',
               customMiniBgUrl: p.customMiniBgUrl || '',
               profileTheme: p.profileTheme || 'default',

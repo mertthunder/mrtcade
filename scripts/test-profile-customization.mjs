@@ -4,11 +4,13 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   PROFILE_BGS,
+  PROFILE_BANNERS,
   PROFILE_FRAMES,
   PROFILE_MINI_BGS,
   PROFILE_THEMES,
   PROFILE_TITLES,
   RASTER_BG_IDS,
+  RASTER_BANNER_IDS,
   RASTER_FRAME_IDS,
   RASTER_MINI_BG_IDS,
   SPECIAL_PROFILE_PACKS,
@@ -29,7 +31,7 @@ const banned = [
 ];
 const allStrings = [];
 for (const p of SPECIAL_PROFILE_PACKS) allStrings.push(p.id, p.name, p.subtitle, p.titleLabel, p.s1Label, p.s2Label);
-for (const arr of [PROFILE_FRAMES, PROFILE_BGS, PROFILE_MINI_BGS, PROFILE_THEMES, PROFILE_TITLES]) {
+for (const arr of [PROFILE_FRAMES, PROFILE_BGS, PROFILE_BANNERS, PROFILE_MINI_BGS, PROFILE_THEMES, PROFILE_TITLES]) {
   for (const it of arr) allStrings.push(it.id, it.label, it.reqLabel);
 }
 for (const s of allStrings) {
@@ -51,6 +53,11 @@ assert.equal(RASTER_MINI_BG_IDS.size, 18, 'Expected 18 raster mini-profile backg
 for (const mid of RASTER_MINI_BG_IDS) {
   assert.ok(fs.existsSync(path.join(root, 'public', 'profile-art', 'mini', `${mid}.webp`)), `Missing public mini-bg ${mid}`);
   assert.ok(fs.existsSync(path.join(root, 'server', 'public', 'profile-art', 'mini', `${mid}.webp`)), `Missing server mini-bg ${mid}`);
+}
+assert.equal(RASTER_BANNER_IDS.size, 18, 'Expected 18 raster profile header banners');
+for (const bid of RASTER_BANNER_IDS) {
+  assert.ok(fs.existsSync(path.join(root, 'public', 'profile-art', 'banners', `${bid}.webp`)), `Missing public banner ${bid}`);
+  assert.ok(fs.existsSync(path.join(root, 'server', 'public', 'profile-art', 'banners', `${bid}.webp`)), `Missing server banner ${bid}`);
 }
 
 // 3. Verify Metal Slug % 10 high score validation
@@ -106,10 +113,14 @@ try {
   // Locked new cosmetic rejected for fresh player
   assert.throws(() => auth.updateProfile('u_legacy', { avatarFrame: 'gs-radio' }, { unlockedCount: 1, trophies: [], stats: {} }), /locked/i);
   assert.throws(() => auth.updateProfile('u_legacy', { miniBg: 'mini-radio' }, { unlockedCount: 1, trophies: [], stats: {} }), /locked/i);
+  assert.throws(() => auth.updateProfile('u_legacy', { bannerTheme: 'ban-radio' }, { unlockedCount: 1, trophies: [], stats: {} }), /locked/i);
 
-  // Free mini-bg allowed for everyone
-  const uFreeMini = auth.updateProfile('u_legacy', { miniBg: 'mini-night-rain' }, { unlockedCount: 0, trophies: [], stats: {} });
+  // Free mini-bg & free header banner allowed for everyone
+  const uFreeMini = auth.updateProfile('u_legacy', { miniBg: 'mini-night-rain', bannerTheme: 'ban-night-rain' }, { unlockedCount: 0, trophies: [], stats: {} });
   assert.equal(uFreeMini.miniBg, 'mini-night-rain');
+  assert.equal(uFreeMini.bannerTheme, 'ban-night-rain');
+  // Restore grandfathered sakura banner before subsequent checks
+  auth.updateProfile('u_legacy', { bannerTheme: 'classic' }, { unlockedCount: 0, trophies: [], stats: {} });
 
   // Stage 1 unlock: g_ps1_mgs unlocks gs-radio frame & t-signal title, NOT bg-radio
   const trS1 = { unlockedCount: 1, trophies: [{ id: 'g_ps1_mgs', unlocked: true }], stats: { roomsPlayed: 0, consolesPlayed: 1, friendCount: 0, forumThreads: 0 } };
@@ -118,12 +129,14 @@ try {
   assert.equal(uS1.profileTitle, 't-signal');
   assert.throws(() => auth.updateProfile('u_legacy', { profileBg: 'bg-radio' }, trS1), /locked/i);
   assert.throws(() => auth.updateProfile('u_legacy', { miniBg: 'mini-radio' }, trS1), /locked/i);
+  assert.throws(() => auth.updateProfile('u_legacy', { bannerTheme: 'ban-radio' }, trS1), /locked/i);
 
   // Stage 2 unlock: m_rungun_trio (or 25K+ arcade score) unlocks bg-armored, olive-steel, pack-armored
   const trS2 = { unlockedCount: 2, trophies: [{ id: 'g_arc_mslug', unlocked: true }, { id: 'm_rungun_trio', unlocked: true }], stats: { roomsPlayed: 0, consolesPlayed: 2, friendCount: 0, forumThreads: 0 } };
   const uS2 = auth.updateProfile('u_legacy', {
     specialPackId: 'pack-armored',
     profileBg: 'bg-armored',
+    bannerTheme: 'ban-armored',
     miniBg: 'mini-armored',
     profileTheme: 'olive-steel',
     profileAccent: '#d99b26',
@@ -136,6 +149,7 @@ try {
   }, trS2);
   assert.equal(uS2.specialPackId, 'pack-armored');
   assert.equal(uS2.profileBg, 'bg-armored');
+  assert.equal(uS2.bannerTheme, 'ban-armored');
   assert.equal(uS2.miniBg, 'mini-armored');
   assert.equal(uS2.profileTheme, 'olive-steel');
   assert.equal(uS2.profileAccent, '#d99b26');
@@ -175,11 +189,12 @@ try {
   assert.equal(searchHits[0].miniBg, 'mini-vinyl-lounge');
   assert.equal(searchHits[0].avatarFrame, 'gold-crown');
 
-  // Supporter has all unlocked including all miniBgs
+  // Supporter has all unlocked including all miniBgs & header banners
   const suppUnl = computeUnlockedCosmetics({ role: 'admin', highScores: [] }, { unlockedCount: 0, trophies: [], stats: {} });
   assert.equal(suppUnl.isSupporter, true);
   assert.equal(suppUnl.packsStage2.length, 12);
   assert.equal(suppUnl.miniBgs.length, PROFILE_MINI_BGS.length);
+  assert.equal(suppUnl.banners.length, PROFILE_BANNERS.length);
 
   // 5. ProfileCommentsStore CRUD & sanitization
   const cs = new ProfileCommentsStore(tmpDir);
@@ -189,8 +204,15 @@ try {
   assert.equal(cs.deleteComment('u_legacy', c1.id, 'u_other', false).ok, false);
   assert.equal(cs.deleteComment('u_legacy', c1.id, 'u_legacy', false).ok, true);
   assert.equal(cs.listForProfile('u_legacy').length, 0);
+  // Grandfathered supporter banner ('custom') stays valid for existing user even if not supporter
+  const gfUser = { id: 'u_gf', email: 'gf@example.com', username: 'gf', role: 'member', bannerTheme: 'custom', customBannerUrl: 'https://example.com/b.png', createdAt: Date.now() };
+  fs.writeFileSync(path.join(tmpDir, 'users.json'), JSON.stringify([gfUser]), 'utf8');
+  const authGf = new UserAuthStore(tmpDir);
+  const gfSaved = authGf.updateProfile('u_gf', { bannerTheme: 'custom', bio: 'kept custom banner' }, { unlockedCount: 0, trophies: [], stats: {} });
+  assert.equal(gfSaved.bannerTheme, 'custom');
+  assert.equal(gfSaved.bio, 'kept custom banner');
 } finally {
   fs.rmSync(tmpDir, { recursive: true, force: true });
 }
 
-console.log('PASS: Profile Customizations v2 + Mini-Profile Backgrounds + Friends/Search Mini Fields (trademark-free, legacy-safe, grandfathered, 2-stage unlocks, %10 Metal Slug, comments store, all WebP assets verified)');
+console.log('PASS: Profile Customizations v2 + Header Banners + Mini-Profile Backgrounds + Friends/Search Mini Fields (trademark-free, legacy-safe, grandfathered, 2-stage unlocks, %10 Metal Slug, comments store, all WebP assets verified)');

@@ -21,10 +21,12 @@ REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 PUB_FRAMES = os.path.join(REPO_ROOT, "public", "profile-art", "frames")
 PUB_BGS = os.path.join(REPO_ROOT, "public", "profile-art", "bgs")
 PUB_MINI = os.path.join(REPO_ROOT, "public", "profile-art", "mini")
+PUB_BANNERS = os.path.join(REPO_ROOT, "public", "profile-art", "banners")
 SRV_FRAMES = os.path.join(REPO_ROOT, "server", "public", "profile-art", "frames")
 SRV_BGS = os.path.join(REPO_ROOT, "server", "public", "profile-art", "bgs")
 SRV_MINI = os.path.join(REPO_ROOT, "server", "public", "profile-art", "mini")
-for _d in (PUB_FRAMES, PUB_BGS, PUB_MINI, SRV_FRAMES, SRV_BGS, SRV_MINI):
+SRV_BANNERS = os.path.join(REPO_ROOT, "server", "public", "profile-art", "banners")
+for _d in (PUB_FRAMES, PUB_BGS, PUB_MINI, PUB_BANNERS, SRV_FRAMES, SRV_BGS, SRV_MINI, SRV_BANNERS):
     os.makedirs(_d, exist_ok=True)
 
 # ---------------------------------------------------------------------------
@@ -1649,6 +1651,7 @@ def main():
 
     total_bg = 0
     total_mini = 0
+    total_ban = 0
     for bid, fn in BG_BUILDERS.items():
         arr = fn()
         im = Image.fromarray(arr)
@@ -1684,6 +1687,36 @@ def main():
         total_mini += msz
         print(f"MINI {mid}: {msz/1024:.1f} KB")
 
+        # Dedicated 960x260 wide profile header banner (right behind PFP/username/level/XP)
+        ban_id = f"ban-{stem}"
+        bh = min(h, 260)
+        b_top = max(0, int((h - bh) * 0.42))
+        ban = im.crop((0, b_top, w, b_top + bh))
+        if ban.size != (960, 260):
+            ban = ban.resize((960, 260), Image.Resampling.LANCZOS)
+        ban_rgba = ban.convert("RGBA")
+        xs_b = np.linspace(0.0, 1.0, 960, dtype=np.float32)[None, :]
+        ys_b = np.linspace(0.0, 1.0, 260, dtype=np.float32)[:, None]
+        # Left readability behind PFP/username (~0.58), gentle center (~0.16), right behind Level/Edit (~0.40)
+        h_left = np.clip((0.40 - xs_b) / 0.40, 0.0, 1.0) ** 1.35 * 0.44
+        h_right = np.clip((xs_b - 0.68) / 0.32, 0.0, 1.0) ** 1.35 * 0.26
+        # Bottom edge behind XP bar (~0.48)
+        v_bot = np.clip((ys_b - 0.62) / 0.38, 0.0, 1.0) ** 1.3 * 0.34
+        b_alpha = np.clip(0.14 + h_left + h_right + v_bot, 0.14, 0.68)
+        b_grad = np.zeros((260, 960, 4), dtype=np.uint8)
+        b_grad[:, :, 0] = 10
+        b_grad[:, :, 1] = 10
+        b_grad[:, :, 2] = 12
+        b_grad[:, :, 3] = (b_alpha * 255.0).astype(np.uint8)
+        ban_comp = Image.alpha_composite(ban_rgba, Image.fromarray(b_grad, mode="RGBA")).convert("RGB")
+        bp1 = os.path.join(PUB_BANNERS, f"{ban_id}.webp")
+        bp2 = os.path.join(SRV_BANNERS, f"{ban_id}.webp")
+        ban_comp.save(bp1, format="WEBP", quality=76, method=6)
+        ban_comp.save(bp2, format="WEBP", quality=76, method=6)
+        bsz = os.path.getsize(bp1)
+        total_ban += bsz
+        print(f"BANNER {ban_id}: {bsz/1024:.1f} KB")
+
     # Emit inline frame art modules for instant offline / standalone / website rendering
     ts_path = os.path.join(REPO_ROOT, "src", "shared", "profile-frame-art.ts")
     os.makedirs(os.path.dirname(ts_path), exist_ok=True)
@@ -1703,6 +1736,7 @@ def main():
     print(f"TOTAL frame data URIs: {sum(len(v) for v in frame_uris.values())/1024:.1f} KB")
     print(f"TOTAL bg WebP size: {total_bg/1024:.1f} KB")
     print(f"TOTAL mini WebP size: {total_mini/1024:.1f} KB")
+    print(f"TOTAL banner WebP size: {total_ban/1024:.1f} KB")
 
 
 if __name__ == "__main__":
