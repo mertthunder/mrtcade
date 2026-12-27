@@ -139,6 +139,8 @@ import { P2PFriendChatManager } from './network/p2p-friend-chat';
 import { SettingsGamepadNavigator } from './ui/settings-gamepad';
 import { ProfileFxEngine, randomizeOutlineGen } from './ui/profile-fx';
 import { PROFILE_FRAME_ART, PROFILE_TITLES, RASTER_BG_IDS, ProfileStudioController, renderProfileComments } from './ui/profile-studio';
+import { applyMiniBgToRow, MiniProfileHoverController } from './ui/mini-profile-card';
+import { PpssppNativeCore, type PpssppAdhocConfig } from './cores/ppsspp-native-core';
 import { applyCropToImg, openMediaCropper } from './ui/media-cropper';
 import { getPhysicalGamepads, startNativeGamepadBridge } from './input/native-gamepad-bridge';
 import type { AvatarFrameGenConfig, MediaCrop, ProfileMediaCrops } from './account/account-client';
@@ -367,6 +369,8 @@ class Mrtcade {
   private desktopPadPrev = new Set<number>();
   private profileFx = new ProfileFxEngine();
   private profileStudio: ProfileStudioController | null = null;
+  private miniCardHover = new MiniProfileHoverController((u) => this.account.resolveMediaUrl(u), (id) => { void this.openSteamProfile(id); });
+  private lastPspAdhocConfig: PpssppAdhocConfig | null = null;
   private roomHeartbeatTimer: number | null = null;
   private activeHostedRoomCode = '';
   private lastRenderFps = 60;
@@ -956,6 +960,7 @@ class Mrtcade {
     else if (ext === 'gba' || ext === 'gb' || ext === 'gbc') type = 'gba';
     else if (ext === 'md' || ext === 'gen' || ext === 'smd') type = 'sega';
     else if (ext === 'n64' || ext === 'z64' || ext === 'v64') type = 'n64';
+    else if (ext === 'cso') type = 'psp';
     else if (ext === 'swf') type = 'flash';
     else if (ext === 'html' || ext === 'htm' || (ext === 'zip' && this.consoleType !== 'ps1')) {
       type = 'web';
@@ -984,6 +989,7 @@ class Mrtcade {
     this.stopRemotePlay(false);
     await this.loadRom(rom, this.connected);
     void this.refreshHubLibrary();
+    void this.refreshPspAdhocCard();
     if (!this.core) return;
 
     if (!this.connected) {
@@ -2205,6 +2211,7 @@ class Mrtcade {
 
     const roomCode = createNanoidRoomCode();
     this.activeHostedRoomCode = roomCode;
+    void this.refreshPspAdhocCard();
     this.role = 'host';
     const box = $<HTMLInputElement>('txt-host-offer');
     box.value = roomCode;
@@ -12848,6 +12855,7 @@ class Mrtcade {
           favoriteConsole,
           bannerTheme,
           profileBg: stV2?.profileBg ?? profileBg,
+          miniBg: stV2?.miniBg,
           avatarFrame: stV2?.avatarFrame ?? avatarFrame,
           avatarFrameGen,
           profileAccent: stV2?.profileAccent ?? profileAccent,
@@ -12981,6 +12989,8 @@ class Mrtcade {
         });
         acts.append(acc, dec);
         row.append(left, acts);
+        applyMiniBgToRow(row, req, (u) => this.account.resolveMediaUrl(u));
+        this.miniCardHover.bind(row, req);
         incList.appendChild(row);
       }
     }
@@ -13062,6 +13072,8 @@ class Mrtcade {
           acts.appendChild(chatBtn);
 
           row.append(left, acts);
+          applyMiniBgToRow(row, f, (u) => this.account.resolveMediaUrl(u));
+          this.miniCardHover.bind(row, f);
           fList.appendChild(row);
         }
       }
@@ -13520,6 +13532,8 @@ class Mrtcade {
               specialPackId: p.specialPackId || '',
               avatarFrame: p.avatarFrame || 'none',
               profileBg: p.profileBg || 'none',
+              miniBg: p.miniBg || 'none',
+              customMiniBgUrl: p.customMiniBgUrl || '',
               profileTheme: p.profileTheme || 'default',
               profileAccent: p.profileAccent || 'default',
               profileOpacity: Number.isFinite(Number(p.profileOpacity)) ? Number(p.profileOpacity) : 82,
@@ -14672,6 +14686,50 @@ class Mrtcade {
         : 'Not installed yet — click Install';
       xboxEl.style.color = st.xemuInstalled && st.xemuBiosReady ? 'var(--phos)' : '#fbbf24';
     }
+    const pspEl = document.getElementById('pcc-ppsspp-status');
+    if (pspEl) {
+      const pp = await PpssppNativeCore.getStatus();
+      if (pp?.installed) {
+        pspEl.textContent = pp.assetsReady ? 'PPSSPP Ready · HLE Assets Ready' : 'PPSSPP Installed · Missing HLE Assets';
+        pspEl.style.color = pp.assetsReady ? 'var(--phos)' : '#fbbf24';
+      } else if (pp) {
+        pspEl.textContent = 'Not installed yet — click Install PPSSPP (PC)';
+        pspEl.style.color = '#fbbf24';
+      } else {
+        pspEl.textContent = 'Native Rust app required (Android uses external PPSSPP)';
+        pspEl.style.color = 'var(--mute)';
+      }
+    }
+  }
+
+  private async refreshPspAdhocCard(): Promise<void> {
+    const card = document.getElementById('psp-adhoc-card');
+    if (!card) return;
+    const isPsp = this.currentRom?.consoleType === 'psp' || this.consoleType === 'psp';
+    if (!isPsp) {
+      card.classList.add('hidden');
+      return;
+    }
+    card.classList.remove('hidden');
+    const roomCode = this.activeHostedRoomCode || (document.getElementById('txt-guest-offer-input') as HTMLInputElement | null)?.value.trim() || 'PUBLIC';
+    const seat = this.role === 'guest' ? 2 : 1;
+    const baseUrl = this.resolveEffectiveServerUrl() || 'https://mrtcade.online';
+    const cfg = await PpssppNativeCore.fetchAdhocConfig(baseUrl, roomCode, seat);
+    const roomEl = document.getElementById('psp-adhoc-room');
+    const srvEl = document.getElementById('psp-adhoc-server');
+    const offEl = document.getElementById('psp-adhoc-offset');
+    const macEl = document.getElementById('psp-adhoc-mac');
+    const stEl = document.getElementById('psp-adhoc-status');
+    if (roomEl) roomEl.textContent = cfg ? `Room ${cfg.roomCode} · P${cfg.seat}` : `Room ${roomCode}`;
+    if (!cfg) {
+      if (stEl) { stEl.textContent = 'Could not reach Ad-Hoc config endpoint.'; stEl.style.color = '#fbbf24'; }
+      return;
+    }
+    this.lastPspAdhocConfig = cfg;
+    if (srvEl) srvEl.textContent = `${cfg.server}:${cfg.port}`;
+    if (offEl) offEl.textContent = String(cfg.portOffset);
+    if (macEl) macEl.textContent = cfg.macAddress;
+    if (stEl) { stEl.textContent = 'Ready — apply to PC ppsspp.ini or copy for Android PPSSPP.'; stEl.style.color = 'var(--mute)'; }
   }
 
   private bindPcCoresUi(): void {
@@ -14744,6 +14802,47 @@ class Mrtcade {
       if (res?.ok) setMsg(`PS1 BIOS imported: ${res.name}`, 'var(--phos)');
       else setMsg(`PS1 BIOS import failed: ${res?.error || 'Unknown error'}`, 'var(--hot)');
       void this.refreshPcCoreStatusUi();
+    });
+    document.getElementById('btn-pcc-ppsspp-install')?.addEventListener('click', async () => {
+      const inv = (window as any).__TAURI_INTERNALS__?.invoke;
+      if (typeof inv !== 'function') {
+        setMsg('Native Rust desktop app (mrtcade-rust.exe) required for PPSSPP.', '#fbbf24');
+        return;
+      }
+      setMsg('Downloading PPSSPP Libretro core + open-source HLE assets...', 'var(--signal)');
+      const res = await PpssppNativeCore.install();
+      if (res.ok) setMsg('PPSSPP installed! Zero BIOS needed — open-source HLE active.', 'var(--phos)');
+      else setMsg(`Could not install PPSSPP: ${res.error || 'Unknown error'}`, 'var(--hot)');
+      void this.refreshPcCoreStatusUi();
+    });
+    document.getElementById('btn-psp-adhoc-apply')?.addEventListener('click', async () => {
+      const stEl = document.getElementById('psp-adhoc-status');
+      if (!this.lastPspAdhocConfig) await this.refreshPspAdhocCard();
+      const cfg = this.lastPspAdhocConfig;
+      if (!cfg) {
+        if (stEl) { stEl.textContent = 'No Ad-Hoc config available yet.'; stEl.style.color = '#fbbf24'; }
+        return;
+      }
+      const res = await PpssppNativeCore.writeNetConfig({
+        server: cfg.server,
+        port: cfg.port,
+        portOffset: cfg.portOffset,
+        macAddress: cfg.macAddress,
+        enableWlan: true,
+      });
+      if (stEl) {
+        stEl.textContent = res.ok ? `Applied to ${res.iniPath || 'ppsspp.ini'}` : (res.error || 'Failed to patch ppsspp.ini');
+        stEl.style.color = res.ok ? 'var(--phos)' : 'var(--hot)';
+      }
+    });
+    document.getElementById('btn-psp-adhoc-copy')?.addEventListener('click', async () => {
+      const stEl = document.getElementById('psp-adhoc-status');
+      if (!this.lastPspAdhocConfig) await this.refreshPspAdhocCard();
+      const cfg = this.lastPspAdhocConfig;
+      const snippet = cfg?.iniSnippet || (cfg ? `[Network]\nEnableWlan = True\nproAdhocServer = ${cfg.server}\nPortOffset = ${cfg.portOffset}\nMacAddress = ${cfg.macAddress}\n` : '');
+      if (!snippet) return;
+      await copyText(snippet);
+      if (stEl) { stEl.textContent = 'Copied ppsspp.ini [Network] snippet for Android.'; stEl.style.color = 'var(--phos)'; }
     });
     hookInstall('btn-pcc-pcsx2-install', 'pcsx2', 'PCSX2 (PS2)');
     hookInstall('btn-pcc-xemu-install', 'xemu', 'Xemu (Xbox)');

@@ -834,6 +834,23 @@
             </div>
           </div>
 
+          <div id="psp-adhoc-card" class="psp-adhoc-card hidden">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+              <strong style="font-size:11.5px;color:#e2ecf5;">PSP Ad-Hoc Co-op (PPSSPP)</strong>
+              <span id="psp-adhoc-room" class="hint" style="font-size:10.5px;margin:0;">—</span>
+            </div>
+            <div class="psp-adhoc-grid">
+              <div><small>Server</small><span id="psp-adhoc-server">—</span></div>
+              <div><small>PortOffset</small><span id="psp-adhoc-offset">—</span></div>
+              <div><small>MAC</small><span id="psp-adhoc-mac">—</span></div>
+            </div>
+            <div class="row" style="gap:6px;flex-wrap:wrap;">
+              <button id="btn-psp-adhoc-apply" class="btn btn-sm btn-accent pc-only-inline" type="button">Auto-Apply (PC)</button>
+              <button id="btn-psp-adhoc-copy" class="btn btn-sm btn-ghost" type="button">Copy Config (Android)</button>
+            </div>
+            <div id="psp-adhoc-status" class="hint" style="margin:0;font-size:10.5px;"></div>
+          </div>
+
           <!-- UYGULAMA İÇİ CANLI LOBİ -->
           <div id="panel-lobby" class="nanoid-panel hidden">
             <div id="stage-port-manager" class="ps-section-card" style="margin:0 0 10px;padding:10px 12px;">
@@ -1845,7 +1862,11 @@
                 <div class="pc-core-box">
                   <strong style="font-size:12px;">PSP</strong>
                   <div class="hint">PPSSPP · <span data-i18n="expCoreStagedHint">Staged (Experimental)</span></div>
-                  <button id="btn-android-launch-ppsspp" class="btn btn-sm btn-accent android-only" type="button" style="margin-top:6px;">Open PPSSPP</button>
+                  <div id="pcc-ppsspp-status" class="hint" style="margin-top:4px;"></div>
+                  <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px;">
+                    <button id="btn-pcc-ppsspp-install" class="btn btn-sm btn-accent pc-only-inline" type="button">Install PPSSPP (PC)</button>
+                    <button id="btn-android-launch-ppsspp" class="btn btn-sm btn-accent android-only" type="button">Open PPSSPP</button>
+                  </div>
                 </div>
                 <div class="pc-core-box">
                   <strong style="font-size:12px;">Dreamcast</strong>

@@ -14,6 +14,7 @@ export interface ProfileMediaCrops {
   avatar?: MediaCrop;
   banner?: MediaCrop;
   bg?: MediaCrop;
+  miniBg?: MediaCrop;
 }
 
 export interface AvatarFrameGenConfig {
@@ -47,6 +48,8 @@ export interface MrtcadeUser {
   profileAccent?: string;
   customBgUrl?: string;
   customBannerUrl?: string;
+  miniBg?: string;
+  customMiniBgUrl?: string;
   mediaCrop?: ProfileMediaCrops;
   favoriteGame?: FavoriteGameShowcase;
   favoriteConsole?: string;
@@ -91,6 +94,8 @@ export interface PublicPlayerProfile {
   profileAccent?: string;
   customBgUrl?: string;
   customBannerUrl?: string;
+  miniBg?: string;
+  customMiniBgUrl?: string;
   mediaCrop?: ProfileMediaCrops;
   favoriteGame?: FavoriteGameShowcase;
   favoriteConsole?: string;
@@ -165,6 +170,13 @@ export interface FriendPeer {
   id: string;
   username: string;
   avatarDataUrl: string;
+  avatarFrame?: string;
+  avatarRadius?: 'rounded' | 'sharp' | 'circle';
+  profileTitle?: string;
+  miniBg?: string;
+  customMiniBgUrl?: string;
+  profileAccent?: string;
+  isSupporter?: boolean;
   online: boolean;
   roomCode: string | null;
   roomGame: string | null;
@@ -384,6 +396,8 @@ export class AccountClient {
     profileAccent?: string;
     customBgUrl?: string;
     customBannerUrl?: string;
+    miniBg?: string;
+    customMiniBgUrl?: string;
     mediaCrop?: ProfileMediaCrops;
     favoriteGame?: FavoriteGameShowcase;
     favoriteConsole?: string;
@@ -433,7 +447,7 @@ export class AccountClient {
   }
 
   public async uploadProfileMedia(
-    slot: 'avatar' | 'banner' | 'bg',
+    slot: 'avatar' | 'banner' | 'bg' | 'minibg',
     dataUrl: string,
     crop?: MediaCrop,
   ): Promise<{ url: string; user: MrtcadeUser }> {

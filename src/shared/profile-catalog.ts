@@ -18,6 +18,7 @@ export interface SpecialProfilePack {
   eraTag: string;
   frameId: string;
   bgId: string;
+  miniBgId: string;
   themeId: string;
   accent: string;
   titleId: string;
@@ -36,6 +37,7 @@ export interface UnlockedCosmetics {
   packsStage2: string[];
   frames: string[];
   bgs: string[];
+  miniBgs: string[];
   themes: string[];
   titles: string[];
   stats: {
@@ -55,6 +57,14 @@ export const RASTER_BG_IDS: ReadonlySet<string> = new Set([
   'forest-mist', 'arcade-bokeh',
 ]);
 
+export const RASTER_MINI_BG_IDS: ReadonlySet<string> = new Set([
+  'mini-armored', 'mini-dotmatrix', 'mini-outpost', 'mini-radio',
+  'mini-lakeside', 'mini-nocturne', 'mini-midnight', 'mini-lacquer',
+  'mini-gilded', 'mini-stonefuse', 'mini-clockwork', 'mini-manor',
+  'mini-night-rain', 'mini-warm-dusk', 'mini-vinyl-lounge', 'mini-sakura-breeze',
+  'mini-forest-mist', 'mini-arcade-bokeh',
+]);
+
 export const RASTER_FRAME_IDS: ReadonlySet<string> = new Set([
   'gs-armored', 'gs-dotmatrix', 'gs-outpost', 'gs-radio',
   'gs-lakeside', 'gs-nocturne', 'gs-midnight', 'gs-lacquer',
@@ -69,6 +79,7 @@ export const SPECIAL_PROFILE_PACKS: SpecialProfilePack[] = [
     eraTag: 'Arcade',
     frameId: 'gs-armored',
     bgId: 'bg-armored',
+    miniBgId: 'mini-armored',
     themeId: 'olive-steel',
     accent: '#d99b26',
     titleId: 't-armored',
@@ -87,6 +98,7 @@ export const SPECIAL_PROFILE_PACKS: SpecialProfilePack[] = [
     eraTag: '8-Bit',
     frameId: 'gs-dotmatrix',
     bgId: 'bg-dotmatrix',
+    miniBgId: 'mini-dotmatrix',
     themeId: 'dmg-olive',
     accent: '#8fa354',
     titleId: 't-stacker',
@@ -104,6 +116,7 @@ export const SPECIAL_PROFILE_PACKS: SpecialProfilePack[] = [
     eraTag: '8-Bit',
     frameId: 'gs-outpost',
     bgId: 'bg-outpost',
+    miniBgId: 'mini-outpost',
     themeId: 'outpost-pine',
     accent: '#c93b3b',
     titleId: 't-vanguard',
@@ -121,6 +134,7 @@ export const SPECIAL_PROFILE_PACKS: SpecialProfilePack[] = [
     eraTag: '32-Bit',
     frameId: 'gs-radio',
     bgId: 'bg-radio',
+    miniBgId: 'mini-radio',
     themeId: 'radio-slate',
     accent: '#5ba89b',
     titleId: 't-signal',
@@ -138,6 +152,7 @@ export const SPECIAL_PROFILE_PACKS: SpecialProfilePack[] = [
     eraTag: '32-Bit',
     frameId: 'gs-lakeside',
     bgId: 'bg-lakeside',
+    miniBgId: 'mini-lakeside',
     themeId: 'lakeside-ash',
     accent: '#b5653d',
     titleId: 't-fogwalker',
@@ -155,6 +170,7 @@ export const SPECIAL_PROFILE_PACKS: SpecialProfilePack[] = [
     eraTag: '32-Bit',
     frameId: 'gs-nocturne',
     bgId: 'bg-nocturne',
+    miniBgId: 'mini-nocturne',
     themeId: 'nocturne',
     accent: '#c9b896',
     titleId: 't-nightwatch',
@@ -172,6 +188,7 @@ export const SPECIAL_PROFILE_PACKS: SpecialProfilePack[] = [
     eraTag: '16-Bit',
     frameId: 'gs-midnight',
     bgId: 'bg-midnight',
+    miniBgId: 'mini-midnight',
     themeId: 'midnight-navy',
     accent: '#cfa348',
     titleId: 't-brawler',
@@ -189,6 +206,7 @@ export const SPECIAL_PROFILE_PACKS: SpecialProfilePack[] = [
     eraTag: '8-Bit',
     frameId: 'gs-lacquer',
     bgId: 'bg-lacquer',
+    miniBgId: 'mini-lacquer',
     themeId: 'lacquer-red',
     accent: '#cfa046',
     titleId: 't-classic8',
@@ -206,6 +224,7 @@ export const SPECIAL_PROFILE_PACKS: SpecialProfilePack[] = [
     eraTag: '16-Bit',
     frameId: 'gs-gilded',
     bgId: 'bg-gilded',
+    miniBgId: 'mini-gilded',
     themeId: 'canopy-green',
     accent: '#d4ae4c',
     titleId: 't-relic',
@@ -223,6 +242,7 @@ export const SPECIAL_PROFILE_PACKS: SpecialProfilePack[] = [
     eraTag: '8-Bit',
     frameId: 'gs-stonefuse',
     bgId: 'bg-stonefuse',
+    miniBgId: 'mini-stonefuse',
     themeId: 'arena-slate',
     accent: '#e8892c',
     titleId: 't-fuselit',
@@ -240,6 +260,7 @@ export const SPECIAL_PROFILE_PACKS: SpecialProfilePack[] = [
     eraTag: '16-Bit',
     frameId: 'gs-clockwork',
     bgId: 'bg-clockwork',
+    miniBgId: 'mini-clockwork',
     themeId: 'astral-indigo',
     accent: '#4ca68a',
     titleId: 't-timekeeper',
@@ -257,6 +278,7 @@ export const SPECIAL_PROFILE_PACKS: SpecialProfilePack[] = [
     eraTag: '32-Bit',
     frameId: 'gs-manor',
     bgId: 'bg-manor',
+    miniBgId: 'mini-manor',
     themeId: 'walnut-manor',
     accent: '#c4954a',
     titleId: 't-archivist',
@@ -344,6 +366,30 @@ export const PROFILE_BGS: CosmeticDef[] = [
   { id: 'aurora-waves',  label: 'Arctic Aurora',         group: 'legacy-supporter', reqLabel: '30+ achievements or Supporter', swatch: 'linear-gradient(135deg,#143a3a,#1b2442)' },
   { id: 'golden-vault',  label: 'Bronze Vault',          group: 'legacy-supporter', reqLabel: 'Tournament / Lv 20 or Supporter', swatch: 'linear-gradient(135deg,#3f3118,#12100d)' },
   { id: 'custom',        label: 'Custom Image / GIF',    group: 'custom', reqLabel: 'Supporter upload', swatch: '#2b2925' },
+];
+
+export const PROFILE_MINI_BGS: CosmeticDef[] = [
+  { id: 'none',               label: 'Default Dark',          group: 'starter', reqLabel: 'Starter', swatch: '#181715' },
+  { id: 'mini-night-rain',    label: 'Rainy Window',          group: 'starter', reqLabel: 'Free', swatch: 'linear-gradient(135deg,#192b40,#0c1016)' },
+  { id: 'mini-warm-dusk',     label: 'Sunset Rooftop',        group: 'starter', reqLabel: 'Free', swatch: 'linear-gradient(135deg,#47281b,#141110)' },
+  { id: 'mini-vinyl-lounge',  label: 'Analog Study',          group: 'starter', reqLabel: 'Free', swatch: 'linear-gradient(135deg,#362519,#100d0b)' },
+  { id: 'mini-sakura-breeze', label: 'Sakura Eaves',          group: 'starter', reqLabel: 'Free', swatch: 'linear-gradient(135deg,#452136,#14101a)' },
+  { id: 'mini-forest-mist',   label: 'Pine Cabin Fog',        group: 'starter', reqLabel: 'Free', swatch: 'linear-gradient(135deg,#1b3328,#0a100e)' },
+  { id: 'mini-arcade-bokeh',  label: 'Late Arcade',           group: 'starter', reqLabel: 'Free', swatch: 'linear-gradient(135deg,#352018,#141a26)' },
+  // 12 Special Set Mini-Profile Backgrounds (Stage 2 unlock)
+  { id: 'mini-armored',       label: 'Desert Dusk Card',      group: 'special', packId: 'pack-armored',   reqLabel: 'Complete Desert Tank Corps', swatch: 'linear-gradient(135deg,#4d3622,#1a140f)' },
+  { id: 'mini-dotmatrix',     label: 'Dot-Matrix Card',       group: 'special', packId: 'pack-dotmatrix', reqLabel: 'Complete Pocket Dot-Matrix', swatch: 'linear-gradient(135deg,#283024,#0d0f0e)' },
+  { id: 'mini-outpost',       label: 'Waterfall Card',        group: 'special', packId: 'pack-outpost',   reqLabel: 'Complete Jungle Outpost', swatch: 'linear-gradient(135deg,#183026,#0c1210)' },
+  { id: 'mini-radio',         label: 'Arctic Hangar Card',    group: 'special', packId: 'pack-radio',     reqLabel: 'Complete Tactical Radio', swatch: 'linear-gradient(135deg,#162f33,#091114)' },
+  { id: 'mini-lakeside',      label: 'Lakeside Fog Card',     group: 'special', packId: 'pack-lakeside',  reqLabel: 'Complete Lakeside Fog', swatch: 'linear-gradient(135deg,#2f3233,#131415)' },
+  { id: 'mini-nocturne',      label: 'Harvest Spires Card',   group: 'special', packId: 'pack-nocturne',  reqLabel: 'Complete Nocturne Cathedral', swatch: 'linear-gradient(135deg,#2f1b33,#0d0a11)' },
+  { id: 'mini-midnight',      label: 'Midnight Street Card',  group: 'special', packId: 'pack-midnight',  reqLabel: 'Complete Midnight District', swatch: 'linear-gradient(135deg,#1d2438,#0c0d12)' },
+  { id: 'mini-lacquer',       label: 'Lacquer Fortress Card', group: 'special', packId: 'pack-lacquer',   reqLabel: 'Complete 8-Bit Lacquer', swatch: 'linear-gradient(135deg,#381c22,#120e12)' },
+  { id: 'mini-gilded',        label: 'Ancient Woods Card',    group: 'special', packId: 'pack-gilded',    reqLabel: 'Complete Gilded Cartridge', swatch: 'linear-gradient(135deg,#1c3626,#0a120e)' },
+  { id: 'mini-stonefuse',     label: 'Stone Court Card',      group: 'special', packId: 'pack-stonefuse', reqLabel: 'Complete Stone Fuse Arena', swatch: 'linear-gradient(135deg,#322620,#0f1013)' },
+  { id: 'mini-clockwork',     label: 'Astral Ridge Card',     group: 'special', packId: 'pack-clockwork', reqLabel: 'Complete Clockwork Astral', swatch: 'linear-gradient(135deg,#152a45,#0a121c)' },
+  { id: 'mini-manor',         label: 'Manor Hearth Card',     group: 'special', packId: 'pack-manor',     reqLabel: 'Complete Manor Walnut', swatch: 'linear-gradient(135deg,#362218,#0d0a08)' },
+  { id: 'custom',             label: 'Custom Image / GIF',    group: 'custom',  reqLabel: 'Supporter upload', swatch: '#2b2925' },
 ];
 
 export const PROFILE_THEMES: CosmeticDef[] = [
@@ -447,6 +493,10 @@ export function computeUnlockedCosmetics(user: any, trophyResult: any): Unlocked
 
   const frames = new Set<string>(['none', 'neon-pulse', 'crt-scan', 'starlight-orbit', 'pixel-cartridge', 'custom-gen']);
   const bgs = new Set<string>(['none', 'arcade-grid', 'starfield', 'ember-drift', 'warm-dusk', 'arcade-bokeh']);
+  const miniBgs = new Set<string>([
+    'none', 'mini-night-rain', 'mini-warm-dusk', 'mini-vinyl-lounge',
+    'mini-sakura-breeze', 'mini-forest-mist', 'mini-arcade-bokeh',
+  ]);
   const themes = new Set<string>(['default', 'console-gray', 'midnight-slate']);
   const titles = new Set<string>();
 
@@ -457,6 +507,7 @@ export function computeUnlockedCosmetics(user: any, trophyResult: any): Unlocked
     }
     if (s2Set.has(pk.id)) {
       bgs.add(pk.bgId);
+      miniBgs.add(pk.miniBgId);
       themes.add(pk.themeId);
     }
   }
@@ -492,6 +543,7 @@ export function computeUnlockedCosmetics(user: any, trophyResult: any): Unlocked
   if (supporter) {
     bgs.add('cyber-rain');
     bgs.add('custom');
+    miniBgs.add('custom');
   }
 
   // General themes
@@ -515,6 +567,7 @@ export function computeUnlockedCosmetics(user: any, trophyResult: any): Unlocked
     packsStage2,
     frames: Array.from(frames),
     bgs: Array.from(bgs),
+    miniBgs: Array.from(miniBgs),
     themes: Array.from(themes),
     titles: Array.from(titles),
     stats: {

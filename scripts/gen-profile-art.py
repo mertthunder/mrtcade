@@ -20,9 +20,11 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 PUB_FRAMES = os.path.join(REPO_ROOT, "public", "profile-art", "frames")
 PUB_BGS = os.path.join(REPO_ROOT, "public", "profile-art", "bgs")
+PUB_MINI = os.path.join(REPO_ROOT, "public", "profile-art", "mini")
 SRV_FRAMES = os.path.join(REPO_ROOT, "server", "public", "profile-art", "frames")
 SRV_BGS = os.path.join(REPO_ROOT, "server", "public", "profile-art", "bgs")
-for _d in (PUB_FRAMES, PUB_BGS, SRV_FRAMES, SRV_BGS):
+SRV_MINI = os.path.join(REPO_ROOT, "server", "public", "profile-art", "mini")
+for _d in (PUB_FRAMES, PUB_BGS, PUB_MINI, SRV_FRAMES, SRV_BGS, SRV_MINI):
     os.makedirs(_d, exist_ok=True)
 
 # ---------------------------------------------------------------------------
@@ -1646,6 +1648,7 @@ def main():
         print(f"Frame {fid}: {os.path.getsize(p1)/1024:.1f} KB")
 
     total_bg = 0
+    total_mini = 0
     for bid, fn in BG_BUILDERS.items():
         arr = fn()
         im = Image.fromarray(arr)
@@ -1656,6 +1659,30 @@ def main():
         sz = os.path.getsize(p1)
         total_bg += sz
         print(f"BG {bid}: {sz/1024:.1f} KB")
+
+        # Dedicated 480x220 mini-profile card composition (balanced center crop + left readability scrim)
+        stem = bid[3:] if bid.startswith("bg-") else bid
+        mid = f"mini-{stem}"
+        w, h = im.size
+        target_ratio = 480.0 / 220.0
+        crop_h = min(h, int(round(w / target_ratio)))
+        top = max(0, (h - crop_h) // 2)
+        mini = im.crop((0, top, w, top + crop_h)).resize((480, 220), Image.Resampling.LANCZOS).convert("RGBA")
+        grad = np.zeros((220, 480, 4), dtype=np.uint8)
+        xs = np.linspace(0.0, 1.0, 480, dtype=np.float32)
+        alpha = np.clip((1.0 - xs * 1.15) * 0.62, 0.08, 0.62)
+        grad[:, :, 0] = 10
+        grad[:, :, 1] = 10
+        grad[:, :, 2] = 12
+        grad[:, :, 3] = (alpha * 255.0).astype(np.uint8)
+        mini_comp = Image.alpha_composite(mini, Image.fromarray(grad, mode="RGBA")).convert("RGB")
+        mp1 = os.path.join(PUB_MINI, f"{mid}.webp")
+        mp2 = os.path.join(SRV_MINI, f"{mid}.webp")
+        mini_comp.save(mp1, format="WEBP", quality=74, method=6)
+        mini_comp.save(mp2, format="WEBP", quality=74, method=6)
+        msz = os.path.getsize(mp1)
+        total_mini += msz
+        print(f"MINI {mid}: {msz/1024:.1f} KB")
 
     # Emit inline frame art modules for instant offline / standalone / website rendering
     ts_path = os.path.join(REPO_ROOT, "src", "shared", "profile-frame-art.ts")
@@ -1675,6 +1702,7 @@ def main():
 
     print(f"TOTAL frame data URIs: {sum(len(v) for v in frame_uris.values())/1024:.1f} KB")
     print(f"TOTAL bg WebP size: {total_bg/1024:.1f} KB")
+    print(f"TOTAL mini WebP size: {total_mini/1024:.1f} KB")
 
 
 if __name__ == "__main__":

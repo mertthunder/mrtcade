@@ -12,6 +12,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{Manager, Window};
 
 mod lrps2_host;
+mod ppsspp_host;
 mod swanstation_host;
 mod vlan_switch;
 
@@ -5766,6 +5767,7 @@ mod win_tray {
         hide_tray();
         crate::lrps2_host::lrps2_stop();
         crate::swanstation_host::swanstation_stop();
+        crate::ppsspp_host::ppsspp_stop();
         if let Ok(st) = state().lock() {
             if let Some(ref app) = st.app {
                 app.exit(0);
@@ -5930,6 +5932,7 @@ fn window_close(app: tauri::AppHandle) -> serde_json::Value {
     win_tray::hide_tray();
     lrps2_host::lrps2_stop();
     swanstation_host::swanstation_stop();
+    ppsspp_host::ppsspp_stop();
     app.exit(0);
     serde_json::json!({ "ok": true })
 }
@@ -6063,6 +6066,16 @@ fn main() {
             swanstation_host::swanstation_list_memcards,
             swanstation_host::swanstation_read_memcard,
             swanstation_host::swanstation_write_memcard,
+            ppsspp_host::ppsspp_status,
+            ppsspp_host::ppsspp_install,
+            ppsspp_host::ppsspp_write_net_config,
+            ppsspp_host::ppsspp_start,
+            ppsspp_host::ppsspp_stop,
+            ppsspp_host::ppsspp_poll_frame,
+            ppsspp_host::ppsspp_set_input,
+            ppsspp_host::ppsspp_set_volume,
+            ppsspp_host::ppsspp_set_paused,
+            ppsspp_host::ppsspp_reset,
             vlan_switch::vlan_start,
             vlan_switch::vlan_stop,
             vlan_switch::vlan_poll_tx,
