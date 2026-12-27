@@ -8508,7 +8508,7 @@ class Mrtcade {
         : `<div class="hub-hero-disc"><span>${feat.consoleType.toUpperCase()}</span></div>`;
       savesEl.classList.add('hidden');
     } else {
-      titleEl.textContent = 'mrtcade v3.4';
+      titleEl.textContent = 'mrtcade';
       conEl.textContent = 'NES · SNES · GBA · SEGA · PS1 · PS2 · XBOX · FLASH';
       timeEl.textContent = tr(this.settings.lang, 'hubHeroReady');
       subEl.textContent = tr(this.settings.lang, 'hubHeroDefaultSub');
