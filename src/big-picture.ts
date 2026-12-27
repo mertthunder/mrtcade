@@ -441,17 +441,17 @@ export class BigPictureController {
     const ex = bpExtra(lang);
     const setText = (sel: string, txt: string) => {
       const node = document.querySelector<HTMLElement>(sel);
-      if (node) node.textContent = txt;
+      if (node && node.id !== 'bp-root') node.textContent = txt;
     };
     setText('#btn-big-picture span', t.triggerBtn);
     setText('.bp-boot-skip', t.bootSkip);
-    setText('[data-bp-tab="home"]', t.tabHome);
-    setText('[data-bp-tab="systems"]', tr(lang, 'bpTabSystems'));
-    setText('[data-bp-tab="library"]', t.tabLibrary);
-    setText('[data-bp-tab="lobby"]', t.tabLobby);
-    setText('[data-bp-tab="archives"]', t.tabArchives);
-    setText('[data-bp-tab="downloads"] span:first-child', tr(lang, 'bpTabDownloads'));
-    setText('[data-bp-tab="settings"]', t.tabSettings);
+    setText('.bp-tab[data-bp-tab="home"]', t.tabHome);
+    setText('.bp-tab[data-bp-tab="systems"]', tr(lang, 'bpTabSystems'));
+    setText('.bp-tab[data-bp-tab="library"]', t.tabLibrary);
+    setText('.bp-tab[data-bp-tab="lobby"]', t.tabLobby);
+    setText('.bp-tab[data-bp-tab="archives"]', t.tabArchives);
+    setText('.bp-tab[data-bp-tab="downloads"] span:first-child', tr(lang, 'bpTabDownloads'));
+    setText('.bp-tab[data-bp-tab="settings"]', t.tabSettings);
     setText('#bp-exit-txt', t.exitDesktop);
     setText('#bp-hero-host', t.hostBtn);
     setText('#bp-hero-hub', tr(lang, 'bpGameHub'));
@@ -529,7 +529,7 @@ export class BigPictureController {
     });
 
     // Top tab clicks
-    document.querySelectorAll<HTMLButtonElement>('[data-bp-tab]').forEach((btn) => {
+    document.querySelectorAll<HTMLButtonElement>('.bp-tab[data-bp-tab]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const tab = btn.dataset.bpTab as BpTabId;
         if (tab) {
@@ -1493,7 +1493,7 @@ export class BigPictureController {
       this.archiveLetter = '';
     }
     this.focusedIndex = 0;
-    document.querySelectorAll<HTMLButtonElement>('[data-bp-tab]').forEach((btn) => {
+    document.querySelectorAll<HTMLButtonElement>('.bp-tab[data-bp-tab]').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.bpTab === tab);
     });
     if (tab === 'lobby') {

@@ -165,6 +165,7 @@ import {
   KeyRemapRule,
   loadSettings,
   saveSettings,
+  type SavedLibraryKey,
 } from './settings';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string): T => document.getElementById(id) as T;
@@ -12283,6 +12284,7 @@ class Mrtcade {
 
     if (this.accountUser) {
       this.syncHighScoresWithAccount(this.accountUser.highScores);
+      this.syncLibraryKeysWithAccount(me.libraryKeys as SavedLibraryKey[] | undefined, me.libraryKeysUpdatedAt);
       this.p2pChat.connect(this.resolveSignalingServerUrl(), tok, this.accountUser.id, this.accountUser.username);
       if (syncProfileToLocal || this.settings.nick === 'Oyuncu') {
         this.settings.nick = this.accountUser.username;
@@ -14246,6 +14248,92 @@ class Mrtcade {
     );
   }
 
+  private getLibraryKeysUpdatedAt(): number {
+    try {
+      return Number(localStorage.getItem('mrtcade.libraryKeys.updatedAt.v1') || '0') || 0;
+    } catch {
+      return 0;
+    }
+  }
+
+  private setLibraryKeysUpdatedAt(ts: number): void {
+    try {
+      localStorage.setItem('mrtcade.libraryKeys.updatedAt.v1', String(Math.max(0, Math.floor(ts))));
+    } catch {}
+  }
+
+  private libraryKeysEqual(a: SavedLibraryKey[], b: SavedLibraryKey[]): boolean {
+    if (a.length !== b.length) return false;
+    const toSet = (list: SavedLibraryKey[]) =>
+      new Set(list.map((k) => `${k.key.toLowerCase()}@${(k.serverUrl || '').toLowerCase()}`));
+    const sa = toSet(a);
+    const sb = toSet(b);
+    if (sa.size !== sb.size) return false;
+    for (const id of sa) if (!sb.has(id)) return false;
+    return true;
+  }
+
+  private mergeLibraryKeyLists(a: SavedLibraryKey[], b: SavedLibraryKey[]): SavedLibraryKey[] {
+    const map = new Map<string, SavedLibraryKey>();
+    for (const item of [...a, ...b]) {
+      if (!item || typeof item.key !== 'string' || !item.key.trim()) continue;
+      const key = item.key.trim();
+      const serverUrl = (item.serverUrl || '').trim();
+      const id = `${key.toLowerCase()}@${serverUrl.toLowerCase()}`;
+      const prev = map.get(id);
+      if (!prev || (Number(item.addedAt) || 0) >= (Number(prev.addedAt) || 0)) {
+        map.set(id, { ...item, key, serverUrl, addedAt: Number(item.addedAt) || Date.now() });
+      }
+    }
+    return Array.from(map.values()).slice(0, 40);
+  }
+
+  private async pushLibraryKeysToAccount(): Promise<void> {
+    if (!this.account.getToken()) return;
+    try {
+      const res = await this.account.syncLibraryKeys(this.settings.libraryKeys || []);
+      this.setLibraryKeysUpdatedAt(res.libraryKeysUpdatedAt);
+    } catch {}
+  }
+
+  private syncLibraryKeysWithAccount(serverKeys?: SavedLibraryKey[], serverUpdatedAt?: number): void {
+    const server = Array.isArray(serverKeys) ? serverKeys : [];
+    const srvAt = Number(serverUpdatedAt) || 0;
+    const local = Array.isArray(this.settings.libraryKeys) ? this.settings.libraryKeys : [];
+    const locAt = this.getLibraryKeysUpdatedAt();
+    if (srvAt === 0) {
+      if (local.length > 0) {
+        this.setLibraryKeysUpdatedAt(Date.now());
+        void this.pushLibraryKeysToAccount();
+      }
+      return;
+    }
+    if (locAt === 0 && local.length > 0) {
+      const merged = this.mergeLibraryKeyLists(local, server);
+      const localChanged = !this.libraryKeysEqual(local, merged);
+      const serverNeedsPush = !this.libraryKeysEqual(server, merged);
+      if (localChanged) {
+        this.settings.libraryKeys = merged;
+        saveSettings(this.settings);
+      }
+      this.setLibraryKeysUpdatedAt(serverNeedsPush ? Date.now() : srvAt);
+      if (serverNeedsPush) void this.pushLibraryKeysToAccount();
+      if (localChanged) void this.hydrateLibraryKeys();
+      return;
+    }
+    if (srvAt > locAt) {
+      const changed = !this.libraryKeysEqual(local, server);
+      if (changed) {
+        this.settings.libraryKeys = server.map((k) => ({ ...k }));
+        saveSettings(this.settings);
+      }
+      this.setLibraryKeysUpdatedAt(srvAt);
+      if (changed) void this.hydrateLibraryKeys();
+    } else if (locAt > srvAt && !this.libraryKeysEqual(local, server)) {
+      void this.pushLibraryKeysToAccount();
+    }
+  }
+
   private bindLibraryKeys(): void {
     document.getElementById('btn-flib-add-key')?.addEventListener('click', () => {
       if (this.flashLibDialog.open) this.flashLibDialog.close();
@@ -14254,7 +14342,11 @@ class Mrtcade {
     });
 
     document.getElementById('btn-libkeys-refresh')?.addEventListener('click', () => {
-      void this.hydrateLibraryKeys();
+      if (this.account.getToken()) {
+        void this.refreshAccountState(false).then(() => this.hydrateLibraryKeys());
+      } else {
+        void this.hydrateLibraryKeys();
+      }
     });
 
     document.getElementById('app-libkey-form')?.addEventListener('submit', async (e) => {
@@ -14283,6 +14375,8 @@ class Mrtcade {
         if (existingIdx >= 0) this.settings.libraryKeys[existingIdx] = entry;
         else this.settings.libraryKeys.unshift(entry);
         saveSettings(this.settings);
+        this.setLibraryKeysUpdatedAt(Date.now());
+        void this.pushLibraryKeysToAccount();
 
         this.mountedLibraries = [
           col,
@@ -14397,6 +14491,8 @@ class Mrtcade {
           (x) => !(x.key.toLowerCase() === k.key.toLowerCase() && (x.serverUrl || '') === (k.serverUrl || '')),
         );
         saveSettings(this.settings);
+        this.setLibraryKeysUpdatedAt(Date.now());
+        void this.pushLibraryKeysToAccount();
         this.mountedLibraries = this.mountedLibraries.filter(
           (m) => !(m.key.toLowerCase() === k.key.toLowerCase() && (m.serverUrl || '') === (k.serverUrl || '')),
         );

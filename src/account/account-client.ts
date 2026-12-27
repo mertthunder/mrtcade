@@ -186,9 +186,21 @@ export interface RoomHistoryEntry {
   closedAt: number;
 }
 
+export interface SyncedLibraryKey {
+  key: string;
+  serverUrl: string;
+  name?: string;
+  author?: string;
+  description?: string;
+  accent?: string;
+  addedAt: number;
+}
+
 export interface MePayload {
   authenticated: boolean;
   user: MrtcadeUser | null;
+  libraryKeys?: SyncedLibraryKey[];
+  libraryKeysUpdatedAt?: number;
   trophies: MrtcadeTrophy[];
   unlockedTrophies: number;
   friendsSummary?: { total: number; online: number; incoming: number };
@@ -388,6 +400,20 @@ export class AccountClient {
   }): Promise<MrtcadeUser> {
     const res = await this.api<{ ok: boolean; user: MrtcadeUser }>('/api/user/profile', 'POST', patch);
     return res.user;
+  }
+
+  public async syncLibraryKeys(
+    libraryKeys: SyncedLibraryKey[],
+  ): Promise<{ libraryKeys: SyncedLibraryKey[]; libraryKeysUpdatedAt: number }> {
+    const res = await this.api<{
+      ok: boolean;
+      libraryKeys?: SyncedLibraryKey[];
+      libraryKeysUpdatedAt?: number;
+    }>('/api/user/profile', 'POST', { libraryKeys });
+    return {
+      libraryKeys: Array.isArray(res.libraryKeys) ? res.libraryKeys : [],
+      libraryKeysUpdatedAt: Number(res.libraryKeysUpdatedAt) || Date.now(),
+    };
   }
 
   public async postProfileComment(userId: string, text: string): Promise<ProfileCommentEntry> {
