@@ -64,12 +64,13 @@ jobs:
 
       - name: Build Android APK (Signed Release when Keystore Configured, Debug Fallback Otherwise)
         env:
-          MRTCADE_VERSION_CODE: ${{ 342 + github.run_number }}
           ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
           MRTCADE_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
           MRTCADE_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           MRTCADE_KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
         run: |
+          export MRTCADE_VERSION_CODE=$((342 + GITHUB_RUN_NUMBER))
+          echo "Using MRTCADE_VERSION_CODE=${MRTCADE_VERSION_CODE}"
           mkdir -p dist-apk
           cd android
           sed -i 's/\r$//' gradlew
