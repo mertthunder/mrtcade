@@ -78,14 +78,26 @@ jobs:
           chmod +x gradlew
 
           if [ -n "$ANDROID_KEYSTORE_B64" ]; then
-            printf '%s' "$ANDROID_KEYSTORE_B64" | tr -d '[:space:]' | base64 -d > /tmp/mrtcade-release.keystore
-            keytool -list -keystore /tmp/mrtcade-release.keystore -storepass "$MRTCADE_KEYSTORE_PASS" >/dev/null
+            CLEAN_B64="$(printf '%s' "$ANDROID_KEYSTORE_B64" | tr -d '[:space:]')"
+            MRTCADE_KEYSTORE_PASS="$(printf '%s' "$MRTCADE_KEYSTORE_PASS" | xargs)"
+            MRTCADE_KEY_ALIAS="$(printf '%s' "$MRTCADE_KEY_ALIAS" | xargs)"
+            MRTCADE_KEY_PASS="$(printf '%s' "$MRTCADE_KEY_PASS" | xargs)"
+            export MRTCADE_KEYSTORE_PASS MRTCADE_KEY_ALIAS MRTCADE_KEY_PASS
+            if ! printf '%s' "$CLEAN_B64" | base64 -d > /tmp/mrtcade-release.keystore 2>/tmp/b64err.txt; then
+              echo "::error::Keystore base64 decode failed (b64_len=${#CLEAN_B64}): $(tr '\n' ' ' < /tmp/b64err.txt)"
+              exit 1
+            fi
+            KS_BYTES="$(wc -c < /tmp/mrtcade-release.keystore)"
+            if ! keytool -list -keystore /tmp/mrtcade-release.keystore -storepass "$MRTCADE_KEYSTORE_PASS" >/dev/null 2>/tmp/kterr.txt; then
+              echo "::error::keytool failed (b64_len=${#CLEAN_B64}, ks_bytes=${KS_BYTES}, pass_len=${#MRTCADE_KEYSTORE_PASS}, alias_len=${#MRTCADE_KEY_ALIAS}, kpass_len=${#MRTCADE_KEY_PASS}): $(tr '\n' ' ' < /tmp/kterr.txt)"
+              exit 1
+            fi
             export MRTCADE_KEYSTORE_PATH="/tmp/mrtcade-release.keystore"
             ./gradlew assembleRelease --no-daemon
             cp app/build/outputs/apk/release/app-release.apk ../dist-apk/mrtcade-android-beta.apk
             echo "Built SIGNED RELEASE APK (versionCode=${MRTCADE_VERSION_CODE}) -> mrtcade-android-beta.apk"
           else
-            echo "::warning::ANDROID_KEYSTORE_B64 secret not configured — building unsigned/debug fallback APK. Configure ANDROID_KEYSTORE_B64, MRTCADE_KEYSTORE_PASS, MRTCADE_KEY_ALIAS, MRTCADE_KEY_PASS for permanent release signing and in-place updates."
+            echo "::warning::ANDROID_KEYSTORE_B64 secret not configured — building unsigned/debug fallback APK. Configure ANDROID_KEYSTORE_B64, ANDROID_KEYSTORE_PASS, ANDROID_KEY_ALIAS, ANDROID_KEY_PASS for permanent release signing and in-place updates."
             ./gradlew assembleDebug --no-daemon
             cp app/build/outputs/apk/debug/app-debug.apk ../dist-apk/mrtcade-android-beta.apk
             ./gradlew assembleRelease --no-daemon
