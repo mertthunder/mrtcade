@@ -88,6 +88,11 @@ export class P2PFriendChatManager {
   private onIncomingCb?: (peerId: string, peerName: string, text: string) => void;
   private onRoomInviteCb?: (invite: IncomingRoomInvite) => void;
   private onDeviceSyncCb?: (fromClientId: string, signal: any) => void;
+  private pendingDeviceSyncSignals: Array<{ targetClientId: string; signal: any }> = [];
+
+  public getIceServers(): RTCIceServer[] {
+    return this.iceServers.length ? this.iceServers : DEFAULT_STUN;
+  }
 
   public setOnDeviceSyncSignal(cb: (fromClientId: string, signal: any) => void): void {
     this.onDeviceSyncCb = cb;
@@ -96,6 +101,10 @@ export class P2PFriendChatManager {
   public sendDeviceSyncSignal(targetClientId: string, signal: any): void {
     if (!targetClientId || !signal) return;
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+      if (this.pendingDeviceSyncSignals.length >= 64) {
+        this.pendingDeviceSyncSignals.shift();
+      }
+      this.pendingDeviceSyncSignals.push({ targetClientId, signal });
       this.openWs();
       return;
     }
@@ -253,6 +262,17 @@ export class P2PFriendChatManager {
             platform: detectPlatform(),
           }));
         } catch {}
+        while (this.pendingDeviceSyncSignals.length > 0 && ws.readyState === WebSocket.OPEN) {
+          const item = this.pendingDeviceSyncSignals.shift();
+          if (!item) break;
+          try {
+            ws.send(JSON.stringify({
+              type: 'DEVICE_SYNC_SIGNAL',
+              targetClientId: item.targetClientId,
+              signal: item.signal,
+            }));
+          } catch {}
+        }
         if (this.pingTimer !== null) clearInterval(this.pingTimer);
         this.pingTimer = window.setInterval(() => {
           if (ws.readyState === WebSocket.OPEN) {

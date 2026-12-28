@@ -15513,39 +15513,246 @@ class Mrtcade {
     const devPills = document.getElementById('dev-pills');
     const devStatus = document.getElementById('dev-status');
     const devRemoteGrid = document.getElementById('dev-remote-grid');
-    const devSendGameSel = document.getElementById('dev-send-game') as HTMLSelectElement | null;
-    const devSendSlotSel = document.getElementById('dev-send-slot') as HTMLSelectElement | null;
     const btnDevRefresh = document.getElementById('btn-dev-refresh');
-    const btnDevSend = document.getElementById('btn-dev-send') as HTMLButtonElement | null;
+    const btnDevModePull = document.getElementById('btn-dev-mode-pull');
+    const btnDevModeSend = document.getElementById('btn-dev-mode-send');
+    const btnDevRetry = document.getElementById('btn-dev-retry');
+    const devProgWrap = document.getElementById('dev-progress-wrap');
+    const devProgFill = document.getElementById('dev-progress-fill');
+    const devSelPanel = document.getElementById('dev-selected-panel');
+    const devSelTitle = document.getElementById('dev-sel-title');
+    const devSelMeta = document.getElementById('dev-sel-meta');
+    const devSelItems = document.getElementById('dev-sel-items');
+    const btnDevSelClose = document.getElementById('btn-dev-sel-close');
+    const btnDevTransferSelected = document.getElementById('btn-dev-transfer-selected') as HTMLButtonElement | null;
+    const btnDevTransferAll = document.getElementById('btn-dev-transfer-all') as HTMLButtonElement | null;
+
+    let devMode: 'pull' | 'send' = 'pull';
+    let remoteGames: DeviceCatalogEntry[] = [];
+    let localGames: DeviceCatalogEntry[] = [];
+    let selectedGameHash = '';
+    let devProgHideTimer: number | null = null;
+
+    const fmtBytes = (bytes: number): string => {
+      if (!bytes || bytes <= 0) return '0 KB';
+      if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+      return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+    };
+
+    const updateDevProgress = (pct: number) => {
+      if (!devProgWrap || !devProgFill) return;
+      if (devProgHideTimer !== null) {
+        clearTimeout(devProgHideTimer);
+        devProgHideTimer = null;
+      }
+      devProgWrap.classList.remove('hidden');
+      devProgFill.style.width = `${Math.max(0, Math.min(100, pct))}%`;
+      if (pct >= 100) {
+        devProgHideTimer = window.setTimeout(() => {
+          devProgWrap.classList.add('hidden');
+          devProgFill.style.width = '0%';
+          devProgHideTimer = null;
+        }, 1200);
+      }
+    };
+
+    const getActiveDevice = (): AccountOnlineDevice | null =>
+      this.onlineSyncDevices.find((d) => d.clientId === this.selectedSyncDeviceId) ||
+      this.onlineSyncDevices[0] ||
+      null;
+
+    const buildLocalCatalog = async (): Promise<DeviceCatalogEntry[]> => {
+      const metas = await romCache.listMeta().catch(() => []);
+      const out: DeviceCatalogEntry[] = [];
+      for (const m of metas) {
+        const slots = await romCache.listStateSlots(m.hash).catch(() => []);
+        out.push({
+          hash: m.hash,
+          name: m.name,
+          displayTitle: m.displayTitle || m.name.replace(/\.[^.]+$/, ''),
+          consoleType: m.consoleType,
+          size: m.size,
+          playTimeSec: m.playTimeSec || 0,
+          saveSlots: slots.map((s) => s.slot),
+          saveSlotDetails: slots.map((s) => ({
+            slot: s.slot,
+            size: s.size || 0,
+            savedAt: s.savedAt || 0,
+          })),
+        });
+      }
+      return out;
+    };
+
+    const renderSelectedGamePanel = () => {
+      if (!devSelPanel || !devSelTitle || !devSelMeta || !devSelItems) return;
+      const list = devMode === 'pull' ? remoteGames : localGames;
+      const game = list.find((g) => g.hash === selectedGameHash);
+      if (!game) {
+        devSelPanel.classList.add('hidden');
+        return;
+      }
+      const activeDev = getActiveDevice();
+      const details =
+        game.saveSlotDetails && game.saveSlotDetails.length
+          ? game.saveSlotDetails
+          : (game.saveSlots || []).map((slot) => ({ slot, size: 0, savedAt: 0 }));
+
+      devSelPanel.classList.remove('hidden');
+      devSelTitle.textContent = game.displayTitle || game.name;
+      const dirLabel = devMode === 'pull'
+        ? (activeDev ? `Pull from ${activeDev.deviceName}` : 'Select an online device to pull')
+        : (activeDev ? `Send to ${activeDev.deviceName}` : 'Select an online device to send');
+      devSelMeta.textContent = `${game.consoleType.toUpperCase()} · ${fmtBytes(game.size)} · ${details.length} save(s) · ${dirLabel}`;
+
+      devSelItems.innerHTML = '';
+      const romLabel = document.createElement('label');
+      romLabel.className = 'ws-dev-check-item';
+      const romChk = document.createElement('input');
+      romChk.type = 'checkbox';
+      romChk.checked = true;
+      romChk.dataset.kind = 'rom';
+      const romTxt = document.createElement('span');
+      const romStrong = document.createElement('strong');
+      romStrong.textContent = 'Game ROM';
+      const romSmall = document.createElement('small');
+      romSmall.textContent = `${game.name} · ${fmtBytes(game.size)}`;
+      romTxt.append(romStrong, romSmall);
+      romLabel.append(romChk, romTxt);
+      devSelItems.appendChild(romLabel);
+
+      if (!details.length) {
+        const emptySaves = document.createElement('div');
+        emptySaves.className = 'hint';
+        emptySaves.style.cssText = 'display:flex;align-items:center;padding:8px 10px;';
+        emptySaves.textContent = 'No save states for this game.';
+        devSelItems.appendChild(emptySaves);
+      } else {
+        for (const s of details) {
+          const sLabel = document.createElement('label');
+          sLabel.className = 'ws-dev-check-item';
+          const sChk = document.createElement('input');
+          sChk.type = 'checkbox';
+          sChk.checked = true;
+          sChk.dataset.kind = 'save';
+          sChk.dataset.slot = String(s.slot);
+          const sTxt = document.createElement('span');
+          const sStrong = document.createElement('strong');
+          sStrong.textContent = `Save Slot #${s.slot}`;
+          const sSmall = document.createElement('small');
+          const dateTxt = s.savedAt ? new Date(s.savedAt).toLocaleDateString() : '';
+          sSmall.textContent = [s.size ? fmtBytes(s.size) : '', dateTxt].filter(Boolean).join(' · ') || 'Saved state';
+          sTxt.append(sStrong, sSmall);
+          sLabel.append(sChk, sTxt);
+          devSelItems.appendChild(sLabel);
+        }
+      }
+
+      if (btnDevTransferSelected) {
+        btnDevTransferSelected.textContent = devMode === 'pull' ? 'Pull Selected' : 'Send Selected';
+        btnDevTransferSelected.disabled = !activeDev;
+      }
+      if (btnDevTransferAll) {
+        btnDevTransferAll.textContent = devMode === 'pull' ? 'Pull Game + All Saves' : 'Send Game + All Saves';
+        btnDevTransferAll.classList.toggle('hidden', details.length === 0);
+        btnDevTransferAll.disabled = !activeDev;
+      }
+    };
+
+    const renderDevGamesGrid = () => {
+      if (!devRemoteGrid) return;
+      devRemoteGrid.innerHTML = '';
+      const list = devMode === 'pull' ? remoteGames : localGames;
+      const activeDev = getActiveDevice();
+      if (devMode === 'pull' && !activeDev) {
+        devRemoteGrid.innerHTML = '<div class="hint">Sign in on 2+ devices (PC / Android) and select an online device above to pull games.</div>';
+        renderSelectedGamePanel();
+        return;
+      }
+      if (!list.length) {
+        devRemoteGrid.innerHTML =
+          devMode === 'pull'
+            ? '<div class="hint">No cached games found on that device yet.</div>'
+            : '<div class="hint">No cached games on this device yet.</div>';
+        renderSelectedGamePanel();
+        return;
+      }
+      for (const g of list) {
+        const card = document.createElement('div');
+        card.className = 'gcard' + (selectedGameHash === g.hash ? ' dev-selected' : '');
+        card.style.cursor = 'pointer';
+        card.addEventListener('click', () => {
+          selectedGameHash = g.hash;
+          devRemoteGrid.querySelectorAll('.gcard').forEach((c) => c.classList.remove('dev-selected'));
+          card.classList.add('dev-selected');
+          renderSelectedGamePanel();
+          devSelPanel?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        });
+        const body = document.createElement('div');
+        body.className = 'gcard-body';
+        body.style.padding = '12px';
+        const title = document.createElement('div');
+        title.className = 'gcard-title';
+        title.textContent = g.displayTitle || g.name;
+        const meta = document.createElement('div');
+        meta.className = 'gcard-meta';
+        const saveCount = (g.saveSlotDetails?.length ?? g.saveSlots?.length ?? 0);
+        meta.textContent = `${g.consoleType.toUpperCase()} · ${fmtBytes(g.size)} · ${saveCount ? `${saveCount} save(s)` : 'No saves'}`;
+        const hintEl = document.createElement('div');
+        hintEl.className = 'hint';
+        hintEl.style.marginTop = '6px';
+        hintEl.textContent = selectedGameHash === g.hash ? 'Selected — choose ROM / saves above' : 'Click to choose ROM & saves';
+        body.append(title, meta, hintEl);
+        card.appendChild(body);
+        devRemoteGrid.appendChild(card);
+      }
+      renderSelectedGamePanel();
+    };
+
+    const setDevMode = (mode: 'pull' | 'send') => {
+      devMode = mode;
+      selectedGameHash = '';
+      btnDevModePull?.classList.toggle('active', mode === 'pull');
+      btnDevModePull?.setAttribute('aria-selected', String(mode === 'pull'));
+      btnDevModeSend?.classList.toggle('active', mode === 'send');
+      btnDevModeSend?.setAttribute('aria-selected', String(mode === 'send'));
+      if (mode === 'send') {
+        void (async () => {
+          localGames = await buildLocalCatalog();
+          renderDevGamesGrid();
+          const activeDev = getActiveDevice();
+          if (devStatus) {
+            devStatus.textContent = activeDev
+              ? `Select a game from this device to send to ${activeDev.deviceName}.`
+              : 'Select an online target device above to send games or saves.';
+          }
+        })();
+      } else {
+        btnDevRetry?.classList.add('hidden');
+        renderDevGamesGrid();
+        const activeDev = getActiveDevice();
+        if (devStatus) {
+          devStatus.textContent = activeDev
+            ? `${remoteGames.length} cached games on ${activeDev.deviceName} (${activeDev.platform.toUpperCase()})`
+            : 'No other online devices signed into your account right now.';
+        }
+      }
+    };
 
     const deviceSync = new DeviceSyncManager(
       this.resolveEffectiveServerUrl() || 'https://mrtcade.online',
       () => this.account.getToken() || '',
       (targetClientId, signal) => this.p2pChat.sendDeviceSyncSignal(targetClientId, signal),
       {
+        getIceServers: () => this.p2pChat.getIceServers(),
         onProgress: (dir, name, pct) => {
           const msg = dir === 'send' ? `Sending "${name}"… ${pct}%` : `Receiving "${name}" from your other device… ${pct}%`;
           if (transferStatus) transferStatus.textContent = msg;
           if (devStatus) devStatus.textContent = msg;
+          updateDevProgress(pct);
           this.setStatus(msg, 'ok');
         },
-        onCatalogRequested: async () => {
-          const metas = await romCache.listMeta().catch(() => []);
-          const out: DeviceCatalogEntry[] = [];
-          for (const m of metas) {
-            const slots = await romCache.listStateSlots(m.hash).catch(() => []);
-            out.push({
-              hash: m.hash,
-              name: m.name,
-              displayTitle: m.displayTitle || m.name.replace(/\.[^.]+$/, ''),
-              consoleType: m.consoleType,
-              size: m.size,
-              playTimeSec: m.playTimeSec || 0,
-              saveSlots: slots.map((s) => s.slot),
-            });
-          }
-          return out;
-        },
+        onCatalogRequested: async () => buildLocalCatalog(),
         onGameRequested: async (fromClientId, romHash) => {
           const rom = await romCache.get(romHash);
           if (rom?.data?.byteLength) {
@@ -15568,15 +15775,26 @@ class Mrtcade {
               const slot = Math.max(1, Math.min(5, Number(extra?.slot || 1)));
               if (!rHash) return;
               await romCache.saveStateSlot(rHash, slot, bytes, '', 0);
-              const msg = `Received Save Slot ${slot} (${(bytes.byteLength / 1024).toFixed(0)} KB) from your other device!`;
+              const msg = `Received Save Slot #${slot} (${fmtBytes(bytes.byteLength)}) from your other device!`;
               if (devStatus) devStatus.textContent = msg;
               this.setStatus(msg, 'ok');
+              if (devMode === 'send') {
+                localGames = await buildLocalCatalog();
+                renderDevGamesGrid();
+              }
               return;
             }
             const ext = name.split('.').pop()?.toLowerCase() || 'nes';
             const conMap: Record<string, ConsoleType> = {
-              nes: 'nes', sfc: 'snes', smc: 'snes', gba: 'gba', gbc: 'gba', gb: 'gba',
-              md: 'sega', gen: 'sega', bin: 'ps1', chd: 'ps1', cue: 'ps1', iso: 'ps1', swf: 'flash',
+              nes: 'nes',
+              sfc: 'snes', smc: 'snes',
+              gba: 'gba', gbc: 'gba', gb: 'gba',
+              md: 'sega', gen: 'sega', smd: 'sega',
+              n64: 'n64', z64: 'n64', v64: 'n64',
+              bin: 'ps1', chd: 'ps1', cue: 'ps1', iso: 'ps1', pbp: 'ps1',
+              cso: 'psp',
+              swf: 'flash',
+              html: 'web', htm: 'web',
             };
             const hash = sha256 || (await computeSha256Hex(bytes));
             await romCache.put({
@@ -15590,6 +15808,10 @@ class Mrtcade {
             this.setStatus(`Received "${name}" from your other device — ready in Library!`, 'ok');
             if (transferStatus) transferStatus.textContent = `Received "${name}" and saved to Library!`;
             if (devStatus) devStatus.textContent = `Received "${name}" and saved to Library!`;
+            if (devMode === 'send') {
+              localGames = await buildLocalCatalog();
+              renderDevGamesGrid();
+            }
           } catch (e: any) {
             this.setStatus(`Failed to save received file: ${e?.message || e}`, 'err');
           }
@@ -15604,143 +15826,153 @@ class Mrtcade {
 
     const loadRemoteDeviceCatalog = async (dev: AccountOnlineDevice) => {
       this.selectedSyncDeviceId = dev.clientId;
-      if (devRemoteGrid) devRemoteGrid.innerHTML = '<div class="hint">Connecting peer-to-peer to fetch games &amp; save states…</div>';
+      btnDevRetry?.classList.add('hidden');
+      if (devMode === 'pull' && devRemoteGrid) {
+        devRemoteGrid.innerHTML = '<div class="hint">Connecting peer-to-peer to fetch games &amp; save states…</div>';
+      }
       if (devStatus) devStatus.textContent = `Fetching library from ${dev.deviceName}…`;
       try {
-        const games = await deviceSync.requestCatalog(dev.clientId);
-        if (devStatus) devStatus.textContent = `${games.length} cached games found on ${dev.deviceName} (${dev.platform.toUpperCase()})`;
-        if (!devRemoteGrid) return;
-        devRemoteGrid.innerHTML = '';
-        if (!games.length) {
-          devRemoteGrid.innerHTML = '<div class="hint">No cached games on that device yet.</div>';
-          return;
+        remoteGames = await deviceSync.requestCatalog(dev.clientId);
+        if (devStatus) devStatus.textContent = `${remoteGames.length} cached games found on ${dev.deviceName} (${dev.platform.toUpperCase()}) — click a game to choose ROM & saves.`;
+        if (devMode === 'pull') renderDevGamesGrid();
+        else renderSelectedGamePanel();
+      } catch (e: any) {
+        remoteGames = [];
+        btnDevRetry?.classList.remove('hidden');
+        if (devStatus) devStatus.textContent = `Could not reach ${dev.deviceName}: ${e?.message || e}`;
+        if (devMode === 'pull' && devRemoteGrid) {
+          devRemoteGrid.innerHTML = '<div class="hint">Device unreachable over P2P. Keep both devices online and click Reconnect.</div>';
         }
-        for (const g of games) {
-          const card = document.createElement('div');
-          card.className = 'gcard';
-          card.style.cursor = 'default';
-          const body = document.createElement('div');
-          body.className = 'gcard-body';
-          body.style.padding = '12px';
-          const title = document.createElement('div');
-          title.className = 'gcard-title';
-          title.textContent = g.displayTitle || g.name;
-          const meta = document.createElement('div');
-          meta.className = 'gcard-meta';
-          meta.textContent = `${g.consoleType.toUpperCase()} · ${(g.size / 1024).toFixed(0)} KB${g.saveSlots.length ? ` · ${g.saveSlots.length} save(s)` : ''}`;
-          const acts = document.createElement('div');
-          acts.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;';
-          const pullGameBtn = document.createElement('button');
-          pullGameBtn.type = 'button';
-          pullGameBtn.className = 'btn btn-sm btn-accent';
-          pullGameBtn.textContent = 'Pull Game';
-          pullGameBtn.addEventListener('click', () => {
-            if (devStatus) devStatus.textContent = `Requesting "${g.displayTitle}" from ${dev.deviceName}…`;
-            void deviceSync.requestGame(dev.clientId, g.hash);
-          });
-          acts.appendChild(pullGameBtn);
-          for (const slot of g.saveSlots) {
-            const sb = document.createElement('button');
-            sb.type = 'button';
-            sb.className = 'btn btn-sm';
-            sb.textContent = `Pull Save #${slot}`;
-            sb.addEventListener('click', () => {
-              if (devStatus) devStatus.textContent = `Requesting Save Slot ${slot} for "${g.displayTitle}"…`;
-              void deviceSync.requestSaveState(dev.clientId, g.hash, slot);
-            });
-            acts.appendChild(sb);
+        renderSelectedGamePanel();
+      }
+    };
+
+    const runDeviceTransfer = async (forceAll: boolean) => {
+      const activeDev = getActiveDevice();
+      const list = devMode === 'pull' ? remoteGames : localGames;
+      const game = list.find((g) => g.hash === selectedGameHash);
+      if (!activeDev) {
+        if (devStatus) devStatus.textContent = 'Select an online target device first.';
+        return;
+      }
+      if (!game) {
+        if (devStatus) devStatus.textContent = 'Select a game card first.';
+        return;
+      }
+      let includeRom = forceAll;
+      const slots: number[] = [];
+      if (forceAll) {
+        const allSlots =
+          game.saveSlotDetails && game.saveSlotDetails.length
+            ? game.saveSlotDetails.map((s) => s.slot)
+            : (game.saveSlots || []);
+        slots.push(...allSlots);
+      } else if (devSelItems) {
+        devSelItems.querySelectorAll<HTMLInputElement>('input[type="checkbox"]:checked').forEach((chk) => {
+          if (chk.dataset.kind === 'rom') includeRom = true;
+          else if (chk.dataset.kind === 'save' && chk.dataset.slot) {
+            const n = Number(chk.dataset.slot);
+            if (Number.isFinite(n) && n >= 1) slots.push(n);
           }
-          body.append(title, meta, acts);
-          card.appendChild(body);
-          devRemoteGrid.appendChild(card);
+        });
+      }
+      if (!includeRom && !slots.length) {
+        if (devStatus) devStatus.textContent = 'Select Game ROM or at least one Save Slot.';
+        return;
+      }
+      if (btnDevTransferSelected) btnDevTransferSelected.disabled = true;
+      if (btnDevTransferAll) btnDevTransferAll.disabled = true;
+      try {
+        if (devMode === 'pull') {
+          if (devStatus) devStatus.textContent = `Requesting ${includeRom ? 'ROM' : ''}${includeRom && slots.length ? ' + ' : ''}${slots.length ? `${slots.length} save(s)` : ''} for "${game.displayTitle}" from ${activeDev.deviceName}…`;
+          await deviceSync.requestGameAndSaves(activeDev.clientId, game.hash, includeRom, slots);
+        } else {
+          if (includeRom) {
+            const rom = await romCache.get(game.hash);
+            if (!rom?.data?.byteLength) throw new Error('ROM data not found locally.');
+            await deviceSync.sendFile(activeDev.clientId, 'rom', rom.name, rom.data, rom.hash);
+          }
+          for (const slotNum of slots) {
+            const st = await romCache.loadStateSlot(game.hash, slotNum);
+            if (!st?.bytes?.byteLength) throw new Error(`Save Slot #${slotNum} is empty for that game.`);
+            await deviceSync.sendFile(activeDev.clientId, 'save', `save_slot_${slotNum}.state`, st.bytes, game.hash, {
+              slot: slotNum,
+              romHash: game.hash,
+            });
+          }
+          if (devStatus) devStatus.textContent = `Sent selected items for "${game.displayTitle}" to ${activeDev.deviceName}!`;
         }
       } catch (e: any) {
-        if (devStatus) devStatus.textContent = `Could not reach ${dev.deviceName}: ${e?.message || e}`;
-        if (devRemoteGrid) devRemoteGrid.innerHTML = '<div class="hint">Device unreachable over P2P. Keep both devices online and signed in.</div>';
+        if (devStatus) devStatus.textContent = `Transfer failed: ${e?.message || e}`;
+        btnDevRetry?.classList.remove('hidden');
+      } finally {
+        if (btnDevTransferSelected) btnDevTransferSelected.disabled = false;
+        if (btnDevTransferAll) btnDevTransferAll.disabled = false;
       }
     };
 
     const refreshDevicesPage = async () => {
       deviceSync.setBaseUrl(this.resolveEffectiveServerUrl() || 'https://mrtcade.online');
-      const metas = await romCache.listMeta().catch(() => []);
-      if (devSendGameSel) {
-        devSendGameSel.innerHTML = '';
-        if (!metas.length) {
-          devSendGameSel.add(new Option('No cached games on this device', ''));
-        } else {
-          for (const m of metas) {
-            devSendGameSel.add(new Option(`${m.displayTitle || m.name} (${m.consoleType.toUpperCase()})`, m.hash));
-          }
-        }
-      }
+      btnDevRetry?.classList.add('hidden');
+      localGames = await buildLocalCatalog();
       if (devPills) {
         devPills.innerHTML = '';
         if (!this.account.getToken()) {
+          this.onlineSyncDevices = [];
+          remoteGames = [];
           devPills.innerHTML = '<div class="hint">Sign in with your mrtcade account to see your other PC &amp; Android devices.</div>';
+          renderDevGamesGrid();
           return;
         }
         const myCid = getClientId();
         const devs = (await deviceSync.listOnlineDevices().catch(() => [])).filter((d) => d.clientId !== myCid);
         this.onlineSyncDevices = devs;
         if (!devs.length) {
+          remoteGames = [];
+          selectedGameHash = '';
           devPills.innerHTML = '<div class="hint">No other online devices signed into your account right now.</div>';
-          if (devRemoteGrid) devRemoteGrid.innerHTML = '';
+          renderDevGamesGrid();
+          if (devStatus) devStatus.textContent = 'Keep another PC or Android device signed into your account to pull or send games.';
           return;
         }
+        const activeDev = devs.find((d) => d.clientId === this.selectedSyncDeviceId) || devs[0];
+        this.selectedSyncDeviceId = activeDev.clientId;
         for (const d of devs) {
           const btn = document.createElement('button');
           btn.type = 'button';
-          btn.className = 'ws-device-pill' + (this.selectedSyncDeviceId === d.clientId ? ' active' : '');
+          btn.className = 'ws-device-pill' + (activeDev.clientId === d.clientId ? ' active' : '');
           btn.textContent = `${d.deviceName} · ${d.platform.toUpperCase()}`;
           btn.addEventListener('click', () => {
             devPills.querySelectorAll('.ws-device-pill').forEach((x) => x.classList.remove('active'));
             btn.classList.add('active');
+            selectedGameHash = '';
             void loadRemoteDeviceCatalog(d);
           });
           devPills.appendChild(btn);
         }
-        const activeDev = devs.find((d) => d.clientId === this.selectedSyncDeviceId) || devs[0];
-        if (activeDev) {
-          devPills.querySelector<HTMLButtonElement>('.ws-device-pill')?.classList.add('active');
-          void loadRemoteDeviceCatalog(activeDev);
-        }
+        if (devMode === 'send') renderDevGamesGrid();
+        void loadRemoteDeviceCatalog(activeDev);
       }
     };
     this.refreshDevicesUiFn = refreshDevicesPage;
     btnDevRefresh?.addEventListener('click', () => void refreshDevicesPage());
-    btnDevSend?.addEventListener('click', async () => {
-      const targetCid = this.selectedSyncDeviceId || this.onlineSyncDevices[0]?.clientId || '';
-      const romHash = devSendGameSel?.value || '';
-      const slotVal = devSendSlotSel?.value || 'rom';
-      if (!targetCid) {
-        if (devStatus) devStatus.textContent = 'Select an online target device first.';
-        return;
-      }
-      if (!romHash) {
-        if (devStatus) devStatus.textContent = 'Select a local game first.';
-        return;
-      }
-      btnDevSend.disabled = true;
-      try {
-        if (slotVal === 'rom') {
-          const rom = await romCache.get(romHash);
-          if (!rom?.data?.byteLength) throw new Error('ROM data not found locally.');
-          await deviceSync.sendFile(targetCid, 'rom', rom.name, rom.data, rom.hash);
-        } else {
-          const slotNum = Number(slotVal);
-          const st = await romCache.loadStateSlot(romHash, slotNum);
-          if (!st?.bytes?.byteLength) throw new Error(`Save Slot ${slotNum} is empty for that game.`);
-          await deviceSync.sendFile(targetCid, 'save', `save_slot_${slotNum}.state`, st.bytes, romHash, {
-            slot: slotNum,
-            romHash,
-          });
-        }
-      } catch (e: any) {
-        if (devStatus) devStatus.textContent = `Send failed: ${e?.message || e}`;
-      } finally {
-        btnDevSend.disabled = false;
-      }
+    btnDevModePull?.addEventListener('click', () => setDevMode('pull'));
+    btnDevModeSend?.addEventListener('click', () => setDevMode('send'));
+    btnDevSelClose?.addEventListener('click', () => {
+      selectedGameHash = '';
+      renderDevGamesGrid();
     });
+    btnDevRetry?.addEventListener('click', () => {
+      const activeDev = getActiveDevice();
+      if (!activeDev) {
+        void refreshDevicesPage();
+        return;
+      }
+      deviceSync.resetPeer(activeDev.clientId);
+      void loadRemoteDeviceCatalog(activeDev);
+    });
+    btnDevTransferSelected?.addEventListener('click', () => void runDeviceTransfer(false));
+    btnDevTransferAll?.addEventListener('click', () => void runDeviceTransfer(true));
 
     const refreshTransferUi = async () => {
       deviceSync.setBaseUrl(this.resolveEffectiveServerUrl() || 'https://mrtcade.online');

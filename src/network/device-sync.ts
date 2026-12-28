@@ -12,6 +12,12 @@ export interface AccountOnlineDevice {
   online: boolean;
 }
 
+export interface DeviceSaveSlotDetail {
+  slot: number;
+  size: number;
+  savedAt: number;
+}
+
 export interface DeviceCatalogEntry {
   hash: string;
   name: string;
@@ -20,9 +26,11 @@ export interface DeviceCatalogEntry {
   size: number;
   playTimeSec: number;
   saveSlots: number[];
+  saveSlotDetails?: DeviceSaveSlotDetail[];
 }
 
 export interface DeviceSyncCallbacks {
+  getIceServers?: () => RTCIceServer[];
   onProgress?: (dir: 'send' | 'recv', name: string, pct: number) => void;
   onFileReceived?: (
     kind: 'rom' | 'save',
@@ -36,7 +44,13 @@ export interface DeviceSyncCallbacks {
   onSaveRequested?: (fromClientId: string, romHash: string, slot: number) => Promise<void>;
 }
 
+const DEFAULT_STUN: RTCIceServer[] = [
+  { urls: 'stun:stun.l.google.com:19302' },
+  { urls: 'stun:stun.cloudflare.com:3478' },
+];
+
 const CHUNK_SIZE = 16 * 1024;
+const OPEN_TIMEOUT_MS = 15_000;
 
 export class DeviceSyncManager {
   private baseUrl: string;
@@ -45,7 +59,9 @@ export class DeviceSyncManager {
   private cb: DeviceSyncCallbacks;
   private pcs = new Map<string, RTCPeerConnection>();
   private dcs = new Map<string, RTCDataChannel>();
-  private catalogWaiters = new Map<string, Array<(games: DeviceCatalogEntry[]) => void>>();
+  private pendingIce = new Map<string, RTCIceCandidateInit[]>();
+  private catalogWaiters = new Map<string, Array<{ resolve: (games: DeviceCatalogEntry[]) => void; reject: (err: Error) => void }>>();
+  private sendQueue: Promise<void> = Promise.resolve();
   private recvMeta: {
     kind: 'rom' | 'save';
     name: string;
@@ -84,12 +100,47 @@ export class DeviceSyncManager {
     return Array.isArray(d?.devices) ? d.devices : [];
   }
 
+  public resetPeer(targetClientId: string): void {
+    const ch = this.dcs.get(targetClientId);
+    if (ch) {
+      try { ch.close(); } catch {}
+      this.dcs.delete(targetClientId);
+    }
+    const pc = this.pcs.get(targetClientId);
+    if (pc) {
+      try { pc.close(); } catch {}
+      this.pcs.delete(targetClientId);
+    }
+    this.pendingIce.delete(targetClientId);
+    const waiters = this.catalogWaiters.get(targetClientId);
+    if (waiters) {
+      this.catalogWaiters.delete(targetClientId);
+      for (const w of waiters) {
+        try { w.reject(new Error('Device sync connection reset')); } catch {}
+      }
+    }
+  }
+
+  private getIceServers(): RTCIceServer[] {
+    const supplied = this.cb.getIceServers?.();
+    return Array.isArray(supplied) && supplied.length > 0 ? supplied : DEFAULT_STUN;
+  }
+
+  private isPcUnhealthy(pc: RTCPeerConnection): boolean {
+    return (
+      pc.connectionState === 'failed' ||
+      pc.connectionState === 'closed' ||
+      pc.connectionState === 'disconnected' ||
+      pc.iceConnectionState === 'failed'
+    );
+  }
+
   private ensurePc(targetClientId: string): RTCPeerConnection {
     let pc = this.pcs.get(targetClientId);
-    if (pc && pc.connectionState !== 'failed' && pc.connectionState !== 'closed') return pc;
-    pc = new RTCPeerConnection({
-      iceServers: [{ urls: 'stun:stun.l.google.com:19302' }, { urls: 'stun:stun.cloudflare.com:3478' }],
-    });
+    if (pc && !this.isPcUnhealthy(pc)) return pc;
+    if (pc) this.resetPeer(targetClientId);
+
+    pc = new RTCPeerConnection({ iceServers: this.getIceServers() });
     this.pcs.set(targetClientId, pc);
     pc.onicecandidate = (ev) => {
       if (ev.candidate) {
@@ -99,31 +150,76 @@ export class DeviceSyncManager {
     pc.ondatachannel = (ev) => {
       this.wireChannel(targetClientId, ev.channel);
     };
+    pc.onconnectionstatechange = () => {
+      if (pc && (pc.connectionState === 'failed' || pc.connectionState === 'closed')) {
+        if (this.pcs.get(targetClientId) === pc) {
+          this.resetPeer(targetClientId);
+        }
+      }
+    };
     return pc;
   }
 
+  private waitForOpen(targetClientId: string, ch: RTCDataChannel, timeoutMs = OPEN_TIMEOUT_MS): Promise<RTCDataChannel> {
+    if (ch.readyState === 'open') return Promise.resolve(ch);
+    return new Promise<RTCDataChannel>((resolve, reject) => {
+      let settled = false;
+      const done = (ok: boolean, err?: Error) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(t);
+        if (ok) resolve(ch);
+        else {
+          this.resetPeer(targetClientId);
+          reject(err || new Error('Device sync connection failed'));
+        }
+      };
+      const t = setTimeout(() => done(false, new Error('Device sync connection timed out')), timeoutMs);
+      const prevOpen = ch.onopen;
+      const prevClose = ch.onclose;
+      const prevErr = ch.onerror;
+      ch.onopen = (ev) => {
+        if (typeof prevOpen === 'function') prevOpen.call(ch, ev);
+        done(true);
+      };
+      ch.onclose = (ev) => {
+        if (typeof prevClose === 'function') prevClose.call(ch, ev);
+        if (!settled) done(false, new Error('Device sync channel closed'));
+      };
+      ch.onerror = (ev) => {
+        if (typeof prevErr === 'function') prevErr.call(ch, ev);
+        if (!settled) done(false, new Error('Device sync channel error'));
+      };
+    });
+  }
+
   public async ensureOpenChannel(targetClientId: string): Promise<RTCDataChannel> {
+    const existingPc = this.pcs.get(targetClientId);
+    const existingCh = this.dcs.get(targetClientId);
+    if (existingCh && existingPc && !this.isPcUnhealthy(existingPc)) {
+      if (existingCh.readyState === 'open') return existingCh;
+      if (existingCh.readyState === 'connecting') {
+        return this.waitForOpen(targetClientId, existingCh);
+      }
+    }
+
     const pc = this.ensurePc(targetClientId);
-    let ch = this.dcs.get(targetClientId);
-    if (ch && ch.readyState === 'open') return ch;
-    ch = pc.createDataChannel('mrtcade-device-sync', { ordered: true });
+    const ch = pc.createDataChannel('mrtcade-device-sync', { ordered: true });
     this.wireChannel(targetClientId, ch);
     const offer = await pc.createOffer();
     await pc.setLocalDescription(offer);
     this.sendSignal(targetClientId, { type: 'offer', sdp: pc.localDescription?.sdp });
-    await new Promise<void>((resolve, reject) => {
-      const t = setTimeout(() => reject(new Error('Device sync connection timed out')), 12000);
-      ch!.onopen = () => {
-        clearTimeout(t);
-        resolve();
-      };
-    });
-    return ch;
+    return this.waitForOpen(targetClientId, ch);
   }
 
   private wireChannel(targetClientId: string, ch: RTCDataChannel): void {
     ch.binaryType = 'arraybuffer';
     this.dcs.set(targetClientId, ch);
+    ch.onclose = () => {
+      if (this.dcs.get(targetClientId) === ch) {
+        this.dcs.delete(targetClientId);
+      }
+    };
     ch.onmessage = (ev) => {
       if (typeof ev.data === 'string') {
         try {
@@ -139,7 +235,7 @@ export class DeviceSyncManager {
             const list: DeviceCatalogEntry[] = Array.isArray(msg.games) ? msg.games : [];
             const waiters = this.catalogWaiters.get(targetClientId) || [];
             this.catalogWaiters.delete(targetClientId);
-            for (const fn of waiters) fn(list);
+            for (const w of waiters) w.resolve(list);
           } else if (msg.type === 'REQ_GAME' && msg.hash) {
             void this.cb.onGameRequested?.(targetClientId, String(msg.hash));
           } else if (msg.type === 'REQ_SAVE' && msg.hash) {
@@ -184,16 +280,43 @@ export class DeviceSyncManager {
     };
   }
 
+  private async flushPendingIce(targetClientId: string, pc: RTCPeerConnection): Promise<void> {
+    const queued = this.pendingIce.get(targetClientId);
+    if (!queued?.length) return;
+    this.pendingIce.delete(targetClientId);
+    for (const cand of queued) {
+      try {
+        await pc.addIceCandidate(cand);
+      } catch {}
+    }
+  }
+
   public async handleSignal(fromClientId: string, signal: any): Promise<void> {
-    const pc = this.ensurePc(fromClientId);
-    if (signal?.type === 'offer' && signal.sdp) {
+    if (!fromClientId || !signal) return;
+    if (signal.type === 'offer' && signal.sdp) {
+      const existing = this.pcs.get(fromClientId);
+      if (existing && (this.isPcUnhealthy(existing) || existing.signalingState !== 'stable')) {
+        this.resetPeer(fromClientId);
+      }
+      const pc = this.ensurePc(fromClientId);
       await pc.setRemoteDescription({ type: 'offer', sdp: signal.sdp });
+      await this.flushPendingIce(fromClientId, pc);
       const ans = await pc.createAnswer();
       await pc.setLocalDescription(ans);
       this.sendSignal(fromClientId, { type: 'answer', sdp: pc.localDescription?.sdp });
-    } else if (signal?.type === 'answer' && signal.sdp) {
+    } else if (signal.type === 'answer' && signal.sdp) {
+      const pc = this.pcs.get(fromClientId);
+      if (!pc || pc.signalingState !== 'have-local-offer') return;
       await pc.setRemoteDescription({ type: 'answer', sdp: signal.sdp });
-    } else if (signal?.type === 'ice' && signal.candidate) {
+      await this.flushPendingIce(fromClientId, pc);
+    } else if (signal.type === 'ice' && signal.candidate) {
+      const pc = this.ensurePc(fromClientId);
+      if (!pc.remoteDescription) {
+        const list = this.pendingIce.get(fromClientId) || [];
+        if (list.length < 64) list.push(signal.candidate);
+        this.pendingIce.set(fromClientId, list);
+        return;
+      }
       try {
         await pc.addIceCandidate(signal.candidate);
       } catch {}
@@ -203,15 +326,23 @@ export class DeviceSyncManager {
   public async requestCatalog(targetClientId: string): Promise<DeviceCatalogEntry[]> {
     const ch = await this.ensureOpenChannel(targetClientId);
     return new Promise<DeviceCatalogEntry[]>((resolve, reject) => {
+      const entry = {
+        resolve: (games: DeviceCatalogEntry[]) => {
+          clearTimeout(t);
+          resolve(games);
+        },
+        reject: (err: Error) => {
+          clearTimeout(t);
+          reject(err);
+        },
+      };
       const t = setTimeout(() => {
-        this.catalogWaiters.delete(targetClientId);
+        const cur = this.catalogWaiters.get(targetClientId) || [];
+        this.catalogWaiters.set(targetClientId, cur.filter((x) => x !== entry));
         reject(new Error('Timed out fetching remote device library'));
-      }, 10000);
+      }, 12_000);
       const list = this.catalogWaiters.get(targetClientId) || [];
-      list.push((games) => {
-        clearTimeout(t);
-        resolve(games);
-      });
+      list.push(entry);
       this.catalogWaiters.set(targetClientId, list);
       ch.send(JSON.stringify({ type: 'REQ_CATALOG' }));
     });
@@ -227,7 +358,23 @@ export class DeviceSyncManager {
     ch.send(JSON.stringify({ type: 'REQ_SAVE', hash, slot }));
   }
 
-  public async sendFile(
+  /** Requests the ROM and/or selected save slots for a game over the open DataChannel. */
+  public async requestGameAndSaves(
+    targetClientId: string,
+    hash: string,
+    includeRom: boolean,
+    slots: number[]
+  ): Promise<void> {
+    const ch = await this.ensureOpenChannel(targetClientId);
+    if (includeRom) {
+      ch.send(JSON.stringify({ type: 'REQ_GAME', hash }));
+    }
+    for (const slot of slots) {
+      ch.send(JSON.stringify({ type: 'REQ_SAVE', hash, slot }));
+    }
+  }
+
+  private async sendFileImmediate(
     targetClientId: string,
     kind: 'rom' | 'save',
     name: string,
@@ -275,6 +422,23 @@ export class DeviceSyncManager {
     this.cb.onProgress?.('send', name, 100);
   }
 
+  /** Serialized file transfer so ROM + multiple save slots never interleave chunks on the wire. */
+  public sendFile(
+    targetClientId: string,
+    kind: 'rom' | 'save',
+    name: string,
+    bytes: Uint8Array,
+    sha256 = '',
+    extra?: { slot?: number; romHash?: string; resumeOffset?: number; maxBytesPerSec?: number }
+  ): Promise<void> {
+    const next = this.sendQueue.then(
+      () => this.sendFileImmediate(targetClientId, kind, name, bytes, sha256, extra),
+      () => this.sendFileImmediate(targetClientId, kind, name, bytes, sha256, extra)
+    );
+    this.sendQueue = next.then(() => undefined, () => undefined);
+    return next;
+  }
+
   /** Pulls every available save slot listed in a peer device's catalog over P2P DataChannel. */
   public async syncAllSavesWithDevice(targetClientId: string, catalog: DeviceCatalogEntry[]): Promise<number> {
     let requested = 0;
@@ -288,14 +452,13 @@ export class DeviceSyncManager {
   }
 
   public destroy(): void {
-    for (const ch of this.dcs.values()) {
-      try { ch.close(); } catch {}
+    for (const id of Array.from(this.pcs.keys())) {
+      this.resetPeer(id);
     }
-    for (const pc of this.pcs.values()) {
-      try { pc.close(); } catch {}
+    for (const id of Array.from(this.dcs.keys())) {
+      this.resetPeer(id);
     }
-    this.dcs.clear();
-    this.pcs.clear();
+    this.pendingIce.clear();
     this.catalogWaiters.clear();
   }
 }

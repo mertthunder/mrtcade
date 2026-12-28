@@ -356,18 +356,29 @@
           <div class="hint" data-i18n="devEmptyHint">Sign in on 2+ devices (PC / Android) with the same mrtcade account to browse each other's games and save states.</div>
         </div>
         <div id="dev-status" class="hint" style="min-height:16px;"></div>
-        <div class="ws-device-sendbar">
-          <strong style="font-size:12.5px;" data-i18n="devSendLbl">Send from This Device:</strong>
-          <select id="dev-send-game"><option value="" data-i18n="devSendLoading">Loading local games…</option></select>
-          <select id="dev-send-slot" style="flex:0 0 150px;min-width:130px;">
-            <option value="rom" data-i18n="devSendRom">Game ROM</option>
-            <option value="1" data-i18n="devSlot1">Save Slot 1</option>
-            <option value="2" data-i18n="devSlot2">Save Slot 2</option>
-            <option value="3" data-i18n="devSlot3">Save Slot 3</option>
-            <option value="4" data-i18n="devSlot4">Save Slot 4</option>
-            <option value="5" data-i18n="devSlot5">Save Slot 5</option>
-          </select>
-          <button id="btn-dev-send" class="btn btn-sm btn-accent" type="button" data-i18n="devSendBtn">Send to Selected Device</button>
+        <div id="dev-mode-bar" class="ws-dev-toolbar">
+          <div class="ws-dev-seg" role="tablist" aria-label="Transfer direction">
+            <button id="btn-dev-mode-pull" class="ws-dev-seg-btn active" type="button" role="tab" aria-selected="true">Pull from Selected Device</button>
+            <button id="btn-dev-mode-send" class="ws-dev-seg-btn" type="button" role="tab" aria-selected="false">Send from This Device</button>
+          </div>
+          <button id="btn-dev-retry" class="btn btn-sm hidden" type="button">Reconnect</button>
+        </div>
+        <div id="dev-progress-wrap" class="ws-dev-progress hidden" aria-hidden="true">
+          <div id="dev-progress-fill" class="ws-dev-progress-fill"></div>
+        </div>
+        <div id="dev-selected-panel" class="ws-dev-selected hidden">
+          <div class="ws-dev-sel-head">
+            <div>
+              <strong id="dev-sel-title">Game</strong>
+              <div id="dev-sel-meta" class="hint" style="margin:2px 0 0;"></div>
+            </div>
+            <button id="btn-dev-sel-close" class="btn btn-sm btn-ghost" type="button">Close</button>
+          </div>
+          <div id="dev-sel-items" class="ws-dev-checklist"></div>
+          <div class="ws-dev-sel-actions">
+            <button id="btn-dev-transfer-selected" class="btn btn-sm btn-accent" type="button">Pull Selected</button>
+            <button id="btn-dev-transfer-all" class="btn btn-sm hidden" type="button">Pull Game + All Saves</button>
+          </div>
         </div>
         <div id="dev-remote-grid" class="hub-grid"></div>
       </section>
