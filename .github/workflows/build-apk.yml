@@ -1,4 +1,4 @@
-# Permanent release keystore configured via repository secrets (re-trigger #66).
+# Permanent release keystore configured via repository secrets (signed release #67).
 name: Build Android APK
 
 on:
