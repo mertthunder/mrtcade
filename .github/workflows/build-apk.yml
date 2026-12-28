@@ -1,3 +1,4 @@
+# Permanent release keystore configured via repository secrets.
 name: Build Android APK
 
 on:
@@ -62,7 +63,8 @@ jobs:
             yes | "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" --licenses || true
           fi
 
-      - name: Build Android APK (Signed Release when Keystore Configured, Debug Fallback Otherwise)
+      - # Permanent release keystore configured via repository secrets.
+name: Build Android APK (Signed Release when Keystore Configured, Debug Fallback Otherwise)
         env:
           ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
           MRTCADE_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
