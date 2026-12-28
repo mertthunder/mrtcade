@@ -53,8 +53,92 @@ export function saveTouchProfile(consoleType: string, profile: TouchConsoleProfi
   } catch {}
 }
 
+const PS_TRIANGLE_SVG = '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="#4ade80" stroke-width="2.4" stroke-linejoin="round" aria-hidden="true"><polygon points="12 4.5 20.5 19 3.5 19"/></svg>';
+const PS_SQUARE_SVG   = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="#f472b6" stroke-width="2.4" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="1.5"/></svg>';
+const PS_CIRCLE_SVG   = '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="#f87171" stroke-width="2.4" aria-hidden="true"><circle cx="12" cy="12" r="7.5"/></svg>';
+const PS_CROSS_SVG    = '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="#60a5fa" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>';
+
+export function applyTouchConsoleLayout(padRoot: HTMLElement | null, consoleType: string): void {
+  if (!padRoot) return;
+  const ct = String(consoleType || 'nes').toLowerCase();
+  padRoot.dataset.console = ct;
+
+  const btnTop = padRoot.querySelector<HTMLButtonElement>('.tg-face.top');
+  const btnLeft = padRoot.querySelector<HTMLButtonElement>('.tg-face.left');
+  const btnRight = padRoot.querySelector<HTMLButtonElement>('.tg-face.right');
+  const btnBottom = padRoot.querySelector<HTMLButtonElement>('.tg-face.bottom');
+  const shL1 = padRoot.querySelector<HTMLButtonElement>('.tg-shoulder[data-bit="1024"]');
+  const shL2 = padRoot.querySelector<HTMLButtonElement>('.tg-shoulder[data-bit="4096"]');
+  const shR1 = padRoot.querySelector<HTMLButtonElement>('.tg-shoulder[data-bit="2048"]');
+  const shR2 = padRoot.querySelector<HTMLButtonElement>('.tg-shoulder[data-bit="8192"]');
+
+  const setBtn = (el: HTMLButtonElement | null, html: string, show: boolean) => {
+    if (!el) return;
+    el.innerHTML = html;
+    el.classList.toggle('tg-hidden-btn', !show);
+  };
+
+  if (ct === 'ps1' || ct === 'ps2' || ct === 'psp') {
+    setBtn(btnTop, PS_TRIANGLE_SVG, true);
+    setBtn(btnLeft, PS_SQUARE_SVG, true);
+    setBtn(btnRight, PS_CIRCLE_SVG, true);
+    setBtn(btnBottom, PS_CROSS_SVG, true);
+    const hasTriggers = ct !== 'psp';
+    setBtn(shL1, ct === 'psp' ? 'L' : 'L1', true);
+    setBtn(shR1, ct === 'psp' ? 'R' : 'R1', true);
+    setBtn(shL2, 'L2', hasTriggers);
+    setBtn(shR2, 'R2', hasTriggers);
+  } else if (ct === 'nes') {
+    setBtn(btnTop, 'X', false);
+    setBtn(btnLeft, 'Y', false);
+    setBtn(btnRight, 'A', true);
+    setBtn(btnBottom, 'B', true);
+    setBtn(shL1, 'L1', false);
+    setBtn(shR1, 'R1', false);
+    setBtn(shL2, 'L2', false);
+    setBtn(shR2, 'R2', false);
+  } else if (ct === 'gba') {
+    setBtn(btnTop, 'X', false);
+    setBtn(btnLeft, 'Y', false);
+    setBtn(btnRight, 'A', true);
+    setBtn(btnBottom, 'B', true);
+    setBtn(shL1, 'L', true);
+    setBtn(shR1, 'R', true);
+    setBtn(shL2, 'L2', false);
+    setBtn(shR2, 'R2', false);
+  } else if (ct === 'snes') {
+    setBtn(btnTop, 'X', true);
+    setBtn(btnLeft, 'Y', true);
+    setBtn(btnRight, 'A', true);
+    setBtn(btnBottom, 'B', true);
+    setBtn(shL1, 'L', true);
+    setBtn(shR1, 'R', true);
+    setBtn(shL2, 'L2', false);
+    setBtn(shR2, 'R2', false);
+  } else if (ct === 'sega') {
+    setBtn(btnTop, 'Y', true);
+    setBtn(btnLeft, 'A', true);
+    setBtn(btnRight, 'C', true);
+    setBtn(btnBottom, 'B', true);
+    setBtn(shL1, 'X', true);
+    setBtn(shR1, 'Z', true);
+    setBtn(shL2, 'L2', false);
+    setBtn(shR2, 'R2', false);
+  } else {
+    setBtn(btnTop, 'X', true);
+    setBtn(btnLeft, 'Y', true);
+    setBtn(btnRight, 'A', true);
+    setBtn(btnBottom, 'B', true);
+    setBtn(shL1, 'L1', true);
+    setBtn(shR1, 'R1', true);
+    setBtn(shL2, 'L2', false);
+    setBtn(shR2, 'R2', false);
+  }
+}
+
 export function applyTouchProfileToDom(padRoot: HTMLElement | null, consoleType: string): void {
   if (!padRoot) return;
+  applyTouchConsoleLayout(padRoot, consoleType);
   const p = loadTouchProfile(consoleType);
   const dpad = padRoot.querySelector<HTMLElement>('#tg-dpad, .tg-dpad, .tp-dpad, .touch-dpad');
   const face = padRoot.querySelector<HTMLElement>('.tg-diamond, .tp-face, .touch-face');

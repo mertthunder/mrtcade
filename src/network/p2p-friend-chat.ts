@@ -254,12 +254,22 @@ export class P2PFriendChatManager {
       this.ws = ws;
       ws.onopen = () => {
         try {
+          const plat = detectPlatform();
+          const deviceName =
+            plat === 'rust'
+              ? 'Windows Rust'
+              : plat === 'windows'
+                ? 'Windows Desktop'
+                : plat === 'android'
+                  ? 'Android'
+                  : 'Web Browser';
           ws.send(JSON.stringify({
             type: 'HELLO_CLIENT',
             authToken: this.authToken,
             nick: this.myUsername,
             clientId: getClientId(),
-            platform: detectPlatform(),
+            platform: plat,
+            deviceName,
           }));
         } catch {}
         while (this.pendingDeviceSyncSignals.length > 0 && ws.readyState === WebSocket.OPEN) {

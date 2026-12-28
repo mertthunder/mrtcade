@@ -110,6 +110,7 @@ try {
 
   const turnCfg = [{ urls: 'turn:mrtcade.online:3478', username: 'u', credential: 'p' }];
   const receivedFiles = [];
+  const recvErrors = [];
   const sampleCatalog = [{
     hash: 'abc123',
     name: 'Contra.nes',
@@ -135,6 +136,9 @@ try {
       getIceServers: () => turnCfg,
       onFileReceived: (kind, name, bytes, sha, extra) => {
         receivedFiles.push({ kind, name, size: bytes.byteLength, sha, extra });
+      },
+      onError: (msg) => {
+        recvErrors.push(msg);
       },
     }
   );
@@ -188,13 +192,24 @@ try {
   assert.equal(receivedFiles[2].extra.slot, 3);
   assert.equal(receivedFiles[2].size, 20 * 1024);
 
+  // 4b. Large >300KB transfer completes cleanly without dropping chunks (256KB backpressure)
+  const bigBytes = new Uint8Array(320 * 1024).fill(9);
+  await peerB.sendFile('devA', 'rom', 'BigRom.chd', bigBytes, 'big123');
+  await new Promise((r) => setTimeout(r, 40));
+  const bigGot = receivedFiles.find((f) => f.name === 'BigRom.chd');
+  assert.ok(bigGot && bigGot.size === 320 * 1024, 'Expected full 320KB ROM without dropped chunks');
+
+  // 4c. TRANSFER_ERROR propagates cleanly to onError
+  await peerB.sendError('devA', 'ROM missing on phone');
+  assert.deepEqual(recvErrors, ['ROM missing on phone']);
+
   // 5. resetPeer cleans up connection safely
   peerA.resetPeer('devB');
   assert.equal(sideMap.get('B').connectionState, 'closed');
 
   peerA.destroy();
   peerB.destroy();
-  console.log('PASS: DeviceSyncManager (TURN ICE, early ICE buffering, catalog saveSlotDetails, serialized ROM+saves pull, resetPeer)');
+  console.log('PASS: DeviceSyncManager (TURN ICE, early ICE buffering, catalog saveSlotDetails, serialized ROM+saves pull, 320KB backpressure, TRANSFER_ERROR, resetPeer)');
 } finally {
   fs.rmSync(tmpDir, { recursive: true, force: true });
 }

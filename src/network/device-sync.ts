@@ -42,6 +42,7 @@ export interface DeviceSyncCallbacks {
   onCatalogRequested?: () => Promise<DeviceCatalogEntry[]>;
   onGameRequested?: (fromClientId: string, romHash: string) => Promise<void>;
   onSaveRequested?: (fromClientId: string, romHash: string, slot: number) => Promise<void>;
+  onError?: (message: string) => void;
 }
 
 const DEFAULT_STUN: RTCIceServer[] = [
@@ -194,13 +195,13 @@ export class DeviceSyncManager {
   }
 
   public async ensureOpenChannel(targetClientId: string): Promise<RTCDataChannel> {
-    const existingPc = this.pcs.get(targetClientId);
     const existingCh = this.dcs.get(targetClientId);
-    if (existingCh && existingPc && !this.isPcUnhealthy(existingPc)) {
-      if (existingCh.readyState === 'open') return existingCh;
-      if (existingCh.readyState === 'connecting') {
-        return this.waitForOpen(targetClientId, existingCh);
-      }
+    if (existingCh && existingCh.readyState === 'open') {
+      return existingCh;
+    }
+    const existingPc = this.pcs.get(targetClientId);
+    if (existingCh && existingPc && !this.isPcUnhealthy(existingPc) && existingCh.readyState === 'connecting') {
+      return this.waitForOpen(targetClientId, existingCh);
     }
 
     const pc = this.ensurePc(targetClientId);
@@ -240,6 +241,8 @@ export class DeviceSyncManager {
             void this.cb.onGameRequested?.(targetClientId, String(msg.hash));
           } else if (msg.type === 'REQ_SAVE' && msg.hash) {
             void this.cb.onSaveRequested?.(targetClientId, String(msg.hash), Number(msg.slot || 1));
+          } else if (msg.type === 'TRANSFER_ERROR') {
+            this.cb.onError?.(String(msg.error || 'Remote device transfer failed'));
           } else if (msg.type === 'FILE_START') {
             this.recvMeta = {
               kind: msg.kind === 'save' ? 'save' : 'rom',
@@ -374,6 +377,32 @@ export class DeviceSyncManager {
     }
   }
 
+  public async sendError(targetClientId: string, error: string): Promise<void> {
+    const ch = this.dcs.get(targetClientId);
+    if (!ch || ch.readyState !== 'open') return;
+    try {
+      ch.send(JSON.stringify({ type: 'TRANSFER_ERROR', error: String(error || 'Transfer failed') }));
+    } catch {}
+  }
+
+  private waitForBufferDrain(ch: RTCDataChannel, maxBuffered = 256 * 1024): Promise<void> {
+    if (ch.bufferedAmount <= maxBuffered) return Promise.resolve();
+    return new Promise<void>((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        clearTimeout(t);
+        try { ch.removeEventListener('bufferedamountlow', finish); } catch {}
+        resolve();
+      };
+      const t = setTimeout(finish, 40);
+      try {
+        ch.addEventListener('bufferedamountlow', finish, { once: true });
+      } catch {}
+    });
+  }
+
   private async sendFileImmediate(
     targetClientId: string,
     kind: 'rom' | 'save',
@@ -383,6 +412,7 @@ export class DeviceSyncManager {
     extra?: { slot?: number; romHash?: string; resumeOffset?: number; maxBytesPerSec?: number }
   ): Promise<void> {
     const ch = await this.ensureOpenChannel(targetClientId);
+    try { ch.bufferedAmountLowThreshold = 64 * 1024; } catch {}
     const startOff = Math.max(0, Math.min(bytes.byteLength, extra?.resumeOffset ?? 0));
     const transferId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
     if (startOff === 0) {
@@ -403,9 +433,15 @@ export class DeviceSyncManager {
     const t0 = Date.now();
     let sentSinceStart = 0;
     for (let off = startOff; off < bytes.byteLength; off += CHUNK_SIZE) {
+      if (ch.readyState !== 'open') {
+        throw new Error('Device sync channel closed during transfer');
+      }
       const slice = bytes.subarray(off, Math.min(bytes.byteLength, off + CHUNK_SIZE));
-      while (ch.bufferedAmount > 4 * 1024 * 1024) {
-        await new Promise((r) => setTimeout(r, 15));
+      while (ch.bufferedAmount > 256 * 1024 && ch.readyState === 'open') {
+        await this.waitForBufferDrain(ch, 256 * 1024);
+      }
+      if (ch.readyState !== 'open') {
+        throw new Error('Device sync channel closed during transfer');
       }
       ch.send(slice as unknown as ArrayBufferView<ArrayBuffer>);
       sentSinceStart += slice.byteLength;
@@ -417,6 +453,9 @@ export class DeviceSyncManager {
         }
       }
       this.cb.onProgress?.('send', name, Math.min(99, Math.floor((off / Math.max(1, bytes.byteLength)) * 100)));
+    }
+    if (ch.readyState !== 'open') {
+      throw new Error('Device sync channel closed before completing transfer');
     }
     ch.send(JSON.stringify({ type: 'FILE_END', transferId, sha256 }));
     this.cb.onProgress?.('send', name, 100);

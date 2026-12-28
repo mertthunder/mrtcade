@@ -3981,6 +3981,9 @@ dialog[open] {
 }
 
 /* Activate Mobile APK layout on touch phones/tablets OR Capacitor Android shell */
+body.is-apk #runtime-badge {
+  display: none !important;
+}
 body.is-mobile .mobile-only {
   display: flex !important;
 }
@@ -4892,6 +4895,66 @@ body.is-mobile .shell.view-play.cinema-focus > .side {
 .tg-face.bottom { bottom: 0; left: 49px; }
 .tg-face.left { top: 49px; left: 0; }
 .tg-face.right { top: 49px; right: 0; }
+.tg-hidden-btn {
+  display: none !important;
+}
+#touch-gamepad[data-console="ps1"] .tg-face,
+#touch-gamepad[data-console="ps2"] .tg-face,
+#touch-gamepad[data-console="psp"] .tg-face {
+  background: rgba(20, 22, 26, 0.86);
+  border: 1.5px solid rgba(255, 255, 255, 0.22);
+  box-shadow: inset 0 2px 6px rgba(255, 255, 255, 0.08), 0 4px 12px rgba(0, 0, 0, 0.45);
+}
+#touch-gamepad[data-console="ps1"] .tg-face.top.pressed,
+#touch-gamepad[data-console="ps2"] .tg-face.top.pressed,
+#touch-gamepad[data-console="psp"] .tg-face.top.pressed {
+  background: rgba(74, 222, 128, 0.24);
+  border-color: #4ade80;
+  box-shadow: 0 0 18px rgba(74, 222, 128, 0.5);
+}
+#touch-gamepad[data-console="ps1"] .tg-face.left.pressed,
+#touch-gamepad[data-console="ps2"] .tg-face.left.pressed,
+#touch-gamepad[data-console="psp"] .tg-face.left.pressed {
+  background: rgba(244, 114, 182, 0.24);
+  border-color: #f472b6;
+  box-shadow: 0 0 18px rgba(244, 114, 182, 0.5);
+}
+#touch-gamepad[data-console="ps1"] .tg-face.right.pressed,
+#touch-gamepad[data-console="ps2"] .tg-face.right.pressed,
+#touch-gamepad[data-console="psp"] .tg-face.right.pressed {
+  background: rgba(248, 113, 113, 0.24);
+  border-color: #f87171;
+  box-shadow: 0 0 18px rgba(248, 113, 113, 0.5);
+}
+#touch-gamepad[data-console="ps1"] .tg-face.bottom.pressed,
+#touch-gamepad[data-console="ps2"] .tg-face.bottom.pressed,
+#touch-gamepad[data-console="psp"] .tg-face.bottom.pressed {
+  background: rgba(96, 165, 250, 0.24);
+  border-color: #60a5fa;
+  box-shadow: 0 0 18px rgba(96, 165, 250, 0.5);
+}
+#touch-gamepad[data-console="ps1"] .tg-shoulder,
+#touch-gamepad[data-console="ps2"] .tg-shoulder,
+#touch-gamepad[data-console="psp"] .tg-shoulder {
+  border-radius: 10px 10px 16px 16px;
+  border-color: rgba(255, 255, 255, 0.28);
+  background: rgba(20, 22, 26, 0.84);
+}
+#touch-gamepad[data-console="nes"] .tg-diamond,
+#touch-gamepad[data-console="gba"] .tg-diamond {
+  width: 140px;
+  height: 92px;
+}
+#touch-gamepad[data-console="nes"] .tg-face.bottom,
+#touch-gamepad[data-console="gba"] .tg-face.bottom {
+  bottom: 4px;
+  left: 6px;
+}
+#touch-gamepad[data-console="nes"] .tg-face.right,
+#touch-gamepad[data-console="gba"] .tg-face.right {
+  top: 4px;
+  right: 6px;
+}
 
 /* Portrait Play Layout: Top Game Screen + Bottom Touch Gamepad Deck */
 @media (orientation: portrait) {

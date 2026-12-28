@@ -21,7 +21,7 @@ import { VirtualLanBridge } from './network/virtual-lan';
 import { gdriveCloudSaves } from './storage/gdrive-cloud-saves';
 import { WebGlRetroShader } from './ui/webgl-shaders';
 import { openCommunityWorkshopModal, hydrateSavedWorkshopTheme } from './ui/workshop';
-import { openTouchGamepadEditor, applyTouchProfileToDom } from './ui/touch-gamepad-editor';
+import { openTouchGamepadEditor, applyTouchProfileToDom, applyTouchConsoleLayout } from './ui/touch-gamepad-editor';
 import { MultiPeerRoomManager } from './network/multi-peer-transport';
 import { playGlobalUiSfx } from './ui/ui-sfx';
 import { renderAchievementSymbol } from './ui/achievement-symbols';
@@ -947,6 +947,8 @@ class Mrtcade {
     const netSel = $<HTMLSelectElement>('s-netcode');
     netSel.disabled = type !== 'nes';
     netSel.value = type !== 'nes' ? 'lockstep' : this.settings.netcode;
+    applyTouchConsoleLayout(document.getElementById('touch-gamepad'), type);
+    applyTouchProfileToDom(document.getElementById('touch-gamepad'), type);
     this.updateWebMouseToolbar();
     this.renderKeyLegend();
     this.applyDisplay();
@@ -9625,8 +9627,12 @@ class Mrtcade {
       if (mob && !document.body.classList.contains('mob-tab-lobby')) {
         document.body.classList.add('mob-tab-hub');
       }
-      if (mob) {
-        $('runtime-badge').textContent = isCap ? 'APK' : 'MOBILE';
+      if (isCap) {
+        const rb = $('runtime-badge');
+        rb.textContent = '';
+        rb.classList.add('hidden');
+      } else if (mob) {
+        $('runtime-badge').textContent = 'MOBILE';
       } else if (isWeb && window.location.pathname.startsWith('/play')) {
         $('runtime-badge').textContent = 'WEB';
       }
@@ -15533,6 +15539,7 @@ class Mrtcade {
     let localGames: DeviceCatalogEntry[] = [];
     let selectedGameHash = '';
     let devProgHideTimer: number | null = null;
+    let devRefreshSeq = 0;
 
     const fmtBytes = (bytes: number): string => {
       if (!bytes || bytes <= 0) return '0 KB';
@@ -15753,20 +15760,37 @@ class Mrtcade {
           updateDevProgress(pct);
           this.setStatus(msg, 'ok');
         },
+        onError: (errMsg) => {
+          if (devStatus) devStatus.textContent = errMsg;
+          btnDevRetry?.classList.remove('hidden');
+          this.setStatus(errMsg, 'err');
+        },
         onCatalogRequested: async () => buildLocalCatalog(),
         onGameRequested: async (fromClientId, romHash) => {
-          const rom = await romCache.get(romHash);
-          if (rom?.data?.byteLength) {
+          try {
+            const rom = await romCache.get(romHash);
+            if (!rom?.data?.byteLength) {
+              await deviceSync.sendError(fromClientId, 'Requested game ROM not found on remote device.');
+              return;
+            }
             await deviceSync.sendFile(fromClientId, 'rom', rom.name, rom.data, rom.hash);
+          } catch (e: any) {
+            await deviceSync.sendError(fromClientId, `Failed to send game: ${e?.message || e}`);
           }
         },
         onSaveRequested: async (fromClientId, romHash, slot) => {
-          const st = await romCache.loadStateSlot(romHash, slot);
-          if (st?.bytes?.byteLength) {
+          try {
+            const st = await romCache.loadStateSlot(romHash, slot);
+            if (!st?.bytes?.byteLength) {
+              await deviceSync.sendError(fromClientId, `Save Slot #${slot} not found on remote device.`);
+              return;
+            }
             await deviceSync.sendFile(fromClientId, 'save', `save_slot_${slot}.state`, st.bytes, romHash, {
               slot,
               romHash,
             });
+          } catch (e: any) {
+            await deviceSync.sendError(fromClientId, `Failed to send save: ${e?.message || e}`);
           }
         },
         onFileReceived: async (kind, name, bytes, sha256, extra) => {
@@ -15913,11 +15937,12 @@ class Mrtcade {
     };
 
     const refreshDevicesPage = async () => {
+      const seq = ++devRefreshSeq;
       deviceSync.setBaseUrl(this.resolveEffectiveServerUrl() || 'https://mrtcade.online');
       btnDevRetry?.classList.add('hidden');
       localGames = await buildLocalCatalog();
+      if (seq !== devRefreshSeq) return;
       if (devPills) {
-        devPills.innerHTML = '';
         if (!this.account.getToken()) {
           this.onlineSyncDevices = [];
           remoteGames = [];
@@ -15926,7 +15951,15 @@ class Mrtcade {
           return;
         }
         const myCid = getClientId();
-        const devs = (await deviceSync.listOnlineDevices().catch(() => [])).filter((d) => d.clientId !== myCid);
+        const rawDevs = (await deviceSync.listOnlineDevices().catch(() => [])).filter((d) => d.clientId !== myCid);
+        if (seq !== devRefreshSeq) return;
+        const seenCid = new Set<string>();
+        const devs = rawDevs.filter((d) => {
+          if (!d?.clientId || seenCid.has(d.clientId)) return false;
+          seenCid.add(d.clientId);
+          return true;
+        });
+        devPills.innerHTML = '';
         this.onlineSyncDevices = devs;
         if (!devs.length) {
           remoteGames = [];
