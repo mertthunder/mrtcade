@@ -268,11 +268,21 @@ export class AccountClient {
     }
   }
 
+  private getAndroidPlugin(): any {
+    return (window as any)?.Capacitor?.Plugins?.MrtcadeAndroid || null;
+  }
+
   private saveToken(tok: string): void {
     this.token = tok.trim();
     try {
       if (this.token) localStorage.setItem(TOKEN_STORAGE_KEY, this.token);
       else localStorage.removeItem(TOKEN_STORAGE_KEY);
+    } catch {}
+    try {
+      const p = this.getAndroidPlugin();
+      if (typeof p?.saveAuthToken === 'function') {
+        void p.saveAuthToken({ token: this.token });
+      }
     } catch {}
   }
 
@@ -300,6 +310,18 @@ export class AccountClient {
   }
 
   public async fetchMe(): Promise<MePayload> {
+    if (!this.token) {
+      try {
+        const p = this.getAndroidPlugin();
+        if (typeof p?.loadAuthToken === 'function') {
+          const res = await p.loadAuthToken();
+          const restored = String(res?.token || '').trim();
+          if (restored) {
+            this.saveToken(restored);
+          }
+        }
+      } catch {}
+    }
     if (!this.token) {
       return { authenticated: false, user: null, trophies: [], unlockedTrophies: 0, smtpConfigured: false };
     }

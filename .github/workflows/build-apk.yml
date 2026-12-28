@@ -62,37 +62,34 @@ jobs:
             yes | "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" --licenses || true
           fi
 
-      - name: Build Debug APK (Installable Beta)
-        run: |
-          mkdir -p dist-apk
-          cd android
-          sed -i 's/\r$//' gradlew
-          chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
-          cp app/build/outputs/apk/debug/app-debug.apk ../dist-apk/mrtcade-android-beta.apk
-          ls -lh ../dist-apk/mrtcade-android-beta.apk
-
-      - name: Verify Release R8/ProGuard Build (and Sign if Keystore Configured)
+      - name: Build Android APK (Signed Release when Keystore Configured, Debug Fallback Otherwise)
         env:
+          MRTCADE_VERSION_CODE: ${{ 342 + github.run_number }}
           ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
           MRTCADE_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
           MRTCADE_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           MRTCADE_KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
         run: |
+          mkdir -p dist-apk
           cd android
+          sed -i 's/\r$//' gradlew
+          chmod +x gradlew
+
           if [ -n "$ANDROID_KEYSTORE_B64" ]; then
             echo "$ANDROID_KEYSTORE_B64" | base64 -d > /tmp/mrtcade-release.keystore
             export MRTCADE_KEYSTORE_PATH="/tmp/mrtcade-release.keystore"
-          fi
-          ./gradlew assembleRelease --no-daemon
-          if [ -f app/build/outputs/apk/release/app-release.apk ]; then
-            cp app/build/outputs/apk/release/app-release.apk ../dist-apk/mrtcade-android-v3.4.0-release.apk
-            ls -lh ../dist-apk/mrtcade-android-v3.4.0-release.apk
+            ./gradlew assembleRelease --no-daemon
+            cp app/build/outputs/apk/release/app-release.apk ../dist-apk/mrtcade-android-beta.apk
+            echo "Built SIGNED RELEASE APK (versionCode=${MRTCADE_VERSION_CODE}) -> mrtcade-android-beta.apk"
           else
-            echo "Release R8/ProGuard build verified (unsigned; configure ANDROID_KEYSTORE_* secrets to publish signed release APK)."
-            ls -lh app/build/outputs/apk/release/
+            echo "::warning::ANDROID_KEYSTORE_B64 secret not configured — building unsigned/debug fallback APK. Configure ANDROID_KEYSTORE_B64, MRTCADE_KEYSTORE_PASS, MRTCADE_KEY_ALIAS, MRTCADE_KEY_PASS for permanent release signing and in-place updates."
+            ./gradlew assembleDebug --no-daemon
+            cp app/build/outputs/apk/debug/app-debug.apk ../dist-apk/mrtcade-android-beta.apk
+            ./gradlew assembleRelease --no-daemon
           fi
+
           rm -f /tmp/mrtcade-release.keystore
+          ls -lh ../dist-apk/
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
@@ -114,6 +111,7 @@ jobs:
             - **Harici Android Emülatör Entegrasyonu:** NetherSX2 / AetherSX2 (PS2), DuckStation (PS1), Dolphin (GC/Wii), PPSSPP (PSP), Azahar / Citra (3DS), melonDS (NDS), RetroArch ve daha fazlası için SAF klasör tarama, URI izinli başlatma ve dönüşte oyun süresi takibi.
             - **v3.4.0 Çalışma Alanları:** My Devices (PC-Android doğrudan P2P ROM ve kayıt aktarımı), Tournaments, Archives, Remote Play, Downloads, Touch Gamepad Editor ve tam 9 dil desteği.
             - **Kontrol ve Donanım:** Çoklu dokunmatik 8 yönlü sanal gamepad, Bluetooth DualSense / Xbox / USB-C kol desteği (B/Daire tuşunda yanlış geri çıkış koruması), Android 14/15/16 edge-to-edge ekran kesiği ve sanal klavye uyumu.
+            - **Güvenlik ve Oturum:** Gereksiz yükleme/kamera/mikrofon izinleri kaldırıldı; giriş oturumu Android Auto Backup (`mrtcade_auth_backup`) ile yeniden yüklemelerde korunur.
             - **Derin Bağlantılar (Deep Link):** `mrtcade://join/<KOD>`, `mrtcade://device-sync`, `https://mrtcade.online/play` ve `https://mrtcade.online/lobi`.
-            - **Kurulum:** `mrtcade-android-beta.apk` dosyasını Android telefon veya tabletine indir -> "Bilinmeyen kaynaklardan uygulama yüklemeye izin ver" -> Yükle.
+            - **Kurulum:** `mrtcade-android-beta.apk` dosyasını Android telefon veya tabletine indir -> Yükle.
           files: dist-apk/*.apk

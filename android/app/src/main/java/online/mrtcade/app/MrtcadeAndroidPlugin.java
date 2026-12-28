@@ -1,6 +1,7 @@
 package online.mrtcade.app;
 
 import android.app.Activity;
+import android.app.backup.BackupManager;
 import android.content.ClipData;
 import android.content.Context;
 import android.content.Intent;
@@ -20,13 +21,11 @@ import android.net.Uri;
 import android.os.BatteryManager;
 import android.os.Build;
 import android.provider.DocumentsContract;
-import android.provider.Settings;
 import android.view.InputDevice;
 import android.view.View;
 import android.view.WindowManager;
 import android.webkit.WebView;
 import androidx.activity.result.ActivityResult;
-import androidx.core.content.FileProvider;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
@@ -38,11 +37,6 @@ import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
-import java.io.File;
-import java.io.FileOutputStream;
-import java.io.InputStream;
-import java.net.HttpURLConnection;
-import java.net.URL;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -52,6 +46,8 @@ import java.util.Set;
 @CapacitorPlugin(name = "MrtcadeAndroid")
 public class MrtcadeAndroidPlugin extends Plugin {
     private static final String PREFS_NAME = "mrtcade_android_state";
+    private static final String AUTH_BACKUP_PREFS = "mrtcade_auth_backup";
+    private static final String KEY_AUTH_TOKEN = "auth_token";
     private static final String KEY_PENDING_GAME_ID = "pending_game_id";
     private static final String KEY_PENDING_LAUNCH_MS = "pending_launch_ms";
     private static final long MAX_TRACKABLE_SESSION_SEC = 86400L;
@@ -673,13 +669,6 @@ public class MrtcadeAndroidPlugin extends Plugin {
             isTablet = cfg.smallestScreenWidthDp >= 600;
         } catch (Exception ignored) {}
 
-        boolean canInstall = true;
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                canInstall = getContext().getPackageManager().canRequestPackageInstalls();
-            }
-        } catch (Exception ignored) {}
-
         ret.put("batteryPct", batPct);
         ret.put("charging", charging);
         ret.put("networkType", netType);
@@ -688,7 +677,7 @@ public class MrtcadeAndroidPlugin extends Plugin {
         ret.put("manufacturer", Build.MANUFACTURER != null ? Build.MANUFACTURER : "");
         ret.put("model", Build.MODEL != null ? Build.MODEL : "");
         ret.put("isTablet", isTablet);
-        ret.put("canInstallPackages", canInstall);
+        ret.put("canInstallPackages", false);
         call.resolve(ret);
     }
 
@@ -803,6 +792,43 @@ public class MrtcadeAndroidPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void saveAuthToken(PluginCall call) {
+        String token = call.getString("token", "");
+        String clean = token != null ? token.trim() : "";
+        try {
+            Context ctx = getContext();
+            if (ctx != null) {
+                SharedPreferences sp = ctx.getSharedPreferences(AUTH_BACKUP_PREFS, Context.MODE_PRIVATE);
+                if (clean.isEmpty()) {
+                    sp.edit().remove(KEY_AUTH_TOKEN).apply();
+                } else {
+                    sp.edit().putString(KEY_AUTH_TOKEN, clean).apply();
+                }
+                new BackupManager(ctx).dataChanged();
+            }
+        } catch (Exception ignored) {}
+        JSObject r = new JSObject();
+        r.put("ok", true);
+        call.resolve(r);
+    }
+
+    @PluginMethod
+    public void loadAuthToken(PluginCall call) {
+        String token = "";
+        try {
+            Context ctx = getContext();
+            if (ctx != null) {
+                SharedPreferences sp = ctx.getSharedPreferences(AUTH_BACKUP_PREFS, Context.MODE_PRIVATE);
+                String saved = sp.getString(KEY_AUTH_TOKEN, "");
+                token = saved != null ? saved.trim() : "";
+            }
+        } catch (Exception ignored) {}
+        JSObject r = new JSObject();
+        r.put("token", token);
+        call.resolve(r);
+    }
+
+    @PluginMethod
     public void downloadAndInstallApk(PluginCall call) {
         String urlStr = call.getString("url", "");
         if (urlStr == null || urlStr.isEmpty()) {
@@ -820,123 +846,21 @@ public class MrtcadeAndroidPlugin extends Plugin {
             return;
         }
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            try {
-                if (!getContext().getPackageManager().canRequestPackageInstalls()) {
-                    Intent permIntent = new Intent(
-                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                        Uri.parse("package:" + getContext().getPackageName())
-                    );
-                    permIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                    getContext().startActivity(permIntent);
-                    JSObject r = new JSObject();
-                    r.put("ok", false);
-                    r.put("needsInstallPermission", true);
-                    r.put("error", "Enable 'Install unknown apps' for mrtcade, then tap Update again.");
-                    call.resolve(r);
-                    return;
-                }
-            } catch (Exception ignored) {}
+        // Open the verified HTTPS download page in the user's browser instead of
+        // self-downloading/sideloading APKs (avoids Play Protect / OEM dropper flags).
+        try {
+            Intent view = new Intent(Intent.ACTION_VIEW, Uri.parse(urlStr));
+            view.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(view);
+            JSObject r = new JSObject();
+            r.put("ok", true);
+            r.put("openedInBrowser", true);
+            call.resolve(r);
+        } catch (Exception e) {
+            JSObject r = new JSObject();
+            r.put("ok", false);
+            r.put("error", e.getMessage() != null ? e.getMessage() : "Could not open download link");
+            call.resolve(r);
         }
-
-        new Thread(() -> {
-            HttpURLConnection conn = null;
-            try {
-                String currentUrl = urlStr;
-                int redirects = 0;
-                while (true) {
-                    URL url = new URL(currentUrl);
-                    conn = (HttpURLConnection) url.openConnection();
-                    conn.setInstanceFollowRedirects(false);
-                    conn.setConnectTimeout(15000);
-                    conn.setReadTimeout(30000);
-                    conn.setRequestProperty("User-Agent", "mrtcade-android/3.3.0");
-                    conn.connect();
-                    int code = conn.getResponseCode();
-                    if (
-                        code == HttpURLConnection.HTTP_MOVED_PERM
-                            || code == HttpURLConnection.HTTP_MOVED_TEMP
-                            || code == HttpURLConnection.HTTP_SEE_OTHER
-                            || code == 307
-                            || code == 308
-                    ) {
-                        if (++redirects > 5) {
-                            throw new IllegalStateException("Too many redirects while downloading APK.");
-                        }
-                        String loc = conn.getHeaderField("Location");
-                        conn.disconnect();
-                        if (loc == null || !loc.toLowerCase(Locale.ROOT).startsWith("https://")) {
-                            throw new IllegalStateException("Invalid HTTPS redirect target.");
-                        }
-                        currentUrl = loc;
-                        continue;
-                    }
-                    if (code != HttpURLConnection.HTTP_OK) {
-                        throw new IllegalStateException("APK download failed with HTTP " + code);
-                    }
-                    break;
-                }
-
-                long total = conn.getContentLengthLong();
-                File outFile = new File(getContext().getCacheDir(), "mrtcade-update.apk");
-                byte[] header = new byte[4];
-                int headerRead = 0;
-                try (InputStream in = conn.getInputStream(); FileOutputStream out = new FileOutputStream(outFile)) {
-                    byte[] buf = new byte[16384];
-                    int read;
-                    long done = 0L;
-                    int lastPct = -1;
-                    while ((read = in.read(buf)) != -1) {
-                        if (headerRead < 4) {
-                            int toCopy = Math.min(4 - headerRead, read);
-                            System.arraycopy(buf, 0, header, headerRead, toCopy);
-                            headerRead += toCopy;
-                        }
-                        out.write(buf, 0, read);
-                        done += read;
-                        if (total > 0L) {
-                            int pct = (int) Math.min(100L, (done * 100L) / total);
-                            if (pct >= lastPct + 4 || pct == 100) {
-                                lastPct = pct;
-                                JSObject p = new JSObject();
-                                p.put("percent", pct);
-                                notifyListeners("apkDownloadProgress", p, false);
-                            }
-                        }
-                    }
-                }
-
-                // Sanity-check ZIP / APK magic header ("PK\x03\x04")
-                if (headerRead < 4 || header[0] != 0x50 || header[1] != 0x4B) {
-                    //noinspection ResultOfMethodCallIgnored
-                    outFile.delete();
-                    throw new IllegalStateException("Downloaded file is not a valid APK archive.");
-                }
-
-                Uri apkUri = FileProvider.getUriForFile(
-                    getContext(),
-                    getContext().getPackageName() + ".fileprovider",
-                    outFile
-                );
-                Intent install = new Intent(Intent.ACTION_VIEW);
-                install.setDataAndType(apkUri, "application/vnd.android.package-archive");
-                install.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                getContext().startActivity(install);
-                JSObject r = new JSObject();
-                r.put("ok", true);
-                call.resolve(r);
-            } catch (Exception e) {
-                JSObject r = new JSObject();
-                r.put("ok", false);
-                r.put("error", e.getMessage() != null ? e.getMessage() : "APK download failed");
-                call.resolve(r);
-            } finally {
-                if (conn != null) {
-                    try {
-                        conn.disconnect();
-                    } catch (Exception ignored) {}
-                }
-            }
-        }).start();
     }
 }

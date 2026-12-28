@@ -14,7 +14,7 @@ android {
         applicationId "online.mrtcade.app"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 341
+        versionCode(System.getenv("MRTCADE_VERSION_CODE") ? System.getenv("MRTCADE_VERSION_CODE").toInteger() : 342)
         versionName "3.4.0"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
