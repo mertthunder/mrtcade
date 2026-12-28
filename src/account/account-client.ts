@@ -217,6 +217,7 @@ export interface MePayload {
   unlockedTrophies: number;
   friendsSummary?: { total: number; online: number; incoming: number };
   smtpConfigured: boolean;
+  networkError?: boolean;
 }
 
 const TOKEN_STORAGE_KEY = 'mrtcade.authToken.v1';
@@ -329,10 +330,17 @@ export class AccountClient {
       const data = await this.api<MePayload>('/api/user/me');
       if (!data.authenticated) {
         this.saveToken('');
+      } else if (this.token) {
+        try {
+          const p = this.getAndroidPlugin();
+          if (typeof p?.saveAuthToken === 'function') {
+            void p.saveAuthToken({ token: this.token });
+          }
+        } catch {}
       }
       return data;
     } catch {
-      return { authenticated: false, user: null, trophies: [], unlockedTrophies: 0, smtpConfigured: false };
+      return { authenticated: false, networkError: true, user: null, trophies: [], unlockedTrophies: 0, smtpConfigured: false };
     }
   }
 

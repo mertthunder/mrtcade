@@ -77,7 +77,8 @@ jobs:
           chmod +x gradlew
 
           if [ -n "$ANDROID_KEYSTORE_B64" ]; then
-            echo "$ANDROID_KEYSTORE_B64" | base64 -d > /tmp/mrtcade-release.keystore
+            printf '%s' "$ANDROID_KEYSTORE_B64" | tr -d '[:space:]' | base64 -d > /tmp/mrtcade-release.keystore
+            keytool -list -keystore /tmp/mrtcade-release.keystore -storepass "$MRTCADE_KEYSTORE_PASS" >/dev/null
             export MRTCADE_KEYSTORE_PATH="/tmp/mrtcade-release.keystore"
             ./gradlew assembleRelease --no-daemon
             cp app/build/outputs/apk/release/app-release.apk ../dist-apk/mrtcade-android-beta.apk

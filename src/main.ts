@@ -12417,9 +12417,10 @@ class Mrtcade {
 
   private async refreshAccountState(syncProfileToLocal = false): Promise<void> {
     this.account.setBaseUrl(this.resolveSignalingServerUrl());
+    const me = await this.account.fetchMe();
+    if (me.networkError && this.accountUser) return;
     const tok = this.account.getToken();
     this.roomSignaler.setAuthToken(tok);
-    const me = await this.account.fetchMe();
     this.accountUser = me.authenticated ? me.user : null;
     this.accountTrophies = me.trophies || [];
 
